@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import logging
 import os
 import stat
@@ -34,10 +36,19 @@ def test_datei_besteht_den_leser_und_das_passwort_passt(tmp_path):
     assert not anmeldung.pruefe(daten["passwort"], PASSWORT + "x")
 
 
-def test_datei_hat_modus_0644_und_kein_temp_rest(tmp_path):
+def test_datei_traegt_den_pmk_des_hotspots_aus_passwort_und_ssid(tmp_path):
     ziel = tmp_path / "werk.json"
     assert _lauf(ziel) == 0
-    assert stat.S_IMODE(ziel.stat().st_mode) == 0o644
+    daten = werk.lesen(ziel)
+    assert daten["format"] == "smartheat-werk-2"
+    assert base64.b64decode(daten["pmk"]) == hashlib.pbkdf2_hmac("sha1", PASSWORT.encode(), b"Setwell-0001", 4096, 32)
+    assert PASSWORT not in ziel.read_text()
+
+
+def test_datei_hat_modus_0600_und_kein_temp_rest(tmp_path):
+    ziel = tmp_path / "werk.json"
+    assert _lauf(ziel) == 0
+    assert stat.S_IMODE(ziel.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == ["werk.json"]
 
 
@@ -85,9 +96,25 @@ def test_zu_kurzes_passwort_ohne_datei(tmp_path, passwort):
 
 
 def test_zu_langes_passwort_ohne_datei(tmp_path):
+    """Eine WPA2-Passphrase hat hoechstens 63 Zeichen."""
     ziel = tmp_path / "werk.json"
-    lang = "a" * 129
+    lang = "a" * 64
     assert _lauf(ziel, eingabe=_eingabe(lang, lang)) == 2
+    assert list(tmp_path.iterdir()) == []
+    assert _lauf(ziel, eingabe=_eingabe("a" * 63, "a" * 63)) == 0
+
+
+@pytest.mark.parametrize("passwort", ["Passwörter-12345", "Passwort-12345\n", "Passwort\t-12345"])
+def test_passwort_nur_aus_druckbaren_ascii_zeichen(tmp_path, passwort):
+    ziel = tmp_path / "werk.json"
+    assert _lauf(ziel, eingabe=_eingabe(passwort, passwort)) == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("nummer", ["SHG-0001", "P-12", "P0001"])
+def test_seriennummer_ohne_ssid_ohne_datei(tmp_path, nummer):
+    ziel = tmp_path / "werk.json"
+    assert _lauf(ziel, args=["--seriennummer", nummer, "--hostname", "setwell-x"]) == 2
     assert list(tmp_path.iterdir()) == []
 
 

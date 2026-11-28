@@ -1,8 +1,9 @@
-"""werk.json auf der Partition werk: strenge Pruefung (lesen) und der Dienst, der die geprueften Werte fuer den Container
-nach SHG_ROOT/host/werk.json kopiert und den fluechtigen Hostnamen setzt (main). Die Regeln stehen so, dass der Container
-(Task 10) sie mit eigenem Code spiegeln kann: dieselben Faelle laufen spaeter gegen beide."""
+"""werk.json auf der Partition werk: strenge Pruefung (lesen) und der Dienst, der die geprueften Werte ohne den PMK fuer
+den Container nach SHG_ROOT/host/werk.json kopiert und den fluechtigen Hostnamen setzt (main). Die Regeln stehen so, dass der
+Container sie mit eigenem Code spiegeln kann: dieselben Faelle laufen gegen beide."""
 import base64
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -15,14 +16,17 @@ from smartheat_host import werk
 
 SALZ = base64.b64encode(bytes(range(16))).decode()
 HASH = base64.b64encode(bytes(range(32))).decode()
+PMK = base64.b64encode(bytes(range(100, 132))).decode()
 GUT = {
-    "format": "smartheat-werk-1",
+    "format": "smartheat-werk-2",
     "seriennummer": "SHG-0001",
     "hostname": "smartheat-0001",
     "passwort": {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": SALZ, "hash": HASH},
+    "pmk": PMK,
     "bespielt": "2026-10-27",
     "hardware": "Raspberry Pi 5",
 }
+KOPIE = {name: wert for name, wert in GUT.items() if name != "pmk"}  # was der Container sieht
 
 
 def _schreiben(pfad, daten):
@@ -58,7 +62,7 @@ def test_gueltige_werk_json_wird_gelesen(tmp_path):
 
 
 @pytest.mark.parametrize("pfad", [
-    ("format",), ("seriennummer",), ("hostname",), ("passwort",), ("bespielt",), ("hardware",),
+    ("format",), ("seriennummer",), ("hostname",), ("passwort",), ("pmk",), ("bespielt",), ("hardware",),
     ("passwort", "verfahren"), ("passwort", "n"), ("passwort", "r"), ("passwort", "p"), ("passwort", "salz"),
     ("passwort", "hash"),
 ], ids=lambda pfad: ".".join(pfad))
@@ -67,7 +71,9 @@ def test_jedes_pflichtfeld_fehlt_allein_macht_die_datei_ungueltig(tmp_path, pfad
 
 
 @pytest.mark.parametrize("pfad, wert", [
-    (("format",), 1), (("format",), "smartheat-werk-2"), (("format",), None),
+    (("format",), 1), (("format",), "smartheat-werk-1"), (("format",), "smartheat-werk-3"), (("format",), None),
+    (("pmk",), 5), (("pmk",), None), (("pmk",), [PMK]), (("pmk",), PMK[:-4]), (("pmk",), PMK + "\n"),
+    (("pmk",), base64.b64encode(bytes(31)).decode()), (("pmk",), base64.b64encode(bytes(33)).decode()),
     (("seriennummer",), 1234), (("seriennummer",), None), (("hostname",), 1), (("hostname",), ["a"]),
     (("passwort",), "scrypt"), (("passwort",), []), (("bespielt",), 20261027), (("hardware",), 5),
     (("passwort", "verfahren"), "argon2"), (("passwort", "verfahren"), 1),
@@ -78,6 +84,16 @@ def test_jedes_pflichtfeld_fehlt_allein_macht_die_datei_ungueltig(tmp_path, pfad
 ], ids=lambda x: str(x))
 def test_falscher_typ_oder_wert_in_einem_feld_macht_die_datei_ungueltig(tmp_path, pfad, wert):
     assert _lesen(tmp_path, _mit(GUT, wert, *pfad)) is None
+
+
+def test_das_alte_format_1_wird_abgelehnt_ohne_uebergang(tmp_path, caplog):
+    """Format 1 hatte keinen PMK: die Datei ist ungueltig, das Gateway meldet sich nicht an."""
+    alt = {**KOPIE, "format": "smartheat-werk-1"}
+    with caplog.at_level(logging.WARNING):
+        assert _lesen(tmp_path, alt) is None
+    assert "Felder" in caplog.text
+    assert _lesen(tmp_path, {**alt, "format": "smartheat-werk-2"}) is None  # ohne PMK nie gueltig
+    assert _lesen(tmp_path, {**GUT, "format": "smartheat-werk-1"}) is None
 
 
 @pytest.mark.parametrize("pfad, wert", [
@@ -118,6 +134,11 @@ def test_seriennummer_grossbuchstaben_ziffern_bindestrich_4_bis_32_zeichen(tmp_p
 def test_salz_hat_16_und_hash_32_byte(tmp_path, name, laenge, gueltig):
     wert = base64.b64encode(bytes(laenge)).decode()
     assert (_lesen(tmp_path, _mit(GUT, wert, "passwort", name)) is not None) == gueltig
+
+
+@pytest.mark.parametrize("laenge, gueltig", [(32, True), (31, False), (33, False), (16, False), (0, False)])
+def test_pmk_hat_32_byte(tmp_path, laenge, gueltig):
+    assert (_lesen(tmp_path, _mit(GUT, base64.b64encode(bytes(laenge)).decode(), "pmk")) is not None) == gueltig
 
 
 @pytest.mark.parametrize("name, wert", [
@@ -228,7 +249,20 @@ def test_ungueltige_datei_meldet_eine_warnung_ohne_inhalt(tmp_path, caplog):
     assert "ungueltig" in text
 
 
-@pytest.mark.parametrize("roh", [b'{"geheim": "TOPSECRET"', b"TOPSECRET", b'{"format": "TOPSECRET"}'])
+def test_ein_ungueltiger_pmk_steht_nicht_im_protokoll(tmp_path, caplog):
+    falsch = PMK[:-4] + "\n"
+    with caplog.at_level(logging.DEBUG):
+        assert _lesen(tmp_path, _mit(GUT, falsch, "pmk")) is None
+    assert "pmk" in caplog.text and PMK[:-4] not in caplog.text
+
+
+def test_eine_gueltige_datei_legt_den_pmk_nicht_ins_protokoll(tmp_path, caplog):
+    with caplog.at_level(logging.DEBUG):
+        assert _lesen(tmp_path, GUT) == GUT
+    assert PMK not in caplog.text
+
+
+@pytest.mark.parametrize("roh", [b'{"geheim": "TOPSECRET"',b"TOPSECRET", b'{"format": "TOPSECRET"}'])
 def test_auch_kaputtes_json_gibt_keinen_inhalt_ins_protokoll(tmp_path, caplog, roh):
     with caplog.at_level(logging.WARNING):
         assert _lesen(tmp_path, roh) is None
@@ -264,10 +298,26 @@ def test_start_kopiert_die_geprueften_werte_und_setzt_den_hostnamen(umgebung):
     befehle = Befehle()
     assert werk.main(["start"], pfad=pfad, run=befehle) == 0
     kopie = wurzel / "host" / "werk.json"
-    assert json.loads(kopie.read_text()) == GUT
+    assert json.loads(kopie.read_text()) == KOPIE
+    assert PMK not in kopie.read_text() and "pmk" not in kopie.read_text()
     assert (kopie.stat().st_mode & 0o777) == 0o644
     assert [aufruf for aufruf, _ in befehle.aufrufe] == [["hostnamectl", "--transient", "hostname", "smartheat-0001"]]
     assert befehle.aufrufe[0][1]["timeout"] > 0
+
+
+def test_die_kopie_entsteht_aus_einer_positivliste_ein_neues_feld_gelangt_nicht_hinein(umgebung, monkeypatch):
+    """Ein kuenftiges Feld der Partition werk erreicht den Container erst, wenn jemand es in die Liste aufnimmt."""
+    wurzel, pfad = umgebung
+    monkeypatch.setattr(werk, "_FELDER", werk._FELDER | {"neu"})
+    monkeypatch.setattr(werk, "_problem", lambda daten: None)
+    _schreiben(pfad, {**GUT, "neu": "GEHEIM-NEU"})
+    assert werk.main(["start"], pfad=pfad, run=Befehle()) == 0
+    text = (wurzel / "host" / "werk.json").read_text()
+    assert json.loads(text) == KOPIE and "GEHEIM-NEU" not in text and PMK not in text
+
+
+def test_die_positivliste_ist_genau_die_felder_ohne_pmk():
+    assert werk.KOPIE_FELDER == frozenset(KOPIE) == set(GUT) - {"pmk"}
 
 
 def test_start_kopiert_nie_etwas_ueber_die_geprueften_werte_hinaus(umgebung):
@@ -276,7 +326,7 @@ def test_start_kopiert_nie_etwas_ueber_die_geprueften_werte_hinaus(umgebung):
     wurzel, pfad = umgebung
     _schreiben(pfad, json.dumps(GUT, indent=3) + "\n\n\n")
     assert werk.main(["start"], pfad=pfad, run=Befehle()) == 0
-    assert json.loads((wurzel / "host" / "werk.json").read_text()) == GUT
+    assert json.loads((wurzel / "host" / "werk.json").read_text()) == KOPIE
     assert "\n\n" not in (wurzel / "host" / "werk.json").read_text()
 
 
@@ -286,7 +336,7 @@ def test_start_kopiert_nie_etwas_ueber_die_geprueften_werte_hinaus(umgebung):
 def test_ungueltig_oder_fehlend_loescht_die_alte_kopie_und_laesst_den_hostnamen(umgebung, daten):
     wurzel, pfad = umgebung
     kopie = wurzel / "host" / "werk.json"
-    kopie.write_text(json.dumps(GUT))
+    kopie.write_text(json.dumps(KOPIE))
     if daten is not None:
         _schreiben(pfad, daten)
     befehle = Befehle()
@@ -334,7 +384,7 @@ def test_scheitert_der_hostname_endet_der_dienst_mit_1_die_kopie_bleibt(umgebung
     wurzel, pfad = umgebung
     _schreiben(pfad, GUT)
     assert werk.main(["start"], pfad=pfad, run=Befehle(returncode=1, fehler=fehler)) == 1
-    assert json.loads((wurzel / "host" / "werk.json").read_text()) == GUT
+    assert json.loads((wurzel / "host" / "werk.json").read_text()) == KOPIE
 
 
 @pytest.mark.parametrize("argv", [[], ["stop"], ["start", "x"], ["--help"]])
@@ -353,11 +403,13 @@ def test_der_dienst_nutzt_den_standardpfad_auf_werk():
 
 # --- Spiegel im Container (smartheat_gateway.anmeldung.werk_lesen): dieselben Faelle, dieselbe Entscheidung ----------
 
+# Der Host prueft die ganze Datei (mit PMK), der Container die Kopie ohne PMK: dieselben Aenderungen am Gut-Fall laufen
+# gegen beide; wo der Host gueltig entscheidet, muss der Container genau die Kopie der Werte liefern, sonst beide ungueltig.
 _PFADE = [("format",), ("seriennummer",), ("hostname",), ("passwort",), ("bespielt",), ("hardware",),
           ("passwort", "verfahren"), ("passwort", "n"), ("passwort", "r"), ("passwort", "p"), ("passwort", "salz"),
           ("passwort", "hash")]
 _WERTE = [
-    (("format",), 1), (("format",), "smartheat-werk-2"), (("seriennummer",), "abcd"), (("seriennummer",), "ABC"),
+    (("format",), 1), (("format",), "smartheat-werk-1"), (("seriennummer",), "abcd"), (("seriennummer",), "ABC"),
     (("seriennummer",), "A" * 33), (("seriennummer",), "ABCD\n"), (("hostname",), "Smartheat"), (("hostname",), ""),
     (("hostname",), "a" * 64), (("hostname",), "smart.heat"), (("hostname",), "smartheat\n"), (("hostname",), "a" * 63),
     (("passwort",), "scrypt"), (("bespielt",), "2026-02-30"), (("bespielt",), "2026-1-1"), (("bespielt",), "2000-02-29"),
@@ -373,35 +425,76 @@ _WERTE = [
     (("seriennummer",), 1234), (("hostname",), 1), (("hostname",), "sm\u00e4rt"), (("hardware",), None),
     (("passwort",), []), (("format",), None),
 ]
-_VOLL = json.dumps(GUT).encode()
-_ROH = [_VOLL[:-1] + b" " * (4096 - len(_VOLL)) + b"}", _VOLL + b" " * (4096 - len(_VOLL)), _VOLL + b" " * (4097 - len(_VOLL)), _VOLL + b" " * (4095 - len(_VOLL)),
-        b"", b"{", b"[]", b"null", b"\xff\xfe{}", b'{"a": NaN}', json.dumps(GUT).encode() + b" " * 4000,
-        json.dumps(GUT).encode(), json.dumps(GUT).replace('"hostname"', '"hostname": "x", "hostname"').encode(),
-        json.dumps(GUT, ensure_ascii=False).replace("Raspberry Pi 5", "\u00e4" * 32).encode()]
+def _roh(voll: dict) -> list[bytes]:
+    text = json.dumps(voll).encode()
+    return [text[:-1] + b" " * (4096 - len(text)) + b"}", text + b" " * (4096 - len(text)),
+            text + b" " * (4097 - len(text)), text + b" " * (4095 - len(text)),
+            b"", b"{", b"[]", b"null", b"\xff\xfe{}", b'{"a": NaN}', text + b" " * 4000,
+            text, json.dumps(voll).replace('"hostname"', '"hostname": "x", "hostname"').encode(),
+            json.dumps(voll, ensure_ascii=False).replace("Raspberry Pi 5", "\u00e4" * 32).encode()]
 
 
-def _faelle():
-    faelle = [json.dumps(GUT).encode()]
-    faelle += [json.dumps(_ohne(GUT, *pfad)).encode() for pfad in _PFADE]
-    faelle += [json.dumps(_mit(GUT, wert, *pfad)).encode() for pfad, wert in _WERTE]
-    faelle += [json.dumps(_mit(GUT, "x", *ort, "pilot")).encode() for ort in ((), ("passwort",))]
-    return faelle + _ROH
+def _faelle(gut: dict) -> list[bytes]:
+    faelle = [json.dumps(gut).encode()]
+    faelle += [json.dumps(_ohne(gut, *pfad)).encode() for pfad in _PFADE]
+    faelle += [json.dumps(_mit(gut, wert, *pfad)).encode() for pfad, wert in _WERTE]
+    faelle += [json.dumps(_mit(gut, "x", *ort, "pilot")).encode() for ort in ((), ("passwort",))]
+    return faelle + _roh(gut)
 
 
 def test_der_container_spiegel_entscheidet_in_jedem_fall_wie_der_host(tmp_path):
     """Der Container prueft die Kopie von werk.json mit eigenem Code (Paketgrenze); dieselben Faelle laufen gegen beide
-    und muessen gleich entscheiden: gleiches Ergebnis (gueltig mit denselben Werten oder ungueltig)."""
-    pfad = tmp_path / "werk.json"
+    und muessen gleich entscheiden: gueltig mit denselben Werten (ohne PMK) oder ungueltig."""
+    host_pfad, kopie_pfad = tmp_path / "werk.json", tmp_path / "kopie.json"
+    host_faelle, kopie_faelle = _faelle(GUT), _faelle(KOPIE)
+    assert len(host_faelle) == len(kopie_faelle)
     gueltig = 0
-    for roh in _faelle():
-        pfad.write_bytes(roh)
-        assert anmeldung.werk_lesen(pfad) == werk.lesen(pfad), roh[:80]
-        gueltig += werk.lesen(pfad) is not None
-    assert 0 < gueltig < len(_faelle())
+    for host_roh, kopie_roh in zip(host_faelle, kopie_faelle):
+        host_pfad.write_bytes(host_roh)
+        kopie_pfad.write_bytes(kopie_roh)
+        host = werk.lesen(host_pfad)
+        erwartet = None if host is None else {name: wert for name, wert in host.items() if name != "pmk"}
+        assert anmeldung.werk_lesen(kopie_pfad) == erwartet, host_roh[:80]
+        gueltig += host is not None
+    assert 0 < gueltig < len(host_faelle)
+
+
+def test_der_container_spiegel_lehnt_die_datei_mit_pmk_und_das_alte_format_ab(tmp_path):
+    pfad = _schreiben(tmp_path / "werk.json", GUT)
+    assert anmeldung.werk_lesen(pfad) is None
+    assert anmeldung.werk_lesen(_schreiben(tmp_path / "alt.json", {**KOPIE, "format": "smartheat-werk-1"})) is None
+    assert anmeldung.werk_lesen(_schreiben(tmp_path / "kopie.json", KOPIE)) == KOPIE
+
+
+# --- SSID und PMK des Hotspots ----------------------------------------------------------------------------------
+
+
+def test_pmk_nach_ieee_802_11i_anhang_h4():
+    """Pruefvektor des Standards: Passphrase "password", SSID "IEEE"."""
+    erwartet = bytes.fromhex("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e")
+    assert hashlib.pbkdf2_hmac("sha1", b"password", b"IEEE", 4096, 32) == erwartet  # Vektor stimmt mit der Bibliothek
+    assert werk._pmk_aus("password", "IEEE") == erwartet
+
+
+def test_ssid_aus_der_seriennummer():
+    assert werk.ssid("P-0001") == "Setwell-0001"
+    assert werk.ssid("P-1234") == "Setwell-1234"
+
+
+@pytest.mark.parametrize("nummer", ["P-", "P", "P-12345678901234567890123456789", "p-0001", "P-00 1", ""])
+def test_ssid_lehnt_ungeeignete_seriennummern_ab(nummer):
+    with pytest.raises(ValueError):
+        werk.ssid(nummer)
+
+
+def test_pmk_aus_passwort_und_seriennummer_nutzt_die_abgeleitete_ssid():
+    erwartet = hashlib.pbkdf2_hmac("sha1", b"Etikett-Passwort", b"Setwell-0001", 4096, 32)
+    assert werk.pmk("Etikett-Passwort", "P-0001") == erwartet
+    assert werk.pmk("Etikett-Passwort", "P-0002") != erwartet
 
 
 def test_der_container_spiegel_lehnt_symlink_ordner_fifo_und_riesendatei_ab(tmp_path):
-    echt = _schreiben(tmp_path / "echt.json", GUT)
+    echt = _schreiben(tmp_path / "echt.json", KOPIE)
     link = tmp_path / "link.json"
     link.symlink_to(echt)
     ordner = tmp_path / "ordner"
@@ -413,4 +506,5 @@ def test_der_container_spiegel_lehnt_symlink_ordner_fifo_und_riesendatei_ab(tmp_
         handle.truncate(64 * 1024 * 1024)
     for pfad in (link, ordner, fifo, gross, tmp_path / "fehlt.json"):
         assert anmeldung.werk_lesen(pfad) is None and werk.lesen(pfad) is None, pfad
-    assert anmeldung.werk_lesen(echt) == werk.lesen(echt) == GUT
+    assert anmeldung.werk_lesen(echt) == KOPIE
+    assert werk.lesen(_schreiben(tmp_path / "voll.json", GUT)) == GUT
