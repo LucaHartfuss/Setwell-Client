@@ -16,7 +16,7 @@ erwartet_ja() { local n=$1; shift; if "$@"; then ergebnis "$n" ok; else ergebnis
 erwartet_nein() { local n=$1; shift; if "$@"; then ergebnis "$n" fail; else ergebnis "$n" ok; fi; }
 
 DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || setup_fail "apt-get update"
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker.io iptables nftables iproute2 \
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker.io docker-cli iptables nftables iproute2 \
   procps ca-certificates python3 busybox-static >/dev/null || setup_fail "apt-get install"
 
 # Pruef-Programm im Handy- und Hausnetz-Namespace (Python statt nc: gleiches Verhalten auf jeder Plattform)
@@ -86,7 +86,13 @@ sysctl -qw net.ipv4.ip_forward=1 || setup_fail "ip_forward"
 rm -f /tmp/udp67.log /tmp/udp53.log
 (python3 /tmp/probe.py lausche 67 /tmp/udp67.log >/dev/null 2>&1 &)
 (python3 /tmp/probe.py lausche 53 /tmp/udp53.log >/dev/null 2>&1 &)
-sleep 2
+# Warten, bis jeder Dienst lauscht (ein festes sleep war unter Last zu kurz: Kontrolle "haus" falsch rot)
+lauscht() {  # [netns] ss-Optionen Port
+  local ns=() ; [ "$1" = haus ] && { ns=(ip netns exec haus); shift; }
+  for _ in $(seq 1 30); do [ -n "$("${ns[@]}" ss -H "$1" "sport = :$2")" ] && return 0; sleep 1; done
+  return 1
+}
+lauscht -ltn 22 && lauscht haus -ltn 9000 && lauscht -lun 67 && lauscht -lun 53 || setup_fail "Dienste lauschen nicht"
 
 phone() { ip netns exec phone "$@"; }
 tcp_von_phone() { phone timeout 6 python3 /tmp/probe.py tcp "$1" "$2" >/dev/null 2>&1; }
