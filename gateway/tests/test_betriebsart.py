@@ -155,6 +155,19 @@ def test_the_cloud_execute_raises_when_locked_and_never_reaches_the_api(data_dir
     assert aufrufe == []
 
 
+def test_the_simulation_write_and_prepare_raise_when_locked_and_change_nothing(data_dir, clock, gesperrt):
+    """Letzte Schranke auch im Simulationstreiber (Review c3b Teil 2, F3): fuehrt ein Pfad an der Huelle vorbei, aendert er die
+    Simulationsdatei nicht und zaehlt kein Schreiben."""
+    [(driver_id, parameter)] = [(i, p) for i, p in CASES if i == "simulation"][:1]
+    host = _host(Paths(data_dir), konfiguration(), clock)
+    innen = host._create_driver({"id": driver_id, "parameter": parameter}, BINDINGS[parameter["lever_set"]]).treiber
+    with pytest.raises(betriebsart.SchreibenGesperrt):
+        innen.write("curve", 1.2)
+    with pytest.raises(betriebsart.SchreibenGesperrt):
+        innen.prepare()
+    assert innen.physical_writes == 0
+
+
 def test_the_mirror_set_raises_when_locked_and_publishes_nothing(clock, gesperrt):
     bus = FakeBus()
     mirror = ZigbeeMirror(bus, clock)
