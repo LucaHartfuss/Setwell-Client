@@ -1,12 +1,15 @@
-"""Die Partition werk: /werk/werk.json (root, 0644, nur lesend eingehaengt) traegt Seriennummer, Hostname und den
-scrypt-Hash des Geraetepassworts. `lesen` prueft die Datei streng: ein Feld mehr, ein falscher Typ oder Wert, ein
-Symlink oder mehr als 4 KiB machen sie ungueltig (`None`, eine Warnung ohne Inhalt). Der Container sieht `werk` nicht:
-`start` (Unit smartheat-werk.service, bei jedem Start vor dem Netz) kopiert die geprueften Werte nach
-SHG_ROOT/host/werk.json (0644, im Container nur lesend) und setzt den fluechtigen Hostnamen; ungueltig oder fehlend:
-Kopie geloescht, keine Anmeldung moeglich, der Hostname bleibt der des Images. Die Regeln stehen in `_problem` so, dass
-der Container sie mit eigenem Code spiegeln kann."""
+"""Die Partition werk: /werk/werk.json (root, 0600, nur lesend eingehaengt) traegt Seriennummer, Hostname, den
+scrypt-Hash des Geraetepassworts und den PMK des Hotspots (PBKDF2 aus Passwort und SSID, 32 Byte; wer ihn kennt, kann
+den Hotspot betreiben, nicht aber das Passwort lesen). `lesen` prueft die Datei streng: ein Feld mehr, ein falscher Typ
+oder Wert, das alte Format 1, ein Symlink oder mehr als 4 KiB machen sie ungueltig (`None`, eine Warnung ohne Inhalt).
+Der Container sieht `werk` nicht: `start` (Unit smartheat-werk.service, bei jedem Start vor dem Netz) kopiert die
+geprueften Werte nach SHG_ROOT/host/werk.json (0644, im Container nur lesend) und setzt den fluechtigen Hostnamen; die
+Kopie enthaelt nur die Felder der Positivliste `KOPIE_FELDER`, nie den PMK. Ungueltig oder fehlend: Kopie geloescht,
+keine Anmeldung moeglich, der Hostname bleibt der des Images. Die Regeln stehen in `_problem` so, dass der Container
+sie mit eigenem Code spiegeln kann."""
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import os
@@ -24,14 +27,19 @@ logger = logging.getLogger(__name__)
 
 WERK_PFAD = Path("/werk/werk.json")
 MAX_BYTES = 4096
-FORMAT = "smartheat-werk-1"
+FORMAT = "smartheat-werk-2"
 HOSTNAME_FRIST_SEKUNDEN = 10
-_FELDER = {"format", "seriennummer", "hostname", "passwort", "bespielt", "hardware"}
+PMK_RUNDEN = 4096  # IEEE 802.11i Anhang H.4
+PMK_BYTES = 32
+_FELDER = {"format", "seriennummer", "hostname", "passwort", "pmk", "bespielt", "hardware"}
+# Was der Container sieht: Positivliste, damit ein kuenftiges Feld nie unbemerkt in die Kopie gelangt.
+KOPIE_FELDER = frozenset({"format", "seriennummer", "hostname", "passwort", "bespielt", "hardware"})
 _PASSWORT = {"verfahren", "n", "r", "p", "salz", "hash"}
 _SERIENNUMMER = re.compile(r"[A-Z0-9-]{4,32}", re.ASCII)
 _HOSTNAME = re.compile(r"[a-z0-9-]{1,63}", re.ASCII)
 _DATUM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _SCRYPT = {"n": 131072, "r": 8, "p": 1}
+_SSID_SERIENNUMMER = re.compile(r"P-([0-9]{4,8})", re.ASCII)
 
 
 class _DoppelterSchluessel(ValueError):
@@ -92,11 +100,30 @@ def _problem(daten) -> str | None:
         return "passwort.salz"
     if not _base64(passwort["hash"], 32):
         return "passwort.hash"
+    if not _base64(daten["pmk"], PMK_BYTES):
+        return "pmk"
     if not _datum(daten["bespielt"]):
         return "bespielt"
     if not (_text(daten["hardware"]) and len(daten["hardware"]) <= 32):
         return "hardware"
     return None
+
+
+def ssid(seriennummer: str) -> str:
+    """Der Hotspot-Name `Setwell-<nnnn>` aus einer Seriennummer `P-nnnn`; sonst ValueError (ohne den Wert zu nennen)."""
+    treffer = _SSID_SERIENNUMMER.fullmatch(seriennummer) if _text(seriennummer) else None
+    if treffer is None:
+        raise ValueError("Seriennummer ohne SSID")
+    return f"Setwell-{treffer.group(1)}"
+
+
+def _pmk_aus(passwort: str, ssid: str) -> bytes:
+    return hashlib.pbkdf2_hmac("sha1", passwort.encode(), ssid.encode(), PMK_RUNDEN, PMK_BYTES)
+
+
+def pmk(passwort: str, seriennummer: str) -> bytes:
+    """Der PMK, den ein WPA2-Hotspot mit dieser Passphrase und der SSID der Seriennummer ableitet."""
+    return _pmk_aus(passwort, ssid(seriennummer))
 
 
 def _roh_lesen(pfad: Path) -> bytes | None:
@@ -167,7 +194,8 @@ def main(argv: list[str] | None = None, *, pfad: Path = WERK_PFAD,
     daten = lesen(pfad)
     if daten is None:
         return 0 if _kopie_loeschen(ziel) else 1
-    dateien.schreiben_json(ziel, daten, modus=dateien.LESBAR)
+    kopie = {name: wert for name, wert in daten.items() if name in KOPIE_FELDER}
+    dateien.schreiben_json(ziel, kopie, modus=dateien.LESBAR)
     try:
         ergebnis = run(["hostnamectl", "--transient", "hostname", daten["hostname"]], capture_output=True, text=True,
                        check=False, timeout=HOSTNAME_FRIST_SEKUNDEN)

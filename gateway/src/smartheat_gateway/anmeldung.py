@@ -48,7 +48,7 @@ SITZUNG_MAX = 16
 
 WERK_DATEI = "werk.json"
 WERK_MAX_BYTES = 4096
-_FORMAT = "smartheat-werk-1"
+_FORMAT = "smartheat-werk-2"
 _FELDER = {"format", "seriennummer", "hostname", "passwort", "bespielt", "hardware"}
 _PASSWORT = {"verfahren", "n", "r", "p", "salz", "hash"}
 _SERIENNUMMER = re.compile(r"[A-Z0-9-]{4,32}", re.ASCII)

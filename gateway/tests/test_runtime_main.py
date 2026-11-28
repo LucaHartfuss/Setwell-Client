@@ -619,7 +619,7 @@ def test_vorbereiten_returns_host_and_device_with_the_diagnosis_page_up(world, v
         assert ohne_sitzung.value.code == 401
         eintrag = anmeldung.passwort_eintrag("Etikett-Passwort", bytes(16))
         dateien.schreiben_json(world.host_dir / "werk.json", {
-            "format": "smartheat-werk-1", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
+            "format": "smartheat-werk-2", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
             "passwort": eintrag, "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"}, modus=dateien.LESBAR)
         verbindung = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         verbindung.request("POST", "/anmelden", "passwort=Etikett-Passwort",

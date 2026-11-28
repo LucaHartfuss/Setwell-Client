@@ -449,7 +449,7 @@ def test_der_container_spiegel_entscheidet_in_jedem_fall_wie_der_host(tmp_path):
     host_faelle, kopie_faelle = _faelle(GUT), _faelle(KOPIE)
     assert len(host_faelle) == len(kopie_faelle)
     gueltig = 0
-    for host_roh, kopie_roh in zip(host_faelle, kopie_faelle):
+    for host_roh, kopie_roh in zip(host_faelle, kopie_faelle, strict=True):
         host_pfad.write_bytes(host_roh)
         kopie_pfad.write_bytes(kopie_roh)
         host = werk.lesen(host_pfad)

@@ -3,11 +3,12 @@
 Aufruf:  python3 gateway/release/werk_erzeugen.py --seriennummer P-0001 --hostname setwell-p-0001 ZIEL
 
 ZIEL ist der Pfad der Datei auf der eingehaengten Partition `werk` des bespielten Datentraegers. Das Geraetepasswort wird
-nur per `getpass` zweimal abgefragt, nie als Argument gelesen und nie ausgegeben oder protokolliert; gespeichert wird
-allein der scrypt-Hash mit frischem Salz. Das Format und seine Regeln bestimmt der Leser des Geraets
-(`smartheat_host.werk`): der Erzeuger prueft die Werte vor dem Schreiben und die geschriebene Datei danach mit genau
-diesem Leser; besteht sie nicht, bleibt keine Datei zurueck. Der Schreibweg ist der atomare des Geraetekerns (0644,
-ersetzt einen Symlink am Zielnamen, statt ihm zu folgen)."""
+nur per `getpass` zweimal abgefragt, nie als Argument gelesen und nie ausgegeben oder protokolliert; gespeichert werden
+allein der scrypt-Hash mit frischem Salz und der PMK des Hotspots (PBKDF2 aus Passwort und der SSID, die aus der
+Seriennummer P-nnnn folgt; das Passwort ist daher eine WPA2-Passphrase aus 12 bis 63 druckbaren ASCII-Zeichen). Das
+Format und seine Regeln bestimmt der Leser des Geraets (`smartheat_host.werk`): der Erzeuger prueft die Werte vor dem
+Schreiben und die geschriebene Datei danach mit genau diesem Leser; besteht sie nicht, bleibt keine Datei zurueck. Der
+Schreibweg ist der atomare des Geraetekerns (0600, ersetzt einen Symlink am Zielnamen, statt ihm zu folgen)."""
 import argparse
 import base64
 import getpass
@@ -24,7 +25,7 @@ from smartheat_core import dateien  # noqa: E402
 from smartheat_host import werk  # noqa: E402
 
 PASSWORT_MIN = 12  # Zeichen; das Etikett-Passwort soll mindestens 60 Bit Zufall haben (12 Zeichen aus a-zA-Z0-9 = 71 Bit)
-PASSWORT_MAX = 128
+PASSWORT_MAX = 63  # laengste WPA2-Passphrase
 HARDWARE_STANDARD = "Raspberry Pi 5"
 SCRYPT_MAXMEM = 268435456  # 256 MiB; n=131072, r=8 braucht rund 128 MiB
 SALZ_BYTES = 16
@@ -45,6 +46,7 @@ def _daten(args: argparse.Namespace, passwort: str) -> dict:
         "seriennummer": args.seriennummer,
         "hostname": args.hostname,
         "passwort": {"verfahren": "scrypt", **verfahren, "salz": _b64(salz), "hash": _b64(hash_)},
+        "pmk": _b64(werk.pmk(passwort, args.seriennummer)),
         "bespielt": args.bespielt,
         "hardware": args.hardware,
     }
@@ -53,6 +55,8 @@ def _daten(args: argparse.Namespace, passwort: str) -> dict:
 def _passwort_problem(passwort: str) -> str | None:
     if not PASSWORT_MIN <= len(passwort) <= PASSWORT_MAX:
         return f"Passwort: {PASSWORT_MIN} bis {PASSWORT_MAX} Zeichen"
+    if not all(" " <= zeichen <= "~" for zeichen in passwort):
+        return "Passwort: nur druckbare ASCII-Zeichen"
     return None
 
 
@@ -73,9 +77,14 @@ def main(argv: list[str] | None = None, *, passwort_eingabe: Callable[[str], str
         print(f"Ordner {args.ziel.parent} fehlt (Partition werk eingehaengt?)", file=sys.stderr)
         return 2
     vorab = {"format": werk.FORMAT, "seriennummer": args.seriennummer, "hostname": args.hostname,
-             "bespielt": args.bespielt, "hardware": args.hardware}
+             "pmk": _b64(bytes(werk.PMK_BYTES)), "bespielt": args.bespielt, "hardware": args.hardware}
     problem = werk._problem({**vorab, "passwort": {"verfahren": "scrypt", **werk._SCRYPT,
                                                    "salz": _b64(bytes(SALZ_BYTES)), "hash": _b64(bytes(HASH_BYTES))}})
+    if problem is None:
+        try:
+            werk.ssid(args.seriennummer)
+        except ValueError:
+            problem = "seriennummer"
     if problem is not None:
         print(f"Ungueltiger Wert: Feld {problem}", file=sys.stderr)
         return 2
@@ -88,7 +97,7 @@ def main(argv: list[str] | None = None, *, passwort_eingabe: Callable[[str], str
         print(problem, file=sys.stderr)
         return 2
     daten = _daten(args, passwort)
-    dateien.schreiben_json(args.ziel, daten, modus=dateien.LESBAR)
+    dateien.schreiben_json(args.ziel, daten, modus=dateien.PRIVAT)
     if werk.lesen(args.ziel) != daten:
         args.ziel.unlink(missing_ok=True)
         print("Der Leser lehnt die geschriebene Datei ab: Datei entfernt", file=sys.stderr)

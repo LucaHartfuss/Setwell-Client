@@ -20,7 +20,7 @@ SALZ = bytes(range(16))
 RICHTIG = "richtiges-Passwort"
 EINTRAG = passwort_eintrag(RICHTIG, SALZ)  # einmal echt gerechnet; die Tests unten benutzen den Eintrag nur zum Gueltigsein
 WERK = {
-    "format": "smartheat-werk-1", "seriennummer": "SHG-0001", "hostname": "smartheat-0001", "passwort": EINTRAG,
+    "format": "smartheat-werk-2", "seriennummer": "SHG-0001", "hostname": "smartheat-0001", "passwort": EINTRAG,
     "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5",
 }
 SNAPSHOT = {
