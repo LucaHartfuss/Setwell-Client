@@ -1,16 +1,18 @@
-"""Diagnoseseite hinter dem Etikett-Passwort (SG-05, S-13, GW 8): nur lesend, statisches HTML ohne
-JavaScript, Selbstaktualisierung alle 10 s. Alles ausser /anmelden verlangt eine Sitzung (anmeldung.py), auch /healthz
+"""Diagnoseseite hinter dem Etikett-Passwort (SG-05, S-13, GW 8): statisches HTML ohne JavaScript, Selbstaktualisierung
+alle 10 s. Alles ausser /anmelden verlangt eine Sitzung (anmeldung.py), auch /healthz
 auf diesem Port; der Gesundheitsserver (nur_health, nur Loopback des Hosts) bleibt ohne Sitzung. Kein Server-Banner,
 keine Version. Zeigt den Zustand des Geraetekerns (wie die LED), die Seriennummer, Hinweise des Dienstes
 (Befehl hinweis), eigene Meldungen (Wunsch begrenzt, Soll-Quelle aus), eine abgelehnte Konfiguration und, solange das
-Gateway nicht uebernommen ist (Anzeige.code_zeigen) und nach einem Knopfdruck das Code-Fenster (15 min) offen ist,
-Geraete-ID und Uebernahme-Code (kein QR-Code und kein Portal-Link mit dem Code) - nur lokal; sonst nach einem Druck den Hinweis "keine Verbindung"
-bzw. "uebernommen". Dauerhaft, auch ohne Fenster, zeigt die Tabelle im Stand uebernommen die Zeile "uebernommen" und
+Gateway nicht uebernommen ist (Anzeige.code_zeigen) und nach dem Druck auf "Code anzeigen" das Code-Fenster (15 min) offen
+ist, Geraete-ID und Uebernahme-Code (kein QR-Code und kein Portal-Link mit dem Code) - nur lokal; sonst nach einem Druck den
+Hinweis "keine Verbindung" bzw. "uebernommen". Dauerhaft, auch ohne Fenster, zeigt die Tabelle im Stand uebernommen die Zeile "uebernommen" und
 die Maske der Adresse des Kontos (`a***@e***.com`, nie die volle Adresse), solange das Geraet eine hat.
 Bei offener Anmeldung beim Hersteller (`anmeldung`) zeigt die Seite hinter der Sitzung den Abschnitt "Anmelden beim Hersteller"
 mit der Adresse als Link und als QR-Code (Inline-SVG; geheimer state; nur in dieser Antwort, nie im Zustand, in
 diagnostics oder im Log).
 Die festen Texte stehen in lokale_texte.json (de, en); Accept-Language waehlt nur zwischen den beiden (sonst en) und wird nie ausgegeben.
+Formulare hinter der Anmeldung (POST /code): Sitzung, CSRF-Token der Sitzung (verstecktes Feld) und ein passender Origin sind
+Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit form-action und frame-ancestors.
 Den Uebernahmestand meldet der Server (claim_state, new_claim_code); bis dahin gilt der Stand des Bootstraps. /healthz
 fuer den Updater.
 
@@ -47,12 +49,13 @@ CROSS_SITE = ("cross-site", "same-site")  # Sec-Fetch-Site: eine fremde Seite lo
 FORMULAR_TYP = "application/x-www-form-urlencoded"
 MAX_VERBINDUNGEN = 64  # gleichzeitig bediente Verbindungen; weitere werden sofort geschlossen
 ANFRAGE_MAX_BYTES = 16384  # alles, was eine Verbindung lesen darf (Anfragezeile, Kopf, Koerper); mehr schliesst sie
+SCHUTZ_KOPF = "form-action 'self'; frame-ancestors 'none'"  # Content-Security-Policy jeder Antwort: Formulare nur an uns, kein Rahmen
 
 
 def seite(geraet, device) -> dict:
     """Auszug fuer die lokale Seite: geraet_host.snapshot() plus Geraete-ID und Uebernahme-Code (nur hier, nur im LAN,
-    nur solange das Geraet nicht uebernommen ist und das Code-Fenster nach einem Knopfdruck offen ist, S-2) und der
-    Hinweis des letzten Drucks ohne Code (code_hinweis: keine_verbindung, uebernommen)."""
+    nur solange das Geraet nicht uebernommen ist und das Code-Fenster nach dem Druck auf "Code anzeigen" offen ist, S-2)
+    und der Hinweis der letzten Anforderung ohne Code (code_hinweis: keine_verbindung, uebernommen)."""
     data = geraet.snapshot()
     sichtbar = geraet.code_sichtbar()
     data["code"] = device.uebernahme_code if device is not None and sichtbar else None
@@ -139,6 +142,11 @@ def _qr_svg(url: str) -> str:
     return segno.make(url, error="l").svg_inline(scale=4, border=4, dark="#000", light="#fff")
 
 
+def _csrf_feld(token: str) -> str:
+    """Das versteckte Feld jedes Formulars hinter der Anmeldung."""
+    return f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
+
+
 def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
     """Die Seite in `sprache` (de oder en, sonst die Standardsprache); alle festen Texte stehen in lokale_texte.json."""
     sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
@@ -175,11 +183,16 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
     code_hinweise = lokale_texte.gruppe(sprache, "code_hinweis")
     if data.get("code"):
         code = html.escape(data["code"])
-        claim = (f"<h2>{uebernehmen}</h2><p>{html.escape(t['label.geraet'])}: "
+        claim = (f"<p>{html.escape(t['label.geraet'])}: "
                  f"<strong>{html.escape(str(data.get('geraet')))}</strong></p>"
                  f"<p>{html.escape(t['label.code'])}: <strong>{code}</strong></p>")
     elif data.get("code_hinweis") in code_hinweise:
-        claim = f"<h2>{uebernehmen}</h2><p>{html.escape(code_hinweise[data['code_hinweis']])}</p>"
+        claim = f"<p>{html.escape(code_hinweise[data['code_hinweis']])}</p>"
+    if isinstance(data.get("csrf"), str) and data.get("device_state") in (None, "nicht_uebernommen"):
+        claim += (f'<form method="post" action="/code">{_csrf_feld(data["csrf"])}'
+                  f'<p><button type="submit">{html.escape(t["knopf.code_anzeigen"])}</button></p></form>')
+    if claim:
+        claim = f"<h2>{uebernehmen}</h2>{claim}"
     hersteller = ""
     if isinstance(data.get("anmelde_url"), str) and data["anmelde_url"]:
         hersteller = (f"<h2>{html.escape(t['abschnitt.anmelden'])}</h2><p>{html.escape(t['text.anmelden'])}</p>"
@@ -290,6 +303,7 @@ class _BegrenzterServer(ThreadingHTTPServer):
 def start_server(
     port: int, snapshot_fn: Callable[[], dict], hostnames: Iterable[str] = (),
     *, nur_health: bool = False, zugang: Zugang | None = None, anmeldung: Callable[[], str | None] | None = None,
+    code_anfordern: Callable[[], str | None] | None = None,
 ) -> ThreadingHTTPServer:
     """`nur_health`: der Gesundheitsserver fuer Compose-Healthcheck und Updater antwortet nur auf /healthz (kein HTML,
     kein Uebernahme-Code, keine Sitzung). Er hat eigene Plaetze und Fristen; die Compose-Datei veroeffentlicht ihn nur
@@ -298,7 +312,8 @@ def start_server(
     Grenzen).
     Die Seite (ohne `nur_health`) verlangt `zugang`: ohne ihn gaebe es keine Anmeldung, und der Server wuerde nicht
     gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
-    nur in die Antwort der Seite hinter der Sitzung."""
+    nur in die Antwort der Seite hinter der Sitzung. `code_anfordern` erzeugt auf den Druck "Code anzeigen" (POST /code)
+    den Uebernahme-Code des Geraets; ohne ihn gibt es weder Knopf noch Pfad."""
     if zugang is None and not nur_health:
         raise ValueError("Die Diagnoseseite braucht einen Zugang (Anmeldung)")
     allowed = frozenset(hostnames)
@@ -342,6 +357,7 @@ def start_server(
                 self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", SCHUTZ_KOPF)
             for name, value in extra:
                 self.send_header(name, value)
             self.end_headers()
@@ -401,15 +417,19 @@ def start_server(
                 return False
             return True
 
-        def _angemeldet(self) -> bool:
+        def _sitzung(self) -> str | None:
+            """Das Token der gueltigen Sitzung aus dem Cookie, sonst None."""
             if zugang is None:
-                return True  # Gesundheitsserver: nur Loopback des Hosts
+                return None
             for kopf in self.headers.get_all("Cookie", []):
                 for teil in kopf.split(";"):
                     name, _, wert = teil.strip().partition("=")
                     if name == SITZUNG_COOKIE and zugang.sitzungen.gueltig(wert):
-                        return True
-            return False
+                        return wert
+            return None
+
+        def _angemeldet(self) -> bool:
+            return zugang is None or self._sitzung() is not None  # ohne Zugang: Gesundheitsserver, nur Loopback des Hosts
 
         def do_GET(self):
             if not self._zugelassen():
@@ -437,41 +457,75 @@ def start_server(
                 return
             werk = zugang.werk() if zugang is not None else None
             data = {**data, "seriennummer": werk["seriennummer"] if werk is not None else None,
-                    "anmelde_url": self._anmelde_url()}
+                    "anmelde_url": self._anmelde_url(),
+                    "csrf": zugang.sitzungen.csrf(self._sitzung()) if zugang is not None and code_anfordern else None}
             self._seite(200, render_html(data, self._sprache()))
 
         def do_POST(self):
             if not self._zugelassen():
                 return
-            if self.path != "/anmelden" or zugang is None:
-                if zugang is None or self._angemeldet():
-                    self.send_error(501)
-                else:
-                    self._answer(401)
+            if zugang is None:
+                self.send_error(501)
                 return
-            self._anmelden(zugang)
+            if self.path == "/anmelden":
+                self._anmelden(zugang)
+                return
+            sitzung = self._sitzung()
+            if sitzung is None:
+                self._answer(401)
+            elif self.path == "/code" and code_anfordern is not None:
+                self._code(zugang, sitzung, code_anfordern)
+            else:
+                self.send_error(501)
 
-        def _anmelden(self, zugang: Zugang) -> None:
-            """Formular mit nur dem Passwort: Typ und Laenge werden vor dem Lesen geprueft (hoechstens 256 Byte)."""
+        def _formular(self, max_felder: int) -> dict[str, list[str]] | None:
+            """Der Koerper eines Formulars (`application/x-www-form-urlencoded`, hoechstens 256 Byte): Typ und Laenge
+            werden vor dem Lesen geprueft. Ist er unbrauchbar, ist die Antwort schon gesendet und das Ergebnis None."""
             self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
-            if self._fremder_ursprung():
-                self._answer(403)  # ohne Pruefung und ohne Zaehlung
-                return
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != FORMULAR_TYP:
                 self._answer(415)
-                return
+                return None
             laenge = self.headers.get("Content-Length", "")
             if self.headers.get("Transfer-Encoding") is not None or not (laenge.isascii() and laenge.isdigit()):
                 self._answer(411)
-                return
+                return None
             if len(laenge) > LAENGE_STELLEN_MAX or int(laenge) > ANMELDUNG_MAX_BYTES:  # erst die Stellen, dann int()
                 self._answer(413)
-                return
+                return None
             try:
-                felder = urllib.parse.parse_qs(self.rfile.read(int(laenge)).decode(), keep_blank_values=True,
-                                               strict_parsing=True, max_num_fields=4, errors="strict")
+                return urllib.parse.parse_qs(self.rfile.read(int(laenge)).decode(), keep_blank_values=True,
+                                             strict_parsing=True, max_num_fields=max_felder, errors="strict")
             except ValueError:
                 self._answer(400)
+                return None
+
+        def _code(self, zugang: Zugang, sitzung: str, anfordern: Callable[[], str | None]) -> None:
+            """Der Knopf "Code anzeigen": Sitzung (schon geprueft), Origin (Pflicht) und CSRF-Token der Sitzung; dann
+            fordert das Geraet den Code an, solange es nicht uebernommen ist (die Seite zeigt ihn oder den Hinweis).
+            Fehler antworten ohne Einzelheiten."""
+            self.close_connection = True
+            if len(self.headers.get_all("Origin", [])) != 1 or self._fremder_ursprung():
+                self._answer(403)
+                return
+            felder = self._formular(max_felder=2)
+            if felder is None:
+                return
+            eingabe = felder.get("csrf", [])
+            if len(eingabe) != 1 or not zugang.sitzungen.csrf_gueltig(sitzung, eingabe[0]):
+                self._answer(403)
+                return
+            if snapshot_fn().get("device_state") in (None, "nicht_uebernommen"):
+                anfordern()
+            self._answer(303, extra=(("Location", "/"),))
+
+        def _anmelden(self, zugang: Zugang) -> None:
+            """Formular mit nur dem Passwort."""
+            if self._fremder_ursprung():
+                self.close_connection = True
+                self._answer(403)  # ohne Pruefung und ohne Zaehlung
+                return
+            felder = self._formular(max_felder=4)
+            if felder is None:
                 return
             passwort = felder.get("passwort", [])
             if len(passwort) != 1:

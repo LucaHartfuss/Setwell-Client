@@ -751,7 +751,7 @@ def test_der_sprachkopf_wird_nie_ausgegeben(lan_server, fremd):
     assert "Accept-Language" not in page
 
 
-# --- Hinweis auf das uebernehmende Konto: dauerhaft, nicht nur im Fenster des Knopfs ---
+# --- Hinweis auf das uebernehmende Konto: dauerhaft, nicht nur im Fenster nach "Code anzeigen" ---
 
 def test_die_seite_zeigt_uebernommen_und_die_maske_dauerhaft_ohne_offenes_fenster(geraet):
     geraet.code_fenster_bis = None

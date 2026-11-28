@@ -237,32 +237,43 @@ class Pruefstelle:
 
 
 class Sitzungen:
-    """Angemeldete Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens 16 (die aelteste faellt)."""
+    """Angemeldete Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens 16 (die aelteste faellt). Jede Sitzung traegt
+    ein eigenes CSRF-Token fuer die Formulare hinter der Anmeldung; es lebt und stirbt mit ihr."""
 
     def __init__(self, jetzt: Callable[[], float] = time.monotonic) -> None:
         self._jetzt = jetzt
         self._lock = threading.Lock()
-        self._ablauf: OrderedDict[str, float] = OrderedDict()
+        self._ablauf: OrderedDict[str, tuple[float, str]] = OrderedDict()  # Sitzung -> (Ablauf, CSRF-Token)
 
     def neu(self) -> str:
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._ablauf[token] = self._jetzt() + SITZUNG_SEKUNDEN
+            self._ablauf[token] = (self._jetzt() + SITZUNG_SEKUNDEN, secrets.token_urlsafe(32))
             while len(self._ablauf) > SITZUNG_MAX:
                 self._ablauf.popitem(last=False)
         return token
 
-    def gueltig(self, token: str | None) -> bool:
+    def csrf(self, token: str | None) -> str | None:
+        """Das CSRF-Token der gueltigen Sitzung `token`, sonst None."""
         if not token:
-            return False
+            return None
         with self._lock:
             jetzt = self._jetzt()
-            for abgelaufen in [name for name, ablauf in self._ablauf.items() if jetzt >= ablauf]:
+            for abgelaufen in [name for name, (ablauf, _) in self._ablauf.items() if jetzt >= ablauf]:
                 del self._ablauf[abgelaufen]
-            treffer = False
-            for name in self._ablauf:  # ueber alle, in konstanter Zeit je Eintrag
-                treffer |= hmac.compare_digest(name.encode(), token.encode())
+            treffer = None
+            for name, (_, csrf) in self._ablauf.items():  # ueber alle, in konstanter Zeit je Eintrag
+                if hmac.compare_digest(name.encode(), token.encode()):
+                    treffer = csrf
             return treffer
+
+    def gueltig(self, token: str | None) -> bool:
+        return self.csrf(token) is not None
+
+    def csrf_gueltig(self, token: str | None, eingabe: str | None) -> bool:
+        """Gehoert `eingabe` zum CSRF-Token der gueltigen Sitzung `token`? Vergleich in konstanter Zeit."""
+        erwartet = self.csrf(token)
+        return erwartet is not None and eingabe is not None and hmac.compare_digest(erwartet.encode(), eingabe.encode())
 
 
 class Zugang:

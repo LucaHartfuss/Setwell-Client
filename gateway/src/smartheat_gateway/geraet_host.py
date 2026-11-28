@@ -426,13 +426,20 @@ class GatewayDeviceHost(GeraetHostBasis):
     def code_anfordern(self) -> str | None:
         """Die Geraeteseite fordert nach der Anmeldung den Code an (Seiten-Thread). None, solange das Geraet nicht bereit
         ist: kein Geraetekern, noch keine Anzeige, gesperrt oder schon uebernommen. Binnen 60 s nach der letzten Erzeugung
-        derselbe Code, sonst ein neuer; jeder Aufruf haelt das Code-Fenster 15 min offen."""
+        derselbe Code, sonst ein neuer; jeder Aufruf haelt das Code-Fenster 15 min offen. Ohne Code merkt sich der Host
+        den Grund fuer die Seite (`code_hinweis`, 15 min): `uebernommen` oder `keine_verbindung` (Geraet noch nicht
+        bereit); bei einer Sperre erklaert schon der Zustand der Seite, warum es keinen Code gibt."""
         with self._code_sperre:
             anzeige, device = self.letzte_anzeige, self.device
-            if (device is None or anzeige is None or anzeige.zustand == "gesperrt"
-                    or anzeige.device_state not in (None, "nicht_uebernommen")):
-                return None
             now = self._clock()
+            if device is None or anzeige is None:
+                self._code_hinweis = ("keine_verbindung", now + CODE_FENSTER_SEKUNDEN)
+                return None
+            if anzeige.zustand == "gesperrt" or anzeige.device_state not in (None, "nicht_uebernommen"):
+                uebernommen = anzeige.device_state == "uebernommen" and anzeige.zustand != "gesperrt"
+                self._code_hinweis = ("uebernommen", now + CODE_FENSTER_SEKUNDEN) if uebernommen else None
+                return None
+            self._code_hinweis = None
             self.code_fenster_bis = now + CODE_FENSTER_SEKUNDEN
             if self.letzter_code is not None and now - self.letzter_code < CODE_ABSTAND_SEKUNDEN:
                 return device.uebernahme_code

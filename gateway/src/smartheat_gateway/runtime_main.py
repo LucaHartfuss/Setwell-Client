@@ -209,7 +209,8 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     # Token-Datei des Treibers; der Gesundheitsserver und der Zustand des Geraetekerns kennen sie nicht.
     tokens = oauth.TokenStore(paths.driver_secrets_dir / "vicare.json")
     diagnose.start_server(DIAG_PORT, lambda: diagnose.seite(geraet, device), hostnames,
-                          zugang=Zugang(host_dir / WERK_DATEI), anmeldung=tokens.offene_anmeldung)
+                          zugang=Zugang(host_dir / WERK_DATEI), anmeldung=tokens.offene_anmeldung,
+                          code_anfordern=geraet.code_anfordern)
     # Dieselben erlaubten Host-Namen: der Docker-Test des Updaters fragt den Dienst `runtime` im Test-Netz.
     diagnose.start_server(HEALTH_PORT, lambda: diagnose.seite(geraet, device), hostnames, nur_health=True)
     software_soll_nachholen(geraet, device)  # vor dem Geraete-Thread: kein Rennen mit einer neuen Konfiguration
