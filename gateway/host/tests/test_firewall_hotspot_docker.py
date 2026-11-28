@@ -27,6 +27,9 @@ PRUEFUNGEN = [
     "tcp22_nicht", "mqtt_nicht", "container_direkt_nicht", "haus_nicht", "tcp8080_an_hotspot_adresse_nicht",
     "haus_tcp22_bleibt_offen", "haus_tcp80_bleibt_offen", "tabelle_loeschbar", "nach_loeschen_tcp22_wie_zuvor",
     "nach_loeschen_haus_wie_zuvor",
+    # IPv6 am Hotspot (Auflage Planung 2026-11-28): ohne Tabelle offen, mit Tabelle verworfen, danach wie zuvor;
+    # dazu der Bus-Container direkt (Weiterleitung in ein Docker-Netz)
+    "kontrolle_ipv6_tcp22_ohne_tabelle_offen", "ipv6_tcp22_nicht", "bus_direkt_nicht", "nach_loeschen_ipv6_wie_zuvor",
 ]
 
 

@@ -61,6 +61,8 @@ docker run -d --name bus --network hsnet -p 0.0.0.0:1883:1883 hsbb /bin/busybox 
   || setup_fail "bus"
 RUNTIME_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' runtime)"
 [ -n "$RUNTIME_IP" ] || setup_fail "Adresse von runtime"
+BUS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' bus)"
+[ -n "$BUS_IP" ] || setup_fail "Adresse von bus"
 
 # Netze: wlan0 (Host-Seite, Hotspot-Adresse) <-> phone0 im Namespace phone; haus0 <-> haus1 im Namespace haus
 ip netns add phone && ip netns add haus || setup_fail "netns"
@@ -68,13 +70,18 @@ ip link add wlan0 type veth peer name phone0 && ip link set phone0 netns phone |
 ip addr add $HOTSPOT_IP/24 dev wlan0 && ip link set wlan0 up || setup_fail "wlan0"
 ip -n phone addr add 10.213.47.50/24 dev phone0 && ip -n phone link set phone0 up && ip -n phone link set lo up \
   && ip -n phone route add default via $HOTSPOT_IP || setup_fail "phone0"
+# IPv6 am Hotspot: eine ULA-Adresse je Seite (nodad: sofort nutzbar); die Tabelle muss IPv6 von wlan0 ganz verwerfen
+HOTSPOT_IP6=fd00:213:47::1
+ip addr add $HOTSPOT_IP6/64 dev wlan0 nodad && ip -n phone addr add fd00:213:47::50/64 dev phone0 nodad \
+  || setup_fail "IPv6 wlan0/phone0"
 ip link add haus0 type veth peer name haus1 && ip link set haus1 netns haus || setup_fail "veth haus0"
 ip addr add 192.168.77.1/24 dev haus0 && ip link set haus0 up || setup_fail "haus0"
 ip -n haus addr add $HAUS_IP/24 dev haus1 && ip -n haus link set haus1 up && ip -n haus link set lo up \
   && ip -n haus route add default via 192.168.77.1 || setup_fail "haus1"
 sysctl -qw net.ipv4.ip_forward=1 || setup_fail "ip_forward"
 # Dienste ausserhalb von Docker: ein "SSH" auf dem Host (Port 22), ein Dienst im Hausnetz, DHCP- und DNS-Lauscher am Host
-(python3 -m http.server 22 --bind 0.0.0.0 >/dev/null 2>&1 &)
+# --bind :: lauscht in http.server auf IPv4 und IPv6 (DualStackServer)
+(python3 -m http.server 22 --bind :: >/dev/null 2>&1 &)
 (ip netns exec haus python3 -m http.server 9000 --bind $HAUS_IP >/dev/null 2>&1 &)
 rm -f /tmp/udp67.log /tmp/udp53.log
 (python3 /tmp/probe.py lausche 67 /tmp/udp67.log >/dev/null 2>&1 &)
@@ -97,6 +104,7 @@ nft -f /tmp/nftables-haupt.conf || setup_fail "Haupttabelle laedt nicht"
 erwartet_ja kontrolle_tcp22_ohne_hotspot_tabelle_offen tcp_von_phone $HOTSPOT_IP 22
 erwartet_ja kontrolle_haus_ohne_tabelle_erreichbar tcp_von_phone $HAUS_IP 9000
 erwartet_ja kontrolle_tcp80_ohne_hotspot_tabelle tcp_von_phone $HOTSPOT_IP 80
+erwartet_ja kontrolle_ipv6_tcp22_ohne_tabelle_offen tcp_von_phone $HOTSPOT_IP6 22
 
 # Hotspot-Tabelle laden, zweimal (idempotent)
 nft -f $SRC/nftables-hotspot.conf && nft -f $SRC/nftables-hotspot.conf && ergebnis tabelle_zweimal_ladbar ok \
@@ -116,6 +124,8 @@ erwartet_nein udp53_anderer_quellport_nicht udp_angekommen /tmp/udp53.log 40001
 erwartet_nein tcp22_nicht tcp_von_phone $HOTSPOT_IP 22
 erwartet_nein mqtt_nicht tcp_von_phone $HOTSPOT_IP 1883
 erwartet_nein container_direkt_nicht tcp_von_phone "$RUNTIME_IP" 8080
+erwartet_nein bus_direkt_nicht tcp_von_phone "$BUS_IP" 1883
+erwartet_nein ipv6_tcp22_nicht tcp_von_phone $HOTSPOT_IP6 22
 erwartet_nein haus_nicht tcp_von_phone $HAUS_IP 9000
 erwartet_nein tcp8080_an_hotspot_adresse_nicht tcp_von_phone $HOTSPOT_IP 8080
 # Der Rest des Geraets bleibt unberuehrt: vom Hausnetz aus kommt tcp 22 (Pilot-SSH) und tcp 80 weiter an
@@ -126,4 +136,5 @@ erwartet_ja haus_tcp80_bleibt_offen ip netns exec haus timeout 6 python3 /tmp/pr
 erwartet_ja tabelle_loeschbar nft delete table inet smartheat_hotspot
 erwartet_ja nach_loeschen_tcp22_wie_zuvor tcp_von_phone $HOTSPOT_IP 22
 erwartet_ja nach_loeschen_haus_wie_zuvor tcp_von_phone $HAUS_IP 9000
+erwartet_ja nach_loeschen_ipv6_wie_zuvor tcp_von_phone $HOTSPOT_IP6 22
 echo "FERTIG"
