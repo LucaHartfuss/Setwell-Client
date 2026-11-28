@@ -166,6 +166,10 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
         "nur_lesen": _vorlage(
             "gelb", (),
             "SmartHeat liest nur mit und verändert nichts an der Anlage und an den Thermostaten."),
+        "wlan_geaendert": _vorlage(
+            "gelb", (),
+            "Das Gerät verbindet sich jetzt mit einem anderen WLAN. Wenn Sie das nicht waren, prüfen Sie bitte "
+            "Ihr Netz."),
         "kaelteschutz_ohne_eingriff": _vorlage(
             "rot", (),
             "SmartHeat: Raum sehr kalt erkannt. SmartHeat greift nicht ein – bitte die Heizung prüfen."),
