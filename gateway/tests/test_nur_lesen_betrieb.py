@@ -2,7 +2,6 @@
 ein ausser Betrieb genommener Kreis bleibt es. Kaelteschutz und Notfall-Boost loesen weiter aus, schreiben aber nichts und
 melden das genau einmal als Meldung ohne Eingriff (nie als manuellen Eingriff). Rueckstellung, Abmelden und Werksreset
 antworten bei Sperre, dass nichts zurueckgestellt wurde."""
-import inspect
 import json
 
 import pytest
@@ -10,9 +9,7 @@ from configs import SENSOR, bedienung, konfiguration
 from world import GatewayWorld
 
 from smartheat_core import kreisansicht
-from smartheat_core.binding import PlantBinding
 from smartheat_gateway import betriebsart
-from smartheat_gateway.drivers.base import Driver
 from smartheat_gateway.drivers.simulation import SimulationDriver
 from smartheat_runtime.status import KREIS_ZUSTAND_AUSSER_BETRIEB, KREIS_ZUSTAND_REGELT, KREIS_ZUSTAND_TESTPHASE
 
@@ -204,6 +201,56 @@ def test_no_protection_message_without_a_trigger(world, gesperrt):
     assert _kaelteschutz_meldungen(world) == []
 
 
+def _schutz_ereignis(kaelteschutz: str) -> dict:
+    return {"kreise": [{"kreis": 1, "kaelteschutz": kaelteschutz, "boost": "aus"}]}
+
+
+def _zustellen(world: GatewayWorld) -> None:
+    world.connect()
+    world.advance(5)
+
+
+def test_a_protection_that_ended_while_disconnected_is_reported_once_after_connecting(world, gesperrt):
+    world.start_runtime()
+    geraet, verbunden = world.geraet, world.geraet.device
+    geraet.device = None
+    geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    geraet._schutz_beobachten(_schutz_ereignis("aus"))  # vorbei, bevor der Geraetekern verbunden ist
+    geraet.device = verbunden
+    geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    geraet._schutz_beobachten(_schutz_ereignis("aus"))  # je Auslösung einmal, nie je Takt
+    _zustellen(world)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+def test_a_protection_active_while_disconnected_is_reported_once_after_connecting(world, gesperrt):
+    world.start_runtime()
+    geraet, verbunden = world.geraet, world.geraet.device
+    geraet.device = None
+    geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    geraet.device = verbunden
+    geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    _zustellen(world)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+def test_each_new_protection_after_a_reported_one_reports_again_and_a_quiet_circuit_reports_nothing(
+        world, gesperrt, monkeypatch):
+    world.start_runtime()
+    geraet = world.geraet
+    gepusht: list[str] = []
+    monkeypatch.setattr(geraet.notify_sink, "push", lambda schluessel, meldung: gepusht.append(schluessel))
+    geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    assert gepusht == []
+    geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    assert gepusht == ["kreis-1:kaelteschutz_ohne_eingriff"]
+    geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    geraet._schutz_beobachten(_schutz_ereignis("soll"))
+    assert len(gepusht) == 2
+
+
 def test_unlocked_frost_protection_sends_no_message_without_intervention(world, monkeypatch):
     monkeypatch.setattr(betriebsart, "GESPERRT", False)
     _einrichten(world, _dokument(None))
@@ -244,20 +291,4 @@ def test_the_factory_reset_answers_whether_the_original_values_were_restored(wor
     world.geraet.zustand.status = {**world.status(), "status": "abgemeldet", "grund": None}
     world.geraet._reset_weiter()
     assert json.loads(world.paths.werksreset_bereit.read_text())["ursprungswerte"] is erwartet
-
-
-# --- die Huelle deckt jede Schreibmethode der Treiber-Basis ---
-
-def _schreibmethoden(basis: type) -> set[str]:
-    """Die Methoden der Treiber-Basis, die etwas an Anlage oder Bus aendern (Name beginnt mit einem Schreibwort)."""
-    woerter = ("write", "set_", "prepare", "restore", "apply", "push", "send", "switch", "update")
-    return {name for name, _ in inspect.getmembers(basis, callable) if name.startswith(woerter)}
-
-
-@pytest.mark.parametrize("basis", [Driver, PlantBinding], ids=["driver", "plant_binding"])
-def test_the_hull_overrides_every_write_method_of_the_driver_base(basis):
-    methoden = _schreibmethoden(basis)
-    assert methoden, "die Ableitung muss Schreibmethoden finden"
-    ungedeckt = {name for name in methoden if name not in vars(betriebsart.GesperrterTreiber)}
-    assert ungedeckt == set()
 

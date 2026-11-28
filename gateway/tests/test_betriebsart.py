@@ -2,6 +2,7 @@
 Gesperrt erreicht kein Schreibaufruf den Treiber, den Bus oder die API; Overlay und Schreibzaehler bleiben unveraendert,
 und nichts wirft (die Telemetrie darf nie geschriebene Werte als geschrieben zeigen). Koppeln bleibt erlaubt."""
 import ast
+import inspect
 import json
 from pathlib import Path
 
@@ -13,8 +14,10 @@ from fakes import FakeBus
 from test_driver_conformance import CASES
 from test_host import _host
 
+from smartheat_core.binding import PlantBinding
 from smartheat_gateway import betriebsart, init
 from smartheat_gateway.drivers import registry
+from smartheat_gateway.drivers.base import Driver
 from smartheat_gateway.drivers.vicare_cloud.driver import ViCareCloudDriver
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.thermostat_profil import modus_setzen, profil, soll_und_heizen
@@ -76,6 +79,60 @@ def test_locked_no_write_call_reaches_any_registered_driver(data_dir, clock, ges
 
 def test_the_cases_cover_every_registered_driver():
     assert {i for i, _ in CASES} == set(registry.DRIVERS)
+
+
+# --- Positivliste: nur Lesendes erreicht den Treiber ---
+
+#: Mitglieder der Treiber-Basis, die die Laufzeit am gehuellten Treiber nie braucht (Anmeldung, Erkennung, Inventur und
+#: Vergessen laufen in den Befehlen des Geraetekerns an einem ungehuellten Treiber); sie sind bewusst nicht lesend.
+NICHT_AM_GEHUELLTEN = {"login_begin", "login_finish", "erkennung", "inventory_sample", "inventory", "forget_credentials"}
+UEBERSCHRIEBEN = {name for name, wert in vars(betriebsart.GesperrterTreiber).items()
+                  if callable(wert) and not name.startswith("_")}
+
+
+def _oeffentlich(typ: type) -> set[str]:
+    namen = {name for name in dir(typ) if not name.startswith("_")}
+    for klasse in typ.__mro__:
+        namen |= {name for name in inspect.get_annotations(klasse) if not name.startswith("_")}
+    return namen
+
+
+def test_the_positive_list_decides_every_public_member_of_the_driver_bases():
+    """Ein neues Mitglied der Treiber-Basis muss bewusst eingeordnet werden: lesend (Liste), von der Huelle gesperrt oder
+    ausserhalb der Laufzeit; sonst ist dieser Test rot, bevor ein Schreibweg ungeprueft durchgereicht wuerde."""
+    mitglieder = _oeffentlich(Driver) | _oeffentlich(PlantBinding)
+    assert mitglieder - betriebsart.LESEND - UEBERSCHRIEBEN - NICHT_AM_GEHUELLTEN == set()
+    assert set() == betriebsart.LESEND & (UEBERSCHRIEBEN | NICHT_AM_GEHUELLTEN)
+    assert mitglieder >= betriebsart.LESEND
+
+
+@pytest.mark.parametrize("driver_id,parameter", CASES, ids=[f"{i}-{p['lever_set']}" for i, p in CASES])
+def test_locked_every_listed_read_attribute_reaches_each_driver_type(data_dir, clock, gesperrt, driver_id, parameter):
+    host = _host(Paths(data_dir), konfiguration(), clock)
+    treiber = host._create_driver({"id": driver_id, "parameter": parameter}, BINDINGS[parameter["lever_set"]])
+    innen = treiber.treiber
+    for name in sorted(betriebsart.LESEND):
+        assert getattr(treiber, name) == getattr(innen, name), name
+    # kein oeffentliches Mitglied des Treibers bleibt unentschieden
+    assert _oeffentlich(type(innen)) - betriebsart.LESEND - UEBERSCHRIEBEN - NICHT_AM_GEHUELLTEN == set()
+
+
+def test_locked_a_method_outside_the_positive_list_never_reaches_the_driver(gesperrt):
+    class Treiber:
+        aufrufe: list[str] = []
+
+        def setze_x(self, wert):
+            self.aufrufe.append("setze_x")
+
+        def read(self, hebel):
+            return 1.0
+
+    treiber = betriebsart.huelle(Treiber())
+    assert treiber.read("curve") == 1.0
+    with pytest.raises(betriebsart.SchreibenGesperrt, match="setze_x"):
+        treiber.setze_x(1)
+    assert Treiber.aufrufe == []
+    assert not hasattr(treiber, "__deepcopy__")  # Protokoll-Abfragen von Python bleiben AttributeError
 
 
 @pytest.mark.parametrize("driver_id,parameter", CASES, ids=[f"{i}-{p['lever_set']}" for i, p in CASES])

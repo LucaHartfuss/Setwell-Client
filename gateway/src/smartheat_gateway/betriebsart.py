@@ -32,15 +32,37 @@ def pruefen() -> None:
         raise SchreibenGesperrt("Schreiben ist gesperrt (nur lesen)")
 
 
+#: Positivliste: alles, was die Laufzeit am gehuellten Treiber liest oder steuert, ohne an Anlage oder Bus zu schreiben
+#: (Abfrage-Thread, Cache, Beschreibung, Signale). Nur diese Namen reicht die Huelle durch; ein neues Mitglied der
+#: Treiber-Basis muss hier bewusst eingetragen werden (der Test der Basis ist sonst rot).
+LESEND = frozenset({
+    # Kennwerte des Treibers
+    "driver_id", "kind", "login_kind", "LEVER_SETS", "IDENTITY_PARAMETERS", "poll_seconds", "lever_set_id",
+    "description", "physical_writes",
+    # Lesen aus dem Cache der Anlage
+    "has", "ref", "read", "read_or", "read_aux", "limits", "aux_zulaessig", "needs_preparation", "is_prepared",
+    "signals", "read_signal", "kontingent_erschoepft",
+    # Abfrage-Thread (liest die Anlage, schreibt nichts)
+    "poll_once", "start", "stop",
+})
+
+
 class GesperrterTreiber:
     """Huelle um einen Treiber der Registry: Schreibaufrufe kommen nie beim Treiber an (kein Aufruf, kein Zaehler,
-    kein Overlay, keine Ausnahme); alles andere, auch Lesen, geht unveraendert an den Treiber."""
+    kein Overlay, keine Ausnahme). Durch geht nur, was `LESEND` nennt; jeder andere Name wirft `SchreibenGesperrt`
+    (laut, nicht als fehlendes Attribut: `getattr(..., None)` und `hasattr` lassen einen vergessenen oder neuen
+    Schreibweg sonst still weiterlaufen). Python-eigene Namen (`__x__`) bleiben `AttributeError`, damit Kopieren,
+    Pruefen und Mocks nicht an der Sperre scheitern."""
 
     def __init__(self, treiber) -> None:
         self.treiber = treiber
 
     def __getattr__(self, name: str):
-        return getattr(self.treiber, name)
+        if name in LESEND:
+            return getattr(self.treiber, name)
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        raise SchreibenGesperrt(f"'{name}' steht nicht in der Positivliste des gesperrten Treibers (nur lesen)")
 
     def write(self, lever: str, value: float) -> None:
         return None
