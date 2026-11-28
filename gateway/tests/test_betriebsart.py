@@ -135,6 +135,20 @@ def test_locked_a_method_outside_the_positive_list_never_reaches_the_driver(gesp
     assert not hasattr(treiber, "__deepcopy__")  # Protokoll-Abfragen von Python bleiben AttributeError
 
 
+@pytest.mark.parametrize("name", ["__schreibe", "schreibe__", "_schreibe"])
+def test_locked_a_name_with_underscores_but_no_protocol_name_stays_blocked_loudly(gesperrt, name):
+    # Nur `__x__` ist ein Python-Protokollname; ein privater oder halb umrahmter Name ist ein moeglicher Schreibweg und
+    # darf nicht als fehlendes Attribut still durchrutschen (`getattr(..., None)`).
+    class Treiber:
+        aufrufe: list[str] = []
+
+    setattr(Treiber, name, lambda self, wert=None: Treiber.aufrufe.append(name))
+    treiber = betriebsart.huelle(Treiber())
+    with pytest.raises(betriebsart.SchreibenGesperrt, match=name):
+        getattr(treiber, name)
+    assert Treiber.aufrufe == []
+
+
 @pytest.mark.parametrize("driver_id,parameter", CASES, ids=[f"{i}-{p['lever_set']}" for i, p in CASES])
 def test_unlocked_the_driver_is_not_wrapped(data_dir, clock, monkeypatch, driver_id, parameter):
     monkeypatch.setattr(betriebsart, "GESPERRT", False)
