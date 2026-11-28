@@ -6,7 +6,7 @@ import inspect
 import json
 
 import pytest
-from configs import SENSOR, THERMOSTAT, bedienung, konfiguration
+from configs import SENSOR, bedienung, konfiguration
 from world import GatewayWorld
 
 from smartheat_core import kreisansicht
@@ -116,11 +116,8 @@ def test_the_clamp_reads_a_missing_state_as_in_operation(gesperrt):
 def test_both_sources_of_the_circuit_state_are_clamped(world, gesperrt, quelle, zustand, erwartet):
     """Der Kreiszustand kommt an zwei Stellen in die Laufzeit (Start und Laden): beide klemmen."""
     _einrichten(world, _dokument(zustand))
-    if quelle == "boot_info":
-        gelesen = world.host.boot_info().zustand_source()
-    else:
-        gelesen = world.result.config.zustand_source()
-    assert gelesen == erwartet
+    quelle_fn = world.host.boot_info().zustand_source if quelle == "boot_info" else world.result.config.zustand_source
+    assert quelle_fn() == erwartet
 
 
 # --- ein simulierter Tag: nichts geht an Anlage und Bus ---
