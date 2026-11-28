@@ -3,7 +3,8 @@
 vertrauenswuerdig. Signiert wird nur, was der getaggte Commit definiert: genau die Dateien manifest.json,
 docker-compose.yml, mosquitto.conf und gateway-image.oci.tar (und system.raucb, wenn das Manifest das Feld `system` traegt),
 Manifest-Version gleich Release-Version, SHA-256 der Dateien, des Archivs und des System-Bundles wie im Manifest, der Index-Digest im Archiv gleich archiv.digest und images.gateway gleich
-smartheat-gateway@<Digest> - und ein Neubau mit build_bundle.py aus dem ausgecheckten Tag mit genau diesem Archiv ergibt
+smartheat-gateway@<Digest>, das Image im Archiv ist gesperrt (image_sperre.py liest `betriebsart.py` aus seinen Schichten:
+ein Image ohne Sperre des Schreibens, etwa das Test-Image, wird nie signiert) - und ein Neubau mit build_bundle.py aus dem ausgecheckten Tag mit genau diesem Archiv ergibt
 dieselben Bytes fuer alle Dateien (das System-Bundle selbst ist ein signiertes Binaerartefakt des Betreibers: geprueft wird
 seine Bindung im Manifest, die Signatur prueft RAUC auf dem Geraet). Damit stimmen auch die Digests von Mosquitto und Zigbee2MQTT mit der Compose-Datei
 des Tags ueberein; eine fremde Compose-Datei (privileged, Host-Mounts, andere Images) faellt auf, selbst wenn das Manifest
@@ -29,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))  # Aufruf als Skript ohne PYTHONPATH
 from build_bundle import ABLAUF_MONATE, build, oci_digest  # noqa: E402
 from changelog_section import unterabschnitt  # noqa: E402
+from image_sperre import SperreFehlt, pruefe_sperre  # noqa: E402
 from kalender import plus_monate  # noqa: E402
 from smartheat_host import bundles  # noqa: E402
 
@@ -113,6 +115,10 @@ def verify(bundle: Path, version: str, compose: Path = COMPOSE, mosquitto_conf: 
         raise BundleRejected(f"Archiv: Index-Digest {digest} passt nicht zu archiv.digest {manifest.archiv.digest}")
     if manifest.images.get("gateway") != manifest.archiv.ref:
         raise BundleRejected(f"images.gateway {manifest.images.get('gateway')!r} ist nicht {manifest.archiv.ref}")
+    try:
+        pruefe_sperre(archive)
+    except SperreFehlt as error:
+        raise BundleRejected(f"Image ohne Sperre des Schreibens: {error}") from None
     if manifest.system is not None:
         system = bundle / bundles.SYSTEM_NAME
         if system.stat().st_size != manifest.system.groesse or _sha256(system) != manifest.system.sha256:

@@ -58,7 +58,7 @@ if args[0] == "run":  # syft: CycloneDX-SBOM auf stdout
     print(os.environ.get("ATTRAPPE_SBOM") or json.dumps(dict(bomFormat="CycloneDX", specVersion="1.7", components=[])))
     sys.exit(0)
 ziel = [t.split("=", 1)[1] for t in args[args.index("--output") + 1].split(",") if t.startswith("dest=")][0]
-make_oci_archive(Path(ziel))
+make_oci_archive(Path(ziel), gesperrt=not os.environ.get("ATTRAPPE_OHNE_SPERRE"))
 '''
 OPENSSL = rauc_attrappe.skript()
 SCP = f'''#!{sys.executable}
@@ -634,6 +634,30 @@ def test_system_bundle_wird_gebaut_signiert_und_genau_das_bundle_hochgeladen(wer
         f"smartheat-gateway-{SYSTEM_VERSION_DATEI}.sbom.zst", f"system-{SYSTEM_VERSION_DATEI}.ext4"]
     assert (werk.aus / f"gateway-{VERSION}.cdx.json").is_file() and not (werk.aus / "rauc-buehne").exists()
     assert (werk.aus / "werk-bundle" / "manifest.json").is_file()
+
+
+def _ohne_sperre_abgelehnt(werk, ergebnis):
+    assert ergebnis.returncode == 1, ergebnis.stderr
+    assert "Sperre" in ergebnis.stderr and "FEHLER:" not in ergebnis.stdout
+    assert _log(werk, "scp.log") == [] and _log(werk, "make_image.log") == []
+    assert not (werk.aus / VERSION / "manifest.json.sig").exists()
+
+
+def test_image_ohne_sperre_wird_im_normalen_release_abgelehnt(werk):
+    _signierter_tag(werk)
+    _ohne_sperre_abgelehnt(werk, _lauf(werk, umgebung={"SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS,
+                                                       "ATTRAPPE_OHNE_SPERRE": "1"}))
+
+
+def test_image_ohne_sperre_wird_im_werks_bundle_abgelehnt_bevor_das_werks_image_entsteht(werk_system):
+    werk = werk_system
+    _signierter_tag(werk)
+    _ohne_sperre_abgelehnt(werk, _system_lauf(werk, umgebung={"ATTRAPPE_OHNE_SPERRE": "1"}))
+
+
+def test_image_ohne_sperre_wird_auch_im_labor_bau_abgelehnt(werk_system):
+    werk = werk_system
+    _ohne_sperre_abgelehnt(werk, _labor_lauf(werk, umgebung={"ATTRAPPE_OHNE_SPERRE": "1"}))
 
 
 def test_werks_image_traegt_das_bundle_ohne_system_und_die_adressen(werk_system):
