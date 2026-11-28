@@ -107,6 +107,10 @@ class GatewayHost:
         self._bedienung_start: float | None = None
         self._angleichen = False
 
+    def _kreiszustand(self) -> str:
+        """Der Kreiszustand des Dokuments, bei Sperre geklemmt (Start und Laden lesen ihn hier, bei jedem Check frisch)."""
+        return betriebsart.zustand_klemmen(kreisansicht.zustand(self._geraet.konfiguration(), self.kreis))
+
     def boot_info(self) -> BootInfo:
         abgemeldet = self._leer_abmelden or gateway_config.abgemeldet(self._paths, self.konfiguration)
         boot = dokument_config.boot_info(
@@ -114,7 +118,7 @@ class GatewayHost:
             backup_path=self._paths.backup(self.kreis), failsafe_path=self._paths.failsafe(self.kreis),
             aufraeumen_path=self._paths.aufraeumen, alter_zustand=self._paths.alter_backup,
             anlage_budget_path=self._paths.anlage_budget, kreis=self.kreis,
-            zustand_source=lambda: kreisansicht.zustand(self._geraet.konfiguration(), self.kreis),
+            zustand_source=self._kreiszustand,
             abgelehnt_source=self._geraet.konfiguration_abgelehnt)
         if not boot.configured and not boot.signed_off:
             logger.info(NOT_CONFIGURED_HINT)
@@ -177,7 +181,7 @@ class GatewayHost:
         try:
             runtime, bindung = gateway_config.parse_dokument(
                 self.konfiguration, self._paths, lambda: self._geraet.abo_status(self.kreis), self.kreis,
-                lambda: kreisansicht.zustand(self._geraet.konfiguration(), self.kreis),
+                self._kreiszustand,
                 update_noetig_source=lambda: self._geraet.update_noetig_kritisch(),
                 plan_source=lambda: plan_quelle.eingabe_des_geraets(self._geraet, self.kreis, self._store))
         except ConfigFormError as error:

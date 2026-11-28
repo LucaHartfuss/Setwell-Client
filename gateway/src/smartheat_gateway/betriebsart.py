@@ -13,6 +13,8 @@ oder zum Bus durchkommt; das darf bei richtig gehuellten Treibern und Aufrufern 
 from collections.abc import Mapping
 from typing import cast
 
+from smartheat_core import kreisansicht
+
 GESPERRT = True
 
 
@@ -51,6 +53,16 @@ class GesperrterTreiber:
 
     def restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float] | None = None) -> None:
         return None
+
+
+def zustand_klemmen(zustand: str) -> str:
+    """Der Kreiszustand, wie ihn die Laufzeit liest. Bei Sperre steht ein Kreis in Betrieb (auch einer ohne Feld, den
+    `kreisansicht.zustand` so liest) in der Testphase ohne Setwell: die Regelung ruht, nichts wird an die Anlage
+    geschrieben, Telemetrie und Kaelteschutz laufen. Ein Kreis ausser Betrieb bleibt es; ohne Sperre bleibt jeder
+    Zustand, wie das Dokument ihn nennt."""
+    if GESPERRT and zustand == kreisansicht.IN_BETRIEB:
+        return kreisansicht.TESTPHASE_OHNE
+    return zustand
 
 
 def huelle[T](treiber: T) -> T:

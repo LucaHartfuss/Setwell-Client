@@ -29,6 +29,7 @@ from smartheat_device.commands import CommandRegister, Done, Failed, InvalidPayl
 from smartheat_device.geraet_host_basis import SIGN_OFF_WAIT_SECONDS, abmeldung_abwarten
 from smartheat_device.hintergrund import Hintergrund
 from smartheat_device.nachrichten import Vertragsfehler, pruefen
+from smartheat_gateway import betriebsart
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import Driver, DriverError
@@ -388,5 +389,16 @@ def sign_off(ctx: Kontext, payload: dict) -> Outcome:
     if gateway_config.abmelden(ctx.paths, anlage):
         ctx.neustart()
 
-    return abmeldung_abwarten(anlage, ctx.runtime_status, ctx.paths.backup(dokument_config.kreisnummer(konfiguration)),
-                              ctx.clock() + SIGN_OFF_WAIT_SECONDS)
+    warten = abmeldung_abwarten(anlage, ctx.runtime_status, ctx.paths.backup(dokument_config.kreisnummer(konfiguration)),
+                                ctx.clock() + SIGN_OFF_WAIT_SECONDS)
+    if not betriebsart.schreiben_gesperrt():
+        return warten
+
+    def ohne_rueckstellung() -> Done | Failed | None:
+        """Bei Sperre schreibt das Gateway nichts an die Anlage: die Antwort lautet "nicht zurueckgestellt"."""
+        ergebnis = warten.check()
+        if isinstance(ergebnis, Done):
+            return Done({**ergebnis.result, "zurueckgesetzt": False}, inventur=ergebnis.inventur)
+        return ergebnis
+
+    return Waiting(ohne_rueckstellung, warten.deadline)

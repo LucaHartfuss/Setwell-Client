@@ -1,0 +1,266 @@
+"""Nur-Lese-Betrieb des Gateways: bei Sperre steht jeder Kreis in der Testphase ohne Setwell (Klemme des Kreiszustands),
+ein ausser Betrieb genommener Kreis bleibt es. Kaelteschutz und Notfall-Boost loesen weiter aus, schreiben aber nichts und
+melden das genau einmal als Meldung ohne Eingriff (nie als manuellen Eingriff). Rueckstellung, Abmelden und Werksreset
+antworten bei Sperre, dass nichts zurueckgestellt wurde."""
+import inspect
+import json
+
+import pytest
+from configs import SENSOR, THERMOSTAT, bedienung, konfiguration
+from world import GatewayWorld
+
+from smartheat_core import kreisansicht
+from smartheat_core.binding import PlantBinding
+from smartheat_gateway import betriebsart
+from smartheat_gateway.drivers.base import Driver
+from smartheat_gateway.drivers.simulation import SimulationDriver
+from smartheat_runtime.status import KREIS_ZUSTAND_AUSSER_BETRIEB, KREIS_ZUSTAND_REGELT, KREIS_ZUSTAND_TESTPHASE
+
+LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
+SCHREIB_NAMEN = ("write", "write_group", "prepare", "restore_aux")
+ZUSTAENDE = (kreisansicht.IN_BETRIEB, None, kreisansicht.TESTPHASE_OHNE)  # None: das Feld fehlt
+
+
+@pytest.fixture
+def gesperrt(monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+
+
+@pytest.fixture
+def world(data_dir, monkeypatch, clock):
+    world = GatewayWorld(data_dir, monkeypatch, clock)
+    yield world
+    world.close()
+
+
+@pytest.fixture
+def schreibaufrufe(monkeypatch):
+    """Jeder Schreibaufruf, der den Simulationstreiber selbst (hinter der Huelle) erreicht."""
+    aufrufe: list[str] = []
+    for name in SCHREIB_NAMEN:
+        original = getattr(SimulationDriver, name, None)
+        if original is None:
+            continue
+
+        def spion(self, *args, _name=name, _original=original, **kwargs):
+            aufrufe.append(_name)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(SimulationDriver, name, spion)
+    return aufrufe
+
+
+def _dokument(zustand: str | None = None, *, thermostat: bool = True) -> dict:
+    dokument = konfiguration()
+    kreis = dokument["kreise"][0]
+    if zustand is not None:
+        kreis["zustand"] = zustand
+    if not thermostat:
+        kreis["bindung"]["thermostat"] = None
+    return dokument
+
+
+def _einrichten(world: GatewayWorld, dokument: dict) -> None:
+    world.start_runtime()
+    world.konfiguration_senden(dokument, 1)
+    world.connect()
+    world.bedienung_senden(bedienung(21.0), 1)
+
+
+def _viertelstunden(world: GatewayWorld, anzahl: int, temperatur: float = 20.0) -> None:
+    for _ in range(anzahl):
+        world.z2m.report(SENSOR, temperature=temperatur, battery=90)
+        world.advance(900)
+
+
+def _set_nachrichten(world: GatewayWorld) -> list:
+    return [(topic, body) for topic, body in world.bus.decoded() if topic.endswith("/set")]
+
+
+def _meldungen(world: GatewayWorld, code: str) -> list[dict]:
+    return [item for link in world.links for body in link.of("up/notifications") for item in body["items"]
+            if item.get("code") == code]
+
+
+def _kaelteschutz(world: GatewayWorld) -> str:
+    return world.status()["kaelteschutz"]
+
+
+# --- Klemme des Kreiszustands ---
+
+@pytest.mark.parametrize("zustand,erwartet", [
+    (kreisansicht.IN_BETRIEB, kreisansicht.TESTPHASE_OHNE),
+    (kreisansicht.AUSSER_BETRIEB, kreisansicht.AUSSER_BETRIEB),
+    (kreisansicht.TESTPHASE_OHNE, kreisansicht.TESTPHASE_OHNE)])
+def test_the_clamp_maps_the_state_when_locked(gesperrt, zustand, erwartet):
+    assert betriebsart.zustand_klemmen(zustand) == erwartet
+
+
+@pytest.mark.parametrize("zustand", [kreisansicht.IN_BETRIEB, kreisansicht.AUSSER_BETRIEB, kreisansicht.TESTPHASE_OHNE])
+def test_the_clamp_leaves_the_state_alone_when_unlocked(monkeypatch, zustand):
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    assert betriebsart.zustand_klemmen(zustand) == zustand
+
+
+def test_the_clamp_reads_a_missing_state_as_in_operation(gesperrt):
+    """Ein fehlendes Feld liest `kreisansicht.zustand` als in_betrieb; die Klemme macht daraus die Testphase."""
+    assert betriebsart.zustand_klemmen(kreisansicht.zustand({"kreise": [{"kreis": 1}]}, 1)) == \
+        kreisansicht.TESTPHASE_OHNE
+
+
+@pytest.mark.parametrize("quelle", ["boot_info", "load"])
+@pytest.mark.parametrize("zustand,erwartet", [
+    (None, kreisansicht.TESTPHASE_OHNE), (kreisansicht.IN_BETRIEB, kreisansicht.TESTPHASE_OHNE),
+    (kreisansicht.TESTPHASE_OHNE, kreisansicht.TESTPHASE_OHNE),
+    (kreisansicht.AUSSER_BETRIEB, kreisansicht.AUSSER_BETRIEB)])
+def test_both_sources_of_the_circuit_state_are_clamped(world, gesperrt, quelle, zustand, erwartet):
+    """Der Kreiszustand kommt an zwei Stellen in die Laufzeit (Start und Laden): beide klemmen."""
+    _einrichten(world, _dokument(zustand))
+    if quelle == "boot_info":
+        gelesen = world.host.boot_info().zustand_source()
+    else:
+        gelesen = world.result.config.zustand_source()
+    assert gelesen == erwartet
+
+
+# --- ein simulierter Tag: nichts geht an Anlage und Bus ---
+
+@pytest.mark.parametrize("thermostat", [True, False], ids=["mit_thermostat", "ohne_thermostat"])
+@pytest.mark.parametrize("zustand", ZUSTAENDE, ids=["in_betrieb", "fehlt", "testphase_ohne"])
+def test_a_day_when_locked_writes_nothing_and_still_reports(world, gesperrt, schreibaufrufe, zustand, thermostat):
+    _einrichten(world, _dokument(zustand, thermostat=thermostat))
+    _viertelstunden(world, 96)
+    assert schreibaufrufe == []
+    assert _set_nachrichten(world) == []
+    assert world.status()["zustand"] == KREIS_ZUSTAND_TESTPHASE
+    telemetrie = world.link.of("telemetry")
+    assert telemetrie and all("raeume" in eintrag for eintrag in telemetrie)
+    assert world.result.store.state.testphase_rueckgestellt  # die Runtime hat den Kreis in Ruhe genommen
+    assert _meldungen(world, "meldung.manueller_eingriff") == []
+
+
+def test_a_circuit_out_of_operation_stays_so_when_locked(world, gesperrt, schreibaufrufe):
+    _einrichten(world, _dokument(kreisansicht.AUSSER_BETRIEB))
+    _viertelstunden(world, 8)
+    assert world.status()["zustand"] == KREIS_ZUSTAND_AUSSER_BETRIEB
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_unlocked_a_circuit_in_operation_regulates_as_before(world, monkeypatch):
+    """Ohne Sperre bleibt der Zustand des Dokuments und die Regelung schreibt wie heute."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    _einrichten(world, _dokument(None))
+    world.answer(LEVERS)
+    assert world.status()["zustand"] == KREIS_ZUSTAND_REGELT
+    assert world.status()["status"] == "regelt"
+    assert any(topic.endswith("/set") for topic, _ in world.bus.decoded())
+
+
+# --- Schutzfunktionen melden nur ---
+
+KAELTESCHUTZ = "meldung.kaelteschutz_ohne_eingriff"
+
+
+def _kaelteschutz_meldungen(world: GatewayWorld) -> list[dict]:
+    return _meldungen(world, KAELTESCHUTZ)
+
+
+def test_frost_protection_reports_once_without_intervention(world, gesperrt, schreibaufrufe):
+    _einrichten(world, _dokument(None))
+    _viertelstunden(world, 4, 3.0)
+    assert _kaelteschutz(world) == "frost"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    _viertelstunden(world, 12, 3.0)  # der Zustand bleibt, die Meldung wiederholt sich nicht
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert _meldungen(world, "meldung.manueller_eingriff") == []
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_the_deviation_trigger_reports_once_without_intervention(world, gesperrt, schreibaufrufe):
+    _einrichten(world, _dokument(None))
+    world.answer(LEVERS)
+    _viertelstunden(world, 16, 17.5)  # 3,5 K unter dem Soll von 21 Grad, laenger als 3 h
+    assert _kaelteschutz(world) == "soll"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert _meldungen(world, "meldung.manueller_eingriff") == []
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_the_emergency_boost_reports_once_without_intervention(world, gesperrt, schreibaufrufe):
+    _einrichten(world, _dokument(None))
+    _viertelstunden(world, 40, 19.5)  # kein Server-Hebel: Notbetrieb mit Notfall-Boost
+    assert world.status()["boost"] == "notfall"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert _meldungen(world, "meldung.manueller_eingriff") == []
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_frost_protection_of_a_circuit_out_of_operation_reports_once(world, gesperrt):
+    _einrichten(world, _dokument(kreisansicht.AUSSER_BETRIEB))
+    _viertelstunden(world, 8, 3.0)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+def test_no_protection_message_without_a_trigger(world, gesperrt):
+    _einrichten(world, _dokument(None))
+    _viertelstunden(world, 40, 20.5)
+    assert _kaelteschutz_meldungen(world) == []
+
+
+def test_unlocked_frost_protection_sends_no_message_without_intervention(world, monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    _einrichten(world, _dokument(None))
+    world.answer(LEVERS)
+    _viertelstunden(world, 6, 3.0)
+    assert _kaelteschutz(world) == "frost"
+    assert _kaelteschutz_meldungen(world) == []
+
+
+# --- Abmelden und Werksreset antworten "nicht zurueckgestellt" ---
+
+def _sign_off(world: GatewayWorld) -> dict:
+    world.server("down/command", {"schema": 2, "command_id": "c-so", "kind": "sign_off", "payload": {},
+                                  "expires_at": "2026-01-16T08:00:00+01:00"})
+    world.connect()
+    world.server("down/command", {"schema": 2, "command_id": "c-so", "kind": "sign_off", "payload": {},
+                                  "expires_at": "2026-01-16T08:00:00+01:00"})
+    world.advance(1)
+    ergebnisse = [body for body in world.link.of("up/result") if body.get("command_id") == "c-so"]
+    assert ergebnisse and ergebnisse[-1]["ok"] is True
+    return ergebnisse[-1]["result"]
+
+
+@pytest.mark.parametrize("gesperrt_an,erwartet", [(True, False), (False, True)], ids=["gesperrt", "ohne_sperre"])
+def test_sign_off_answers_whether_the_plant_was_reset(world, monkeypatch, gesperrt_an, erwartet):
+    monkeypatch.setattr(betriebsart, "GESPERRT", gesperrt_an)
+    _einrichten(world, _dokument(None))
+    world.answer(LEVERS)
+    assert _sign_off(world)["zurueckgesetzt"] is erwartet
+
+
+@pytest.mark.parametrize("gesperrt_an,erwartet", [(True, False), (False, True)], ids=["gesperrt", "ohne_sperre"])
+def test_the_factory_reset_answers_whether_the_original_values_were_restored(world, monkeypatch, gesperrt_an, erwartet):
+    monkeypatch.setattr(betriebsart, "GESPERRT", gesperrt_an)
+    _einrichten(world, _dokument(None))
+    world.answer(LEVERS)
+    world.geraet._reset_offen = (7, "2027-01-15T08:00:00+00:00", world.status()["tenant_id"])
+    world.geraet.zustand.status = {**world.status(), "status": "abgemeldet", "grund": None}
+    world.geraet._reset_weiter()
+    assert json.loads(world.paths.werksreset_bereit.read_text())["ursprungswerte"] is erwartet
+
+
+# --- die Huelle deckt jede Schreibmethode der Treiber-Basis ---
+
+def _schreibmethoden(basis: type) -> set[str]:
+    """Die Methoden der Treiber-Basis, die etwas an Anlage oder Bus aendern (Name beginnt mit einem Schreibwort)."""
+    woerter = ("write", "set_", "prepare", "restore", "apply", "push", "send", "switch", "update")
+    return {name for name, _ in inspect.getmembers(basis, callable) if name.startswith(woerter)}
+
+
+@pytest.mark.parametrize("basis", [Driver, PlantBinding], ids=["driver", "plant_binding"])
+def test_the_hull_overrides_every_write_method_of_the_driver_base(basis):
+    methoden = _schreibmethoden(basis)
+    assert methoden, "die Ableitung muss Schreibmethoden finden"
+    ungedeckt = {name for name in methoden if name not in vars(betriebsart.GesperrterTreiber)}
+    assert ungedeckt == set()
+

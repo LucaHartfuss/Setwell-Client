@@ -92,11 +92,14 @@ class GeraetZustand:
 
 
 class StatusSink:
-    def __init__(self, zustand: GeraetZustand) -> None:
+    def __init__(self, zustand: GeraetZustand, beobachter: Callable[[dict], None] | None = None) -> None:
         self._zustand = zustand
+        self._beobachter = beobachter
 
     def publish(self, event: dict) -> None:
         self._zustand.status = ohne_kreise(event)
+        if self._beobachter is not None:
+            self._beobachter(event)
 
 
 class ZustandsDatei:
@@ -206,7 +209,8 @@ class GatewayDeviceHost(GeraetHostBasis):
         #: `echt` die Systemzeit, in der der Host-Dienst seine Dateien schreibt (host/status.json, Werksreset-Anfrage)
         self._clock, self._wall, self._echt = clock, wall, echt
         self.zustand = GeraetZustand()
-        self.status_sink = StatusSink(self.zustand)
+        self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
+        self._schutz_gemeldet: set[int] = set()  # Kreise, deren laufender Schutz schon als "ohne Eingriff" gemeldet ist
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
@@ -376,6 +380,22 @@ class GatewayDeviceHost(GeraetHostBasis):
             return
         self._nur_lesen_gemeldet = True
         self.notify_sink.push("nur_lesen", meldungen.neu("meldung.nur_lesen"))
+
+    def _schutz_beobachten(self, event: dict) -> None:
+        """Bei Sperre loest der Kaelteschutz (beide Ausloeser) und der Notfall-Boost weiter aus, schreiben aber nichts. Je
+        Ausloesung eines Kreises geht einmal die Meldung "ohne Eingriff" an den Geraetekern (nie je Takt); sie wartet,
+        bis der Geraetekern verbunden ist. Endet der Schutz, ist der Kreis fuer die naechste Ausloesung wieder frei."""
+        if not betriebsart.schreiben_gesperrt():
+            return
+        for eintrag in event.get("kreise") or []:
+            kreis = eintrag["kreis"]
+            aktiv = eintrag.get("kaelteschutz", "aus") != "aus" or eintrag.get("boost") == "notfall"
+            if not aktiv:
+                self._schutz_gemeldet.discard(kreis)
+            elif kreis not in self._schutz_gemeldet and self.device is not None:
+                self._schutz_gemeldet.add(kreis)
+                self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
+                                      meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
 
     # --- Uebernahme-Code (Knopf) ---
 
@@ -576,7 +596,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         if (status and status.get("status") == STATUS_ABGEMELDET and status.get("tenant_id") == anlage
                 and status.get("grund") is None):
             self._reset_offen = None
-            self._reset_antworten((seq, ts), True)
+            self._reset_antworten((seq, ts), not betriebsart.schreiben_gesperrt())  # bei Sperre wurde nichts zurueckgestellt
 
     # --- Software-Bruecke ---
 
