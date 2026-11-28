@@ -13,6 +13,9 @@ diagnostics oder im Log).
 Die festen Texte stehen in lokale_texte.json (de, en); Accept-Language waehlt nur zwischen den beiden (sonst en) und wird nie ausgegeben.
 Formulare hinter der Anmeldung (POST /code): Sitzung, CSRF-Token der Sitzung (verstecktes Feld) und ein passender Origin sind
 Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit form-action und frame-ancestors.
+Die WLAN-Wahl (GET und POST /wlan, Text je Grund des Hosts) gibt es nur hinter der Anmeldung und nur fuer einen Client im
+Hotspot-Netz des Geraets (sonst 404, auch der Link auf der Startseite fehlt); das Passwort geht nur an den Host und
+steht nie in Antwort, Log oder Formular.
 Den Uebernahmestand meldet der Server (claim_state, new_claim_code); bis dahin gilt der Stand des Bootstraps. /healthz
 fuer den Updater.
 
@@ -31,11 +34,13 @@ import threading
 import urllib.parse
 from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Protocol
 
 import segno
 
 from smartheat_gateway import lokale_texte
 from smartheat_gateway.anmeldung import Zugang
+from smartheat_gateway.wlan_uebergabe import Ergebnis
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,12 @@ FORMULAR_TYP = "application/x-www-form-urlencoded"
 MAX_VERBINDUNGEN = 64  # gleichzeitig bediente Verbindungen; weitere werden sofort geschlossen
 ANFRAGE_MAX_BYTES = 16384  # alles, was eine Verbindung lesen darf (Anfragezeile, Kopf, Koerper); mehr schliesst sie
 SCHUTZ_KOPF = "form-action 'self'; frame-ancestors 'none'"  # Content-Security-Policy jeder Antwort: Formulare nur an uns, kein Rahmen
+WLAN_MAX_BYTES = 512  # Koerper der WLAN-Wahl: SSID (32 Byte) und Passwort (63) prozentkodiert plus Token passen mit Reserve
+SSID_MAX_BYTES = 32
+# Kopie der Adresse des Geraets im eigenen Hotspot (smartheat_host.wlan.HOTSPOT_ADRESSE); das Container-Paket importiert das
+# Host-Paket nicht, ein Vertragstest im Host-Testordner haelt beide gleich.
+HOTSPOT_ADRESSE = "10.213.47.1/24"
+HOTSPOT_NETZ = ipaddress.ip_interface(HOTSPOT_ADRESSE).network
 
 
 def seite(geraet, device) -> dict:
@@ -110,6 +121,18 @@ def client_allowed(address: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return ip.is_loopback or ip.is_link_local or (ip.is_private and not ip.is_global)
+
+
+def im_hotspot_netz(address: str) -> bool:
+    """Kommt der Client aus dem eigenen WLAN (Hotspot) des Geraets? Nur dort ist die WLAN-Wahl erreichbar: im Hausnetz
+    bliebe das Passwort des Hauses auf dem Weg ueber dessen Netz."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip in HOTSPOT_NETZ
 
 
 def _row(label: str, value, t: dict[str, str]) -> str:
@@ -200,15 +223,84 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
                       f"{html.escape(t['link.anmelden'])}</a></p>"
                       f'<div role="img" aria-label="{html.escape(t["alt.anmelden_qr"])}">'
                       f"{_qr_svg(data['anmelde_url'])}</div>")
+    wlan = f'<p><a href="/wlan">{html.escape(t["wlan.link"])}</a></p>' if data.get("wlan_link") else ""
     titel = html.escape(t["titel"])
     return (
         f'<!doctype html><html lang="{sprache}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}"><title>{titel}</title>'
         "<style>body{font-family:sans-serif;margin:16px;max-width:640px}th{text-align:left;padding-right:12px}</style>"
-        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{claim}{hersteller}"
+        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{claim}{hersteller}{wlan}"
         "</body></html>"
     )
+
+
+def _ssid_anzeigbar(ssid: object) -> bool:
+    """Eine SSID aus dem Scan, die die Seite zeigt: 1 bis 32 Byte UTF-8 (alles andere ist kein gueltiges Netz)."""
+    if not isinstance(ssid, str) or not ssid:
+        return False
+    try:
+        return len(ssid.encode("utf-8")) <= SSID_MAX_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
+def _wlan_kopf(sprache: str, titel: str) -> str:
+    return (f'<!doctype html><html lang="{sprache}"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{titel}</title>'
+            "<style>body{font-family:sans-serif;margin:16px;max-width:640px}th{text-align:left;padding-right:12px}"
+            "</style></head>")
+
+
+def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STANDARD) -> str:
+    """Die WLAN-Wahl: Netze aus dem Scan (als Vorschlagsliste, der Netzname bleibt frei tippbar), Passwortfeld (nie
+    vorbelegt), Funkzustand und Grund des letzten Versuchs; ohne Selbstaktualisierung, sonst ginge die Eingabe verloren."""
+    sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
+    t = lokale_texte.alle(sprache)
+    zustand = ergebnis.zustand
+    fehler = ""
+    if not ergebnis.ok:
+        grund = ergebnis.grund if ergebnis.grund in lokale_texte.gruppe(sprache, "wlan.grund") else "unbekannt"
+        fehler = f"<p>{html.escape(t[f'wlan.grund.{grund}'])}</p>"
+    funk_texte = lokale_texte.gruppe(sprache, "wlan.funk")
+    funk = funk_texte.get(zustand.funk or "", funk_texte["unbekannt"])
+    zeilen = _row(t["wlan.label.funk"], funk, t)
+    if zustand.verbindungsfehler is not None:
+        fehler_texte = lokale_texte.gruppe(sprache, "wlan.verbindungsfehler")
+        zeilen += _row(t["wlan.label.verbindungsfehler"],
+                       fehler_texte.get(zustand.verbindungsfehler, fehler_texte["unbekannt"]), t)
+    optionen = "".join(f'<option value="{html.escape(ssid, quote=True)}">' for ssid in zustand.netze
+                       if _ssid_anzeigbar(ssid))
+    titel = html.escape(t["wlan.titel"])
+    return (
+        f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1><table>{zeilen}</table>{fehler}"
+        f"<p>{html.escape(t['wlan.hinweis'])}</p>"
+        f'<form method="post" action="/wlan" autocomplete="off">{_csrf_feld(csrf)}'
+        f'<p><label>{html.escape(t["wlan.label.ssid"])} <input type="text" name="ssid" list="netze" required '
+        'maxlength="32" autocapitalize="none" spellcheck="false"></label>'
+        f'<datalist id="netze">{optionen}</datalist></p>'
+        f'<p><label>{html.escape(t["wlan.label.passwort"])} <input type="password" name="passwort" required '
+        'maxlength="64" autocomplete="off"></label></p>'
+        f'<p><button type="submit">{html.escape(t["wlan.knopf"])}</button></p></form>'
+        f'<p><a href="/">{html.escape(t["wlan.zurueck"])}</a></p></body></html>'
+    )
+
+
+def render_wlan_ergebnis(ergebnis: Ergebnis, sprache: str = lokale_texte.STANDARD) -> str:
+    """Die Antwort auf die WLAN-Wahl: bei Erfolg der Hinweis, dass der Hotspot kurz zugeht, sonst der Text zum Grund. Weder
+    Passwort noch Netzname kommen darin vor."""
+    sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
+    t = lokale_texte.alle(sprache)
+    titel = html.escape(t["wlan.titel"])
+    if ergebnis.ok:
+        inhalt = (f"<p>{html.escape(t['wlan.ergebnis.ok'])}</p><p>{html.escape(t['wlan.ergebnis.hotspot'])}</p>"
+                  f'<p><a href="/">{html.escape(t["wlan.zurueck"])}</a></p>')
+    else:
+        gruende = lokale_texte.gruppe(sprache, "wlan.grund")
+        grund = gruende.get(ergebnis.grund or "", gruende["unbekannt"])
+        inhalt = (f"<p>{html.escape(t['wlan.ergebnis.fehler'])}</p><p>{html.escape(grund)}</p>"
+                  f'<p><a href="/wlan">{html.escape(t["wlan.erneut"])}</a></p>')
+    return f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1>{inhalt}</body></html>"
 
 
 def render_anmeldung(ergebnis: str | None = None, sprache: str = lokale_texte.STANDARD) -> str:
@@ -300,10 +392,18 @@ class _BegrenzterServer(ThreadingHTTPServer):
             self._plaetze.release()
 
 
+class WlanAnschluss(Protocol):
+    """Was die Geraeteseite vom WLAN-Client (`wlan_uebergabe.WlanUebergabe`) braucht."""
+
+    def scan(self) -> Ergebnis: ...
+    def speichern(self, ssid: str, passwort: str) -> Ergebnis: ...
+    def verbinden(self) -> Ergebnis: ...
+
+
 def start_server(
     port: int, snapshot_fn: Callable[[], dict], hostnames: Iterable[str] = (),
     *, nur_health: bool = False, zugang: Zugang | None = None, anmeldung: Callable[[], str | None] | None = None,
-    code_anfordern: Callable[[], str | None] | None = None,
+    code_anfordern: Callable[[], str | None] | None = None, wlan: WlanAnschluss | None = None,
 ) -> ThreadingHTTPServer:
     """`nur_health`: der Gesundheitsserver fuer Compose-Healthcheck und Updater antwortet nur auf /healthz (kein HTML,
     kein Uebernahme-Code, keine Sitzung). Er hat eigene Plaetze und Fristen; die Compose-Datei veroeffentlicht ihn nur
@@ -313,11 +413,13 @@ def start_server(
     Die Seite (ohne `nur_health`) verlangt `zugang`: ohne ihn gaebe es keine Anmeldung, und der Server wuerde nicht
     gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
     nur in die Antwort der Seite hinter der Sitzung. `code_anfordern` erzeugt auf den Druck "Code anzeigen" (POST /code)
-    den Uebernahme-Code des Geraets; ohne ihn gibt es weder Knopf noch Pfad."""
+    den Uebernahme-Code des Geraets; ohne ihn gibt es weder Knopf noch Pfad. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
+    fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link."""
     if zugang is None and not nur_health:
         raise ValueError("Die Diagnoseseite braucht einen Zugang (Anmeldung)")
     allowed = frozenset(hostnames)
     frist = VERBINDUNG_FRIST_SECONDS
+    wlan_sperre = threading.Lock()  # ein Kandidat je Zeit: speichern und verbinden zweier Anfragen mischen sich nicht
 
     class Handler(BaseHTTPRequestHandler):
         timeout = frist  # je Leseoperation; die Uhr in setup/finish begrenzt die ganze Verbindung
@@ -437,6 +539,14 @@ def start_server(
             if self.path == "/anmelden" and not nur_health:
                 self._seite(200, render_anmeldung(None, self._sprache()))
                 return
+            if self.path == "/wlan" and not nur_health and zugang is not None:
+                if not self._angemeldet():
+                    self._answer(303, extra=(("Location", "/anmelden"),))
+                elif not self._wlan_erreichbar():
+                    self._answer(404)
+                else:
+                    self._wlan_seite(zugang)
+                return
             if self.path not in (("/healthz",) if nur_health else ("/", "/healthz")):
                 if nur_health or self._angemeldet():
                     self._answer(404)
@@ -457,7 +567,7 @@ def start_server(
                 return
             werk = zugang.werk() if zugang is not None else None
             data = {**data, "seriennummer": werk["seriennummer"] if werk is not None else None,
-                    "anmelde_url": self._anmelde_url(),
+                    "anmelde_url": self._anmelde_url(), "wlan_link": self._wlan_erreichbar(),
                     "csrf": zugang.sitzungen.csrf(self._sitzung()) if zugang is not None and code_anfordern else None}
             self._seite(200, render_html(data, self._sprache()))
 
@@ -475,11 +585,17 @@ def start_server(
                 self._answer(401)
             elif self.path == "/code" and code_anfordern is not None:
                 self._code(zugang, sitzung, code_anfordern)
+            elif self.path == "/wlan":
+                if self._wlan_erreichbar():
+                    self._wlan_wahl(zugang, sitzung)
+                else:
+                    self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
+                    self._answer(404)
             else:
                 self.send_error(501)
 
-        def _formular(self, max_felder: int) -> dict[str, list[str]] | None:
-            """Der Koerper eines Formulars (`application/x-www-form-urlencoded`, hoechstens 256 Byte): Typ und Laenge
+        def _formular(self, max_felder: int, max_bytes: int = ANMELDUNG_MAX_BYTES) -> dict[str, list[str]] | None:
+            """Der Koerper eines Formulars (`application/x-www-form-urlencoded`, hoechstens `max_bytes`): Typ und Laenge
             werden vor dem Lesen geprueft. Ist er unbrauchbar, ist die Antwort schon gesendet und das Ergebnis None."""
             self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != FORMULAR_TYP:
@@ -489,7 +605,7 @@ def start_server(
             if self.headers.get("Transfer-Encoding") is not None or not (laenge.isascii() and laenge.isdigit()):
                 self._answer(411)
                 return None
-            if len(laenge) > LAENGE_STELLEN_MAX or int(laenge) > ANMELDUNG_MAX_BYTES:  # erst die Stellen, dann int()
+            if len(laenge) > LAENGE_STELLEN_MAX or int(laenge) > max_bytes:  # erst die Stellen, dann int()
                 self._answer(413)
                 return None
             try:
@@ -499,24 +615,60 @@ def start_server(
                 self._answer(400)
                 return None
 
-        def _code(self, zugang: Zugang, sitzung: str, anfordern: Callable[[], str | None]) -> None:
-            """Der Knopf "Code anzeigen": Sitzung (schon geprueft), Origin (Pflicht) und CSRF-Token der Sitzung; dann
-            fordert das Geraet den Code an, solange es nicht uebernommen ist (die Seite zeigt ihn oder den Hinweis).
-            Fehler antworten ohne Einzelheiten."""
+        def _geschuetzt(self, zugang: Zugang, sitzung: str, max_felder: int,
+                        max_bytes: int = ANMELDUNG_MAX_BYTES) -> dict[str, list[str]] | None:
+            """Der Koerper eines Formulars hinter der Anmeldung (Sitzung schon geprueft): Origin ist Pflicht (genau einer,
+            kein fremder Ursprung), dann der Koerper, dann das CSRF-Token der Sitzung (genau ein Feld `csrf`). Bei jedem
+            Verstoss ist die Antwort ohne Einzelheiten schon gesendet und das Ergebnis None."""
             self.close_connection = True
             if len(self.headers.get_all("Origin", [])) != 1 or self._fremder_ursprung():
                 self._answer(403)
-                return
-            felder = self._formular(max_felder=2)
+                return None
+            felder = self._formular(max_felder, max_bytes)
             if felder is None:
-                return
+                return None
             eingabe = felder.get("csrf", [])
             if len(eingabe) != 1 or not zugang.sitzungen.csrf_gueltig(sitzung, eingabe[0]):
                 self._answer(403)
+                return None
+            return felder
+
+        def _code(self, zugang: Zugang, sitzung: str, anfordern: Callable[[], str | None]) -> None:
+            """Der Knopf "Code anzeigen": Sitzung (schon geprueft), Origin und CSRF-Token der Sitzung; dann fordert das
+            Geraet den Code an, solange es nicht uebernommen ist (die Seite zeigt ihn oder den Hinweis)."""
+            if self._geschuetzt(zugang, sitzung, max_felder=2) is None:
                 return
             if snapshot_fn().get("device_state") in (None, "nicht_uebernommen"):
                 anfordern()
             self._answer(303, extra=(("Location", "/"),))
+
+        def _wlan_erreichbar(self) -> bool:
+            """Gibt es die WLAN-Wahl fuer diesen Client? Nur mit Anschluss und nur aus dem Hotspot-Netz des Geraets."""
+            return wlan is not None and not nur_health and im_hotspot_netz(self.client_address[0])
+
+        def _wlan_seite(self, zugang: Zugang) -> None:
+            """GET /wlan (Sitzung schon geprueft): Netze und Zustand vom Host; ohne Selbstaktualisierung."""
+            if wlan is None:
+                self._answer(404)
+                return
+            ergebnis = wlan.scan()
+            self._seite(200, render_wlan(ergebnis, zugang.sitzungen.csrf(self._sitzung()) or "", self._sprache()))
+
+        def _wlan_wahl(self, zugang: Zugang, sitzung: str) -> None:
+            """POST /wlan (Sitzung und Hotspot-Netz schon geprueft): Netz und Passwort an den Host, bei Annahme der
+            Verbindungsversuch. Das Passwort geht nur dorthin, nie in Antwort oder Log."""
+            felder = self._geschuetzt(zugang, sitzung, max_felder=3, max_bytes=WLAN_MAX_BYTES)
+            if felder is None or wlan is None:
+                return
+            ssid, passwort = felder.get("ssid", []), felder.get("passwort", [])
+            if len(ssid) != 1 or len(passwort) != 1:
+                self._answer(400)
+                return
+            with wlan_sperre:
+                ergebnis = wlan.speichern(ssid[0], passwort[0])
+                if ergebnis.ok:
+                    ergebnis = wlan.verbinden()
+            self._seite(200, render_wlan_ergebnis(ergebnis, self._sprache()))
 
         def _anmelden(self, zugang: Zugang) -> None:
             """Formular mit nur dem Passwort."""

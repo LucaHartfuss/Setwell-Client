@@ -114,6 +114,14 @@ def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
     assert "import smartheat_host" not in quelle and "from smartheat_host" not in quelle
 
 
+def test_die_adresse_des_hotspots_im_container_ist_die_des_hosts():
+    """Die Geraeteseite im Container laesst die WLAN-Wahl nur aus dem Hotspot-Netz zu und kopiert dessen Adresse."""
+    from smartheat_gateway import diagnose
+    from smartheat_host import wlan
+
+    assert diagnose.HOTSPOT_ADRESSE == wlan.HOTSPOT_ADRESSE
+
+
 def test_der_wlan_client_spricht_mit_dem_echten_host_server():
     """Jede Art einmal: Client (Container) gegen UebergabeServer mit Uebergabe (Host), Funk als Attrappe."""
     import os
