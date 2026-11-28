@@ -13,12 +13,12 @@ Aufraeumen, das der naechste Start ausfuehrt (vergessen). Die Software-Bruecke s
 Updaters (software_meldungen.json, fortlaufende seq) als up/result mit dokument software und quittiert die zuletzt
 gesendete seq in software_quittung.json.
 
-Der Uebernahme-Code entsteht nur nach einem Knopfdruck am Geraet (SG-02, GPC21, S-2): der Knopf-Dienst des Hosts schreibt
-host/knopf.json {seq, ts}; ein Druck ist eine Aenderung dieses Paars gegenueber dem zuletzt gesehenen (nicht "seq
-groesser": der Host setzt eine zerstoerte Datei auf seq 1 zurueck). Die erste nach dem Start lesbare Datei (oder ihr
-Fehlen) ist nur Grundlinie, ein Neustart oeffnet kein Fenster. Ein Druck ruft Device.neuer_uebernahme_code; "neu" oeffnet
-das Code-Fenster fuer 15 min, ein Druck binnen 60 s nach dem letzten neuen Code verlaengert es nur. Fenster und Drossel
-stehen nur im Speicher (monotone Uhr); die LED-Datei meldet das offene Fenster als code_fenster.
+Der Uebernahme-Code entsteht nur auf Anforderung der Geraeteseite nach der Anmeldung dort (S-2): code_anfordern laeuft im
+Seiten-Thread und erzeugt ueber Device.anhaengigen_code_erzeugen einen Code, nie fuer ein uebernommenes oder gesperrtes
+Geraet; binnen 60 s nach der letzten Erzeugung liefert es denselben Code (Device.uebernahme_code). Jeder Aufruf oeffnet das
+Code-Fenster fuer 15 min neu. Fenster und Drossel stehen nur im Speicher (monotone Uhr). Die LED-Datei meldet das offene Fenster
+als code_fenster, dazu uebernommen, code_bereit (ein Code liegt vor, das Geraet ist nicht uebernommen) und code_fehler (der
+Geraetekern nennt einen Fehlergrund). Ein Wechsel auf einen Fehlergrund geht einmal an uebernahme_fehler_melden.
 
 Der Werksreset (GP8, GPC9) kommt vom Knopf-Dienst des Hosts, nie von hier: eine neue Anfrage (Paar seq, ts) in
 host/werksreset.json mit Phase angefordert setzt die Ursprungswerte zurueck wie sign_off (Abmelde-Markierung, Neustart der
@@ -34,6 +34,7 @@ an, auf die der Host vor dem Loeschen hoechstens 10 s wartet. Das hello traegt d
 import json
 import logging
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -67,9 +68,7 @@ SOFTWARE_SECONDS = 10
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
 CODE_FENSTER_SEKUNDEN = 900.0  # der Code ist 15 min sichtbar (GPC21)
 CODE_ABSTAND_SEKUNDEN = 60.0  # hoechstens ein neuer Code je 60 s (GPC21)
-KNOPF_DATEI = "knopf.json"  # im Host-Ordner, geschrieben vom Knopf-Dienst (smartheat_host.knopf)
 WERKSRESET_DATEI = "werksreset.json"  # im Host-Ordner, geschrieben vom Werksreset des Hosts (smartheat_host.werksreset)
-_UNBEKANNT = object()  # noch keine Datei gelesen
 
 
 def _iso(wall: float) -> str:
@@ -103,27 +102,31 @@ class StatusSink:
 
 
 class ZustandsDatei:
-    """LED-Datei: {zustand, seit, ts, code_fenster}; bei einem Wechsel von Zustand oder Code-Fenster sofort, sonst
-    mindestens alle `every` s (der LED-Dienst zeigt eine Datei aelter als 5 min als stoerung). Der LED-Dienst liest
-    `code_fenster` (nur ein echtes true zaehlt, smartheat_host.led.state_from_file). Wird hier nie gelesen, nur
-    ueberschrieben."""
+    """LED-Datei: {zustand, seit, ts, code_fenster, uebernommen, code_bereit, code_fehler}; bei einem Wechsel eines Felds
+    sofort, sonst mindestens alle `every` s (der LED-Dienst zeigt eine Datei aelter als 5 min als stoerung). Der
+    LED-Dienst liest `code_fenster` (nur ein echtes true zaehlt, smartheat_host.led.state_from_file). Wird hier nie
+    gelesen, nur ueberschrieben."""
 
     def __init__(self, path: Path, now_iso: Callable[[], str], clock: Callable[[], float],
                  every: float = 60.0) -> None:
         self._path, self._now_iso, self._clock, self._every = path, now_iso, clock, every
-        self._last: tuple[str, bool, float] | None = None
+        self._last: tuple[str, bool, bool, bool, bool] | None = None
+        self._last_at = 0.0
         self._since: str | None = None
 
-    def update(self, zustand: str, code_fenster: bool = False) -> None:
+    def update(self, zustand: str, code_fenster: bool = False, *, uebernommen: bool = True,
+               code_bereit: bool = False, code_fehler: bool = False) -> None:
         now = self._clock()
-        if (self._last is not None and self._last[:2] == (zustand, code_fenster)
-                and now - self._last[2] < self._every):
+        stand = (zustand, code_fenster, uebernommen, code_bereit, code_fehler)
+        if self._last == stand and now - self._last_at < self._every:
             return
         if self._last is None or self._last[0] != zustand:
             self._since = self._now_iso()
         dateien.schreiben_json(self._path, {"zustand": zustand, "seit": self._since, "ts": self._now_iso(),
-                                            "code_fenster": code_fenster}, modus=dateien.LESBAR)
-        self._last = (zustand, code_fenster, now)
+                                            "code_fenster": code_fenster, "uebernommen": uebernommen,
+                                            "code_bereit": code_bereit, "code_fehler": code_fehler},
+                               modus=dateien.LESBAR)
+        self._last, self._last_at = stand, now
 
 
 def vergessen(paths: Paths) -> bool:
@@ -200,7 +203,8 @@ class GatewayDeviceHost(GeraetHostBasis):
     def __init__(self, paths: Paths, mirror: ZigbeeMirror, *, host_dir: Path,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
-                 neustart: Callable[[], None] | None = None) -> None:
+                 neustart: Callable[[], None] | None = None,
+                 uebernahme_fehler_melden: Callable[[str], None] | None = None) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
         #: Neustart der Laufzeit nach dem Markieren (sign_off und Werksreset); Standard: EV_RELOAD an den Worker
@@ -217,9 +221,10 @@ class GatewayDeviceHost(GeraetHostBasis):
         #: Ende des Code-Fensters und Zeitpunkt des letzten neuen Codes (monotone Uhr, nur im Speicher)
         self.code_fenster_bis: float | None = None
         self.letzter_code: float | None = None
-        self._code_hinweis: tuple[str, float] | None = None  # (keine_verbindung|uebernommen, bis) des letzten Drucks
-        self._knopf_stand: object = _UNBEKANNT  # zuletzt gesehenes Paar (seq, ts), None = keine Datei
-        self._knopf_fehler = False  # knopf.json unlesbar und schon gemeldet
+        self._code_hinweis: tuple[str, float] | None = None  # (keine_verbindung|uebernommen, bis) des letzten Hinweises
+        self._code_sperre = threading.Lock()  # code_anfordern laeuft im Seiten-Thread, anzeigen im Geraete-Thread
+        self._uebernahme_fehler_melden = uebernahme_fehler_melden
+        self._fehler_gemeldet: str | None = None  # Fehlergrund des Geraetekerns, der schon an den Rueckruf ging
         self._reset_gesehen: tuple[int, str] | None = None  # zuletzt bearbeitete Anfrage (seq, ts) des Werksresets
         self._reset_offen: tuple[int, str, str] | None = None  # (seq, ts, anlage): abgemeldet, Antwort steht aus
         self._reset_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schritts, schon gemeldet
@@ -357,10 +362,15 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.letzte_anzeige = anzeige
         self.update_noetig_melden(anzeige)
         self._nur_lesen_melden()
-        self._knopf_pruefen()
+        self._code_fehler_melden()
         self._reset_pruefen()
+        device = self.device
+        uebernommen = anzeige.device_state not in (None, "nicht_uebernommen")
+        code_bereit = device is not None and device.uebernahme_code is not None and not uebernommen
+        code_fehler = device is not None and device.code_fehler_grund is not None
         try:
-            self._datei.update(anzeige.zustand, self.code_sichtbar())
+            self._datei.update(anzeige.zustand, self.code_sichtbar(), uebernommen=uebernommen,
+                               code_bereit=code_bereit, code_fehler=code_fehler)
         except Exception as error:  # die Software-Bruecke haengt nicht an der LED-Datei
             # Die Anzeige kommt jeden Takt: nur beim Wechsel der Fehlerart loggen, nicht jeden Takt.
             art = type(error).__name__
@@ -397,7 +407,7 @@ class GatewayDeviceHost(GeraetHostBasis):
                 self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
                                       meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
 
-    # --- Uebernahme-Code (Knopf) ---
+    # --- Uebernahme-Code (Anforderung der Geraeteseite) ---
 
     def code_sichtbar(self) -> bool:
         """Code-Fenster offen und das Geraet fuer die Anzeige des Codes frei (Anzeige.code_zeigen)."""
@@ -406,62 +416,40 @@ class GatewayDeviceHost(GeraetHostBasis):
                 and self._clock() < self.code_fenster_bis)
 
     def code_hinweis(self) -> str | None:
-        """Ergebnis des letzten Drucks ohne neuen Code (keine_verbindung, uebernommen), 15 min lang; sonst None."""
+        """Hinweis statt Code (keine_verbindung, uebernommen), 15 min lang; sonst None."""
         hinweis = self._code_hinweis
         return hinweis[0] if hinweis is not None and self._clock() < hinweis[1] else None
 
-    def _knopf_paar(self) -> tuple[bool, tuple[int, str] | None]:
-        """(lesbar, Paar (seq, ts) oder None ohne Datei). Unlesbar (kaputt, falscher Aufbau): ein Druck ist das nicht;
-        gemeldet wird einmal je Stoerung, der Takt kommt jede Sekunde."""
-        try:
-            roh = json.loads((self._host_dir / KNOPF_DATEI).read_text())
-        except FileNotFoundError:
-            self._knopf_fehler = False
-            return True, None
-        except (OSError, ValueError) as error:
-            self._knopf_melden(type(error).__name__)
-            return False, None
-        seq, ts = (roh.get("seq"), roh.get("ts")) if isinstance(roh, dict) else (None, None)
-        if not (isinstance(seq, int) and not isinstance(seq, bool) and isinstance(ts, str)):
-            self._knopf_melden("Aufbau")
-            return False, None
-        self._knopf_fehler = False
-        return True, (seq, ts)
-
-    def _knopf_melden(self, art: str) -> None:
-        if not self._knopf_fehler:
-            self._knopf_fehler = True
-            logger.warning("%s nicht lesbar (%s), kein Druck gewertet", KNOPF_DATEI, art)
-
-    def _knopf_pruefen(self) -> None:
-        """Wertet host/knopf.json: eine Aenderung des Paars (seq, ts) gegenueber dem zuletzt gesehenen ist ein Druck.
-        Die Grundlinie (erste lesbare Lesung nach dem Start, auch "keine Datei") loest nie etwas aus; eine unlesbare
-        Lesung ist keine Grundlinie (sonst wuerde dieselbe Datei danach lesbar zum Druck: ein Neustart oeffnete ein Fenster)."""
-        lesbar, paar = self._knopf_paar()
-        if not lesbar:
-            return
-        stand, self._knopf_stand = self._knopf_stand, paar
-        if stand is not _UNBEKANNT and paar is not None and paar != stand:
-            self._druck()
-
-    def _druck(self) -> None:
-        """Ein Knopfdruck: neuer Code, binnen 60 s nach dem letzten neuen Code nur das Fenster verlaengern."""
-        now = self._clock()
-        if self.letzter_code is not None and now - self.letzter_code < CODE_ABSTAND_SEKUNDEN:
+    def code_anfordern(self) -> str | None:
+        """Die Geraeteseite fordert nach der Anmeldung den Code an (Seiten-Thread). None, solange das Geraet nicht bereit
+        ist: kein Geraetekern, noch keine Anzeige, gesperrt oder schon uebernommen. Binnen 60 s nach der letzten Erzeugung
+        derselbe Code, sonst ein neuer; jeder Aufruf haelt das Code-Fenster 15 min offen."""
+        with self._code_sperre:
+            anzeige, device = self.letzte_anzeige, self.device
+            if (device is None or anzeige is None or anzeige.zustand == "gesperrt"
+                    or anzeige.device_state not in (None, "nicht_uebernommen")):
+                return None
+            now = self._clock()
             self.code_fenster_bis = now + CODE_FENSTER_SEKUNDEN
+            if self.letzter_code is not None and now - self.letzter_code < CODE_ABSTAND_SEKUNDEN:
+                return device.uebernahme_code
+            code = device.anhaengigen_code_erzeugen()
+            self.letzter_code = now
+            return code
+
+    def _code_fehler_melden(self) -> None:
+        """Ein Wechsel des Fehlergrunds des Geraetekerns auf einen Grund geht einmal an den Rueckruf; ein Grund, der
+        wegfaellt, meldet nichts. Ein scheiternder Rueckruf stoert die Anzeige nicht (nur die Art im Log)."""
+        grund = self.device.code_fehler_grund if self.device is not None else None
+        if grund == self._fehler_gemeldet:
             return
-        if self.device is None:
+        self._fehler_gemeldet = grund
+        if grund is None or self._uebernahme_fehler_melden is None:
             return
         try:
-            ergebnis = self.device.neuer_uebernahme_code()
-        except Exception as error:  # die Anzeige haengt nicht an einem gescheiterten Druck; Regel 6: nur die Art
-            logger.error("Uebernahme-Code nicht erzeugt (%s)", type(error).__name__)
-            self.code_fenster_bis = None
-            return
-        if ergebnis == "neu":
-            self.letzter_code, self.code_fenster_bis, self._code_hinweis = now, now + CODE_FENSTER_SEKUNDEN, None
-        else:
-            self.code_fenster_bis, self._code_hinweis = None, (ergebnis, now + CODE_FENSTER_SEKUNDEN)
+            self._uebernahme_fehler_melden(grund)
+        except Exception as error:
+            logger.error("Meldung des Code-Fehlers gescheitert (%s)", type(error).__name__)
 
     # --- Werksreset (Anfrage des Hosts) ---
 

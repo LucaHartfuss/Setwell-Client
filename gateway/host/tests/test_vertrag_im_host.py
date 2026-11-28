@@ -82,3 +82,19 @@ def test_led_liest_das_code_fenster_so_wie_die_laufzeit_es_schreibt(tmp_path):
     assert led.state_from_file(pfad) == "nicht_uebernommen"
     datei.update("nicht_uebernommen")  # ohne Angabe: kein Fenster
     assert led.state_from_file(pfad) == "nicht_uebernommen"
+
+
+def test_der_hotspot_liest_uebernommen_so_wie_die_laufzeit_es_schreibt(tmp_path):
+    """Schreiber (ZustandsDatei, Container) und Leser (wlan.uebernommen_lesen, Host) von `uebernommen` in agent_state.json:
+    ein echtes bool; false heisst nicht uebernommen, die Voreinstellung der Laufzeit uebernommen."""
+    from smartheat_gateway.geraet_host import ZustandsDatei
+    from smartheat_host import wlan
+
+    pfad = tmp_path / "agent_state.json"
+    datei = ZustandsDatei(pfad, lambda: "2027-01-15T07:00:00+00:00", lambda: 0.0)
+    datei.update("nicht_uebernommen", uebernommen=False)
+    assert wlan.uebernommen_lesen(pfad) is False
+    datei.update("nicht_uebernommen", uebernommen=True)
+    assert wlan.uebernommen_lesen(pfad) is True
+    datei.update("startet")  # vor dem ersten Takt der Anzeige
+    assert wlan.uebernommen_lesen(pfad) is True

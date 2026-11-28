@@ -9,6 +9,8 @@ _.zigbee_devices  # smartheat_gateway/befehle.py
 _.driver_login  # smartheat_gateway/befehle.py
 _.sign_off  # smartheat_gateway/befehle.py
 _.neue_identitaet  # smartheat_gateway/befehle.py
+_.new_claim_code  # smartheat_gateway/befehle.py
+_.code_anfordern  # smartheat_gateway/geraet_host.py: Aufrufer ist die Geraeteseite (diagnose.py), noch nicht angebunden; Tests rufen es
 
 # --- paho-mqtt: Callback-Attribute und Callback-Signaturen (lokaler Bus, CallbackAPIVersion.VERSION2) ---
 _.on_connect  # smartheat_gateway/bus.py: paho ruft client.on_connect

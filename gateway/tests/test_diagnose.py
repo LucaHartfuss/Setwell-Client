@@ -1,5 +1,5 @@
 """Diagnoseseite auf dem Geraetekern - Zustand statt Uebernahmestatus, Hinweise, eigene Meldungen,
-abgelehnte Konfiguration, Code nur solange nicht eingerichtet und nach einem Knopfdruck. Schutz gegen DNS-Rebinding und
+abgelehnte Konfiguration, Code nur solange nicht eingerichtet und nach der Anforderung der Seite. Schutz gegen DNS-Rebinding und
 fremde Clients. Die Seite verlangt eine Sitzung (Anmeldung: test_anmeldung.py); die Tests hier fragen mit einer
 gueltigen Sitzung (COOKIE), der Gesundheitsserver braucht keine."""
 import contextlib
@@ -139,7 +139,7 @@ def test_healthz_and_page_over_http():
 
 
 def test_the_code_is_on_the_page_only_while_not_claimed(geraet):
-    """Auch bei offenem Code-Fenster (nach einem Knopfdruck) zeigt die Seite den Code nur an einem nicht uebernommenen
+    """Auch bei offenem Code-Fenster (nach der Anforderung der Seite) zeigt die Seite den Code nur an einem nicht uebernommenen
     Geraet; ohne Fenster nie (test_geraet_host_code.py)."""
     sicht = geraet.device
     geraet.code_fenster_bis = geraet._clock() + 100.0

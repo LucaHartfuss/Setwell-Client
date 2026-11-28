@@ -96,6 +96,7 @@ class FakeDeviceSicht:
         self.konf, self.bed, self.dirty = konf, bedienung, dirty
         self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
         self.uebernahme_code = "ABCDEFGHIJKLMNOP"
+        self.code_fehler_grund = None
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
         self.wuensche: list = []

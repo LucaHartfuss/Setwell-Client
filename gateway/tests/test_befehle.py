@@ -108,8 +108,15 @@ def test_unbekannte_phase_und_fehlender_treiber_nennen_feld_und_regel(register):
 
 def test_the_gateway_registers_exactly_its_commands(register):
     assert set(befehle.HANDLERS) == {"zigbee_permit_join", "zigbee_devices", "driver_login",
-                                     "inventory", "diagnostics", "sign_off", "neue_identitaet"}
+                                     "inventory", "diagnostics", "sign_off", "neue_identitaet", "new_claim_code"}
     assert set(befehle.HANDLERS) <= set(wire.COMMANDS) and set(befehle.HANDLERS) <= registrierte_befehle(register)
+
+
+def test_das_gateway_lehnt_new_claim_code_ab_der_server_erzeugt_nie_einen_code(register):
+    """Ein Code entsteht nur nach der Anmeldung an der Geraeteseite; der Befehl des Servers aendert nichts."""
+    assert "new_claim_code" in befehle.HANDLERS
+    antwort = _run(register, "new_claim_code", {})
+    assert antwort["ok"] is False and antwort["error"] == {"grund": "nicht_unterstuetzt"}
 
 
 def test_das_gateway_lehnt_neue_identitaet_ab_und_behaelt_seine_identitaet(register):
