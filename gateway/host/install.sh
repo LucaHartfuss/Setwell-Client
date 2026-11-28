@@ -149,6 +149,9 @@ system_files() {
   WROTE=0
   put /etc/smartheat/nftables.conf 0644 0:0 < <(sed -e "s|@PILOT_SSH@|$ssh_rule|" "$HERE/nftables.conf")
   if [ "$WROTE" = 1 ]; then FIREWALL_CHANGED=1; fi
+  # Tabelle fuer den Hotspot: nur ablegen. Beim Start wird sie nicht geladen (smartheat-firewall.service liest nur
+  # nftables.conf), der WLAN-Dienst laedt und loescht sie; darum loest eine Aenderung kein Neuladen der Firewall aus.
+  put /etc/smartheat/nftables-hotspot.conf 0644 0:0 <"$HERE/nftables-hotspot.conf"
   put /etc/systemd/journald.conf.d/smartheat.conf 0644 0:0 <"$HERE/journald.conf.d/smartheat.conf"
   # Der Einschaltknopf gehoert dem Knopf-Dienst; logind (liest beim Start) ignoriert ihn
   put /etc/systemd/logind.conf.d/smartheat.conf 0644 0:0 <"$HERE/logind/smartheat.conf"

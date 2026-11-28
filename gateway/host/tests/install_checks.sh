@@ -7,9 +7,9 @@ fail() { echo "FAIL: $1"; FAIL=1; }
 # supported"). Dann wird nur diese eine Pruefung uebersprungen, der amd64-Lauf prueft die Regeln. Damit das ehrlich
 # bleibt, darf der Skip auf x86_64 nie greifen. Die grep-Pruefungen auf den Inhalt der nftables.conf laufen in beiden
 # Faellen.
-nft_syntax_check() {  # $1 = Fehlermeldung
+nft_syntax_check() {  # $1 = Fehlermeldung, $2 = Datei (Standard: die Haupttabelle)
   local out
-  out="$(nft -c -f /etc/smartheat/nftables.conf 2>&1)" && return 0
+  out="$(nft -c -f "${2:-/etc/smartheat/nftables.conf}" 2>&1)" && return 0
   if grep -q 'Protocol not supported' <<<"$out"; then
     if [ "$(uname -m)" = x86_64 ]; then
       echo "$out"; fail "$1 (nft -c darf auf amd64 nicht uebersprungen werden)"; return 0
@@ -111,6 +111,11 @@ grep -q '^After=nftables.service$' /etc/systemd/system/smartheat-firewall.servic
 # Keine automatischen Paket-Updates (Release-Takt, S-10): der Installer legt keine apt-Konfiguration dafuer ab.
 [ ! -e /etc/apt/apt.conf.d/52smartheat-unattended ] || fail "52smartheat-unattended wurde abgelegt (kein unattended-upgrades)"
 nft_syntax_check "nftables-Regeln ungueltig"
+# Tabelle fuer den Hotspot: abgelegt wie im Repo, gueltig, aber nicht Teil des Starts (laedt nur der WLAN-Dienst)
+cmp -s "$SRC/nftables-hotspot.conf" /etc/smartheat/nftables-hotspot.conf || fail "nftables-hotspot.conf weicht vom Repo ab"
+[ "$(stat -c '%a %u:%g' /etc/smartheat/nftables-hotspot.conf)" = "644 0:0" ] || fail "nftables-hotspot.conf hat falsche Rechte"
+nft_syntax_check "nftables-hotspot-Regeln ungueltig" /etc/smartheat/nftables-hotspot.conf
+grep -q 'nftables-hotspot' /etc/systemd/system/smartheat-firewall.service && fail "Firewall-Unit laedt die Hotspot-Tabelle beim Start"
 grep -q "tcp dport 22 accept" /etc/smartheat/nftables.conf || fail "Pilot-SSH fehlt in der Firewall"
 if udevadm --help 2>&1 | grep -q verify; then udevadm verify /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "udev-Regel ungueltig"; fi
 grep -q "/var/lib/smartheat/host/zigbee_adapter" /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "@ROOT@ nicht ersetzt"

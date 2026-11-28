@@ -100,6 +100,8 @@ docker_tests() {
     echo "--- tests/$script"
     docker_host_run bash "$PWD/tests/$script" || rc=1
   done
+  echo "--- gateway/host (pytest -m docker)"
+  (cd gateway/host && docker_host_run "$PY" -m pytest -q -m docker -p no:cacheprovider) || rc=1
   return $rc
 }
 check_only lint test akzeptanz contract docker
