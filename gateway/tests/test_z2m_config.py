@@ -82,6 +82,18 @@ def test_sync_comment_first_line_does_not_set_the_indent(tmp_path):
                                 "      # tief eingerueckter Kommentar\n  server: mqtt://mosquitto:1883\n")
 
 
+def test_the_template_sets_zigbee_channel_20_only_for_a_new_file(tmp_path):
+    """HS-12: neu bespielte Geraete bekommen Kanal 20 (Abstand zum Hotspot auf WLAN-Kanal 1); eine bestehende Datei
+    behaelt ihren Kanal, weil `ensure` nur ohne Datei schreibt (kein Kanalwechsel an einem Bestandsnetz)."""
+    assert yaml.safe_load(render("ember", "zigbee2mqtt", "test-pw"))["advanced"]["channel"] == 20
+    assert ensure(tmp_path, "ember", "zigbee2mqtt", "test-pw")
+    path = tmp_path / "configuration.yaml"
+    assert yaml.safe_load(path.read_text())["advanced"]["channel"] == 20
+    path.write_text("advanced:\n  channel: 11\n")
+    assert not ensure(tmp_path, "ember", "zigbee2mqtt", "test-pw")
+    assert yaml.safe_load(path.read_text())["advanced"]["channel"] == 11
+
+
 def test_the_template_switches_the_frontend_and_the_home_assistant_link_off(tmp_path):
     """Ausgabe der Vorlage, als YAML gelesen (nicht der Dateitext): kein Frontend von Zigbee2MQTT im Netz, keine
     Anbindung an Home Assistant; das gilt auch fuer die Datei, die `ensure` schreibt."""
