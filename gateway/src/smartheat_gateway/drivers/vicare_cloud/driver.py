@@ -15,7 +15,7 @@ import requests
 
 from smartheat_core.binding import BindingDescription
 from smartheat_core.zahlen import ist_endliche_zahl
-from smartheat_gateway import safety_warnings
+from smartheat_gateway import betriebsart, safety_warnings
 from smartheat_gateway.drivers.base import (
     CACHE_MAX_POLLS,
     KIND_CLOUD,
@@ -128,6 +128,7 @@ class ViCareCloudDriver:
         return DriverError("anlage_nicht_erreichbar")  # Unreachable und Unbekanntes
 
     def _execute(self, feature: str, command: str, params: dict) -> None:
+        betriebsart.pruefen()  # letzte Schranke: bei Schreibsperre erreicht nichts die API
         try:
             self._api.execute(*self._ids(), feature, command, params)
         except vicare.ViCareError as error:

@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from smartheat_core import dateien
-from smartheat_gateway import z2m_config
+from smartheat_gateway import betriebsart, z2m_config
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +68,18 @@ def _passwd_matches(path: Path, passwords: dict[str, str]) -> bool:
     return set(entries) == set(SERVICES) and all(mosquitto_verify(passwords[s], entries[s]) for s in SERVICES)
 
 
+def acl_regeln() -> dict[str, tuple[tuple[str, str], ...]]:
+    """Die geltenden Bus-Rechte: bei der Schreibsperre darf die Laufzeit nur lesen und Zigbee-Geraete koppeln (kein
+    set an Geraete, keine sonstigen Anfragen an die Bruecke)."""
+    if not betriebsart.schreiben_gesperrt():
+        return ACL_RULES
+    return {**ACL_RULES, "runtime": (("read", "zigbee2mqtt/#"), ("write", "zigbee2mqtt/bridge/request/permit_join"))}
+
+
 def render_acl() -> str:
     return "\n\n".join(
         "\n".join([f"user {user}", *(f"topic {access} {topic}" for access, topic in rules)])
-        for user, rules in ACL_RULES.items()
+        for user, rules in acl_regeln().items()
     ) + "\n"
 
 

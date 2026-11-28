@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from smartheat_core import wallclock
 from smartheat_core.zahlen import ist_endliche_zahl
+from smartheat_gateway import betriebsart
 from smartheat_gateway.bus import Bus
 from smartheat_gateway.thermostat_profil import ThermostatProfil, modus_setzen, profil
 from smartheat_gateway.zigbee import ZigbeeMirror
@@ -103,6 +104,8 @@ class _ZigbeeQuelle:
         return payload.get("system_mode") == MODUS_AUS or (ist_endliche_zahl(soll) and soll <= FROSTSCHUTZ_BIS)
 
     def schreiben(self, value: float) -> bool:
+        if betriebsart.schreiben_gesperrt():  # gesperrt: nichts geschrieben, kein Fehler
+            return False
         if not self.einrichten and self.aus():  # Pruefung vor jedem Schreiben, auch wenn der Soll-Eingang "aus" noch nicht kennt
             logger.info("Thermostat %s zeigt aus oder Frostschutz: Soll nicht geschrieben", self._ieee)
             return False
@@ -214,10 +217,12 @@ class BusTriggerSource:
             p = self._quelle.profil()
             if "system_mode" in payload:
                 self._worker.post(Event(EV_SOLL_MODUS, {"mode": payload["system_mode"]}))
-                if p is not None and payload["system_mode"] in p.fremde_modi and self._pflegen("heizen"):
+                if (p is not None and payload["system_mode"] in p.fremde_modi and not betriebsart.schreiben_gesperrt()
+                        and self._pflegen("heizen")):
                     self._mirror.set(ieee, p.heizen)
             action = payload.get("action")
-            if p is not None and isinstance(action, str) and action not in p.eigene_aktionen and self._pflegen("modus"):
+            if (p is not None and isinstance(action, str) and action not in p.eigene_aktionen
+                    and not betriebsart.schreiben_gesperrt() and self._pflegen("modus")):
                 logger.info("Thermostat %s sendet Tastenaktionen: Thermostatmodus neu gesetzt", ieee)
                 modus_setzen(self._mirror, ieee, p)
             if "occupied_heating_setpoint" in payload:
@@ -271,7 +276,8 @@ class BusTriggerSource:
             self._eingang.anzeige_abgleichen("einrichten", einrichten=True)
         finally:
             self._quelle.einrichten = False
-        self._mirror.set(self._thermostat, p.heizen)
+        if not betriebsart.schreiben_gesperrt():
+            self._mirror.set(self._thermostat, p.heizen)
 
     def _on_daily(self, event: Event) -> None:
         self._worker.post_coalesced(EV_LOCAL_CHECK, room_target_fired=False)

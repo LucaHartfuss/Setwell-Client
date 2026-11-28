@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from smartheat_core import bindungsparameter, kennung, kreisansicht, wallclock
 from smartheat_core.logtext import lesbar
 from smartheat_core.safety import resolve_local_safety
+from smartheat_gateway import betriebsart
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.bus import Bus
 from smartheat_gateway.drivers import registry
@@ -140,7 +141,9 @@ class GatewayHost:
 
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und das Thermostat fuers Soll-Ende im Ruhezustand (nur lesend, wirft nie): None ohne
-        gemerkten Wunsch oder ohne Thermostat in der Bindung."""
+        gemerkten Wunsch oder ohne Thermostat in der Bindung; bei der Schreibsperre immer None (nichts zu schreiben)."""
+        if betriebsart.schreiben_gesperrt():
+            return None
         try:
             thermostat = gateway_config.bindung(self.konfiguration, self.kreis).thermostat
             wunsch = gespeicherter_wunsch(self._paths.room_target(self.kreis))
@@ -265,10 +268,10 @@ class GatewayHost:
             self.raum.publish()
 
     def _create_driver(self, driver_spec: dict, description=None):
-        return registry.create(
+        return betriebsart.huelle(registry.create(
             driver_spec["id"], driver_spec.get("parameter") or {}, self._paths, clock=self._clock, writer=True,
             description=description,
-        )
+        ))
 
     def treiber_stoppen(self) -> None:
         """Beendet den Abfrage-Thread des Treibers dieses Hosts (die Wiederaufnahme des Kreises baut einen neuen)."""
