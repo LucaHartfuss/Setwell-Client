@@ -111,22 +111,33 @@ class Uebergabe:
         self._funk = funk
         self._netze: list[str] = []
         self._kandidat: tuple[str, str] | None = None  # (SSID, PMK hex), nur im Speicher
+        self._versuch: tuple[str, str] | None = None  # das Paar des laufenden Versuchs; nur es wird Profil
         self._entscheidung: wlan.Entscheidung | None = None
         self._fenster = False
+        self._versuch_gestartet = False  # "verbinden" angenommen, die Zeitsteuerung hat den Hotspot noch nicht verlassen
         self._speichern_zaehler = 0
         self._uebernahme_fehler: str | None = None
 
     def entscheidung_melden(self, entscheidung: wlan.Entscheidung) -> None:
         """Der Dienst meldet je Takt die Entscheidung der Zeitsteuerung: Zustand fuer die Seite, Zaehler je Fenster und
         das Ersetzen des Profils nach Erfolg."""
-        oeffnet = entscheidung.funk == wlan.FUNK_HOTSPOT
-        if oeffnet and not self._fenster:
+        hotspot = entscheidung.funk == wlan.FUNK_HOTSPOT
+        vorher = self._entscheidung.funk if self._entscheidung is not None else None
+        if not hotspot:
+            self._versuch_gestartet = False
+        elif vorher != wlan.FUNK_HOTSPOT:  # nur der Uebergang oeffnet ein neues Fenster samt Zaehler
             self._speichern_zaehler = 0
-        self._fenster = oeffnet
+            self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
+        # Nach "verbinden" bleibt das Fenster zu, bis die Zeitsteuerung den Hotspot verlassen hat (der Versuch kommt
+        # dort erst im naechsten Takt an).
+        self._fenster = hotspot and not self._versuch_gestartet
         self._entscheidung = entscheidung
-        if entscheidung.profil_ersetzen and self._kandidat is not None:
-            ssid, pmk = self._kandidat
-            self._kandidat = None
+        if entscheidung.profil_ersetzen and self._versuch is not None:
+            # Nur das Paar des Versuchs, der gerade gelungen ist, nie ein spaeter gespeicherter Kandidat.
+            ssid, pmk = self._versuch
+            self._versuch = None
+            if self._kandidat == (ssid, pmk):
+                self._kandidat = None
             try:
                 self._funk.profil_ersetzen(ssid, pmk)
             except OSError:
@@ -219,7 +230,8 @@ class Uebergabe:
             self._funk.verbinden(*self._kandidat)
         except OSError:
             return "funk_fehler"
-        self._fenster = False  # bis zur naechsten Entscheidung kein zweiter Versuch
+        self._versuch = self._kandidat
+        self._fenster, self._versuch_gestartet = False, True  # kein zweiter Versuch, bis der Hotspot neu oeffnet
         return None
 
     def _uebernahme_fehler_melden(self, anfrage: dict) -> str | None:
@@ -260,11 +272,12 @@ class UebergabeServer:
         lauscher = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         alte_maske = os.umask(0o777 & ~SOCKET_MODUS)
         try:
-            lauscher.bind(str(self.pfad))
+            lauscher.bind(str(self.pfad))  # die umask setzt den Modus schon beim Anlegen, kein chmod ueber den Pfad
             if self._gid is not None:
-                os.chown(self.pfad, -1, self._gid)
-            os.chmod(self.pfad, SOCKET_MODUS)
+                os.chown(self.pfad, -1, self._gid, follow_symlinks=False)
             info = os.lstat(self.pfad)
+            if not stat.S_ISSOCK(info.st_mode) or stat.S_IMODE(info.st_mode) != SOCKET_MODUS:
+                raise OSError(0, "Pfad nach dem Anlegen kein Socket mit dem erwarteten Modus")
             lauscher.listen(8)
         except OSError as fehler:
             lauscher.close()
