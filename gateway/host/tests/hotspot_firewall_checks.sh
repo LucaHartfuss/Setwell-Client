@@ -21,12 +21,26 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends do
 
 # Pruef-Programm im Handy- und Hausnetz-Namespace (Python statt nc: gleiches Verhalten auf jeder Plattform)
 cat >/tmp/probe.py <<'PYEOF'
-import socket, sys
+import ipaddress, socket, sys
 modus = sys.argv[1]
 if modus == "tcp":  # tcp HOST PORT: Verbindung und Antwort mit "HTTP/"
     s = socket.create_connection((sys.argv[2], int(sys.argv[3])), timeout=3)
     s.sendall(b"GET / HTTP/1.0\r\n\r\n")
     sys.exit(0 if s.recv(16).startswith(b"HTTP/") else 1)
+if modus == "quelle":  # quelle HOST PORT ERWARTET: die Seite (CGI) nennt die Quelladresse, die sie sieht
+    s = socket.create_connection((sys.argv[2], int(sys.argv[3])), timeout=3)
+    s.sendall(b"GET /cgi-bin/ip HTTP/1.0\r\n\r\n")
+    antwort = b""
+    while (teil := s.recv(4096)):
+        antwort += teil
+    gesehen = antwort.strip().splitlines()[-1].decode() if antwort.strip() else ""
+    print(f"INFO quelle gesehen={gesehen!r}", flush=True)
+    # busybox nennt eine IPv4-Adresse auf dem Dual-Stack-Socket als "[::ffff:a.b.c.d]"; die Geraeteseite bildet sie
+    # ebenso auf IPv4 ab (diagnose.py)
+    adresse = ipaddress.ip_address(gesehen.strip("[]")) if gesehen else None
+    if isinstance(adresse, ipaddress.IPv6Address) and adresse.ipv4_mapped is not None:
+        adresse = adresse.ipv4_mapped
+    sys.exit(0 if str(adresse) == sys.argv[4] else 1)
 if modus == "udp":  # udp QUELLPORT ZIEL PORT: ein Datagramm (auch an Broadcast)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -49,7 +63,10 @@ EOF
 dockerd >/tmp/dockerd.log 2>&1 &
 for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
 docker info >/dev/null 2>&1 || { tail -20 /tmp/dockerd.log; setup_fail "dockerd startet nicht"; }
-mkdir -p /tmp/bb/bin && cp /bin/busybox /tmp/bb/bin/busybox || setup_fail "busybox-static"
+mkdir -p /tmp/bb/bin/cgi-bin && cp /bin/busybox /tmp/bb/bin/busybox || setup_fail "busybox-static"
+# CGI der "Geraeteseite": nennt die Quelladresse, die der Container sieht (HS-7 haengt daran, dass es die des Handys ist)
+printf '#!/bin/busybox sh\necho "Content-Type: text/plain"\necho\necho "$REMOTE_ADDR"\n' >/tmp/bb/bin/cgi-bin/ip \
+  && chmod 755 /tmp/bb/bin/cgi-bin/ip || setup_fail "cgi ip"
 tar -C /tmp/bb -c . | docker import - hsbb >/dev/null || setup_fail "docker import"
 # "runtime": Geraeteseite auf 8080, veroeffentlicht wie in der Compose-Datei als 0.0.0.0:80:8080.
 # "bus": ein Dienst auf 1883, im schlimmsten Fall ebenfalls auf allen Adressen des Hosts veroeffentlicht.
@@ -117,6 +134,8 @@ nft -f $SRC/nftables-hotspot.conf && nft -f $SRC/nftables-hotspot.conf && ergebn
   || ergebnis tabelle_zweimal_ladbar fail
 
 erwartet_ja tcp80_antwortet tcp_von_phone $HOTSPOT_IP 80
+# Die Seite sieht die echte Adresse des Handys (kein Proxy, kein Masquerade davor), sonst gaebe es nie die WLAN-Wahl
+erwartet_ja quelladresse_des_handys phone timeout 6 python3 /tmp/probe.py quelle $HOTSPOT_IP 80 10.213.47.50
 # DHCP: an die Hotspot-Adresse und an den Broadcast, Quellport 68; ein anderer Quellport kommt nicht an
 udp_senden 68 $HOTSPOT_IP 67
 udp_senden 68 255.255.255.255 67
