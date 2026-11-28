@@ -54,6 +54,7 @@ from smartheat_gateway.drivers.base import KIND_CLOUD
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.texts import SHG_TEXTS
 from smartheat_gateway.version import GATEWAY_VERSION
+from smartheat_gateway.wlan_uebergabe import WlanUebergabe
 from smartheat_gateway.zigbee import ZigbeeMirror
 from smartheat_runtime import dokument_config
 from smartheat_runtime.status import STATUS_ABGEMELDET, ohne_kreise
@@ -204,7 +205,7 @@ class GatewayDeviceHost(GeraetHostBasis):
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
                  neustart: Callable[[], None] | None = None,
-                 uebernahme_fehler_melden: Callable[[str], None] | None = None) -> None:
+                 uebernahme_fehler_melden: Callable[[str], object] | None = None) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
         #: Neustart der Laufzeit nach dem Markieren (sign_off und Werksreset); Standard: EV_RELOAD an den Worker
@@ -224,6 +225,8 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._code_hinweis: tuple[str, float] | None = None  # (keine_verbindung|uebernommen, bis) des letzten Hinweises
         self._code_sperre = threading.Lock()  # code_anfordern laeuft im Seiten-Thread, anzeigen im Geraete-Thread
         self._uebernahme_fehler_melden = uebernahme_fehler_melden
+        #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
+        self.wlan: WlanUebergabe | None = None
         self._fehler_gemeldet: str | None = None  # Fehlergrund des Geraetekerns, der schon an den Rueckruf ging
         self._reset_gesehen: tuple[int, str] | None = None  # zuletzt bearbeitete Anfrage (seq, ts) des Werksresets
         self._reset_offen: tuple[int, str, str] | None = None  # (seq, ts, anlage): abgemeldet, Antwort steht aus

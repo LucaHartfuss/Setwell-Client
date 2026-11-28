@@ -4,6 +4,7 @@ import pytest
 from configs import THERMOSTAT
 from fake_vicare.server import GOOD_CODE, FakeVicare
 from fakes import FakeBus, SofortHintergrund
+from wlan_server import ordner, wlan_host  # noqa: F401  (Fixtures der WLAN-Uebergabe)
 
 from smartheat_core import write_budget
 from smartheat_gateway import betriebsart

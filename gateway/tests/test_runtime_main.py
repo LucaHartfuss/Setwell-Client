@@ -721,6 +721,14 @@ def test_vorbereiten_reicht_die_ausstehende_markierung_an_den_geraete_host(world
     assert world.paths.aufraeumen.exists()  # nichts geloescht, das Zuruecksetzen steht aus
 
 
+def test_vorbereiten_verdrahtet_den_wlan_client_mit_dem_fehlerrueckruf(world, vor_dem_start, monkeypatch):
+    """Der Geraete-Host meldet einen Fehler der Uebernahme ueber denselben Client, den die Geraeteseite am Host findet."""
+    monkeypatch.setattr(runtime_main.diagnose, "start_server", lambda *args, **kwargs: None)
+    geraet, _ = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
+    assert isinstance(geraet.wlan, runtime_main.WlanUebergabe)
+    assert geraet._uebernahme_fehler_melden == geraet.wlan.uebernahme_fehler
+
+
 def test_sigterm_ends_with_exit_0():
     with pytest.raises(SystemExit) as stop:
         runtime_main._terminate(15, None)

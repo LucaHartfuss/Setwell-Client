@@ -1,0 +1,147 @@
+"""Socket-Client des Containers zur WLAN-Uebergabe an den Host: eine Verbindung je Anfrage, nie eine Ausnahme nach oben,
+nie das Passwort im Log oder im Ergebnis. Die Gegenstelle ist hier ein kleiner Test-Server (echter Unix-Socket in einem
+kurzen Verzeichnis unter TMPDIR); der Vertrag mit dem echten Host-Server steht in host/tests/test_vertrag_im_host.py."""
+import json
+import logging
+from pathlib import Path
+
+import pytest
+from wlan_server import GUTER_ZUSTAND, gut
+
+from smartheat_gateway import wlan_uebergabe
+from smartheat_gateway.wlan_uebergabe import HOST_NICHT_ERREICHBAR, Ergebnis, HostZustand, WlanUebergabe
+
+PASSWORT = "geheimes-passwort-123"
+
+def client(ordner, frist_s=1.0):
+    return WlanUebergabe(pfad=ordner / "w.sock", frist_s=frist_s)
+
+
+# --- gute Antworten ---
+
+def test_scan_schickt_art_scan_und_gibt_den_zustand_zurueck(ordner, wlan_host):
+    s = wlan_host(gut())
+    ergebnis = client(ordner).scan()
+    assert json.loads(s.anfragen[0]) == {"art": "scan"}
+    assert ergebnis == Ergebnis(True, None, HostZustand(("Eins", "Zwei"), "hotspot", None, False))
+
+
+def test_speichern_schickt_ssid_und_passwort(ordner, wlan_host):
+    s = wlan_host(gut(kandidat=True))
+    ergebnis = client(ordner).speichern("Heimnetz", PASSWORT)
+    assert json.loads(s.anfragen[0]) == {"art": "speichern", "ssid": "Heimnetz", "passwort": PASSWORT}
+    assert ergebnis.ok is True and ergebnis.zustand.kandidat is True
+
+
+def test_verbinden_und_uebernahme_fehler(ordner, wlan_host):
+    s = wlan_host(gut())
+    c = client(ordner)
+    assert c.verbinden().ok is True
+    assert c.uebernahme_fehler("abgelehnt").ok is True
+    assert [json.loads(a) for a in s.anfragen] == [{"art": "verbinden"},
+                                                   {"art": "uebernahme_fehler", "grund": "abgelehnt"}]
+
+
+def test_ein_unbekannter_grund_geht_nicht_an_den_host(ordner, wlan_host):
+    s = wlan_host(gut())
+    ergebnis = client(ordner).uebernahme_fehler("irgendwas")
+    assert ergebnis.ok is False and ergebnis.grund == "grund_ungueltig" and s.anfragen == []
+
+
+def test_die_ablehnung_des_hosts_kommt_mit_grund_und_zustand(ordner, wlan_host):
+    antwort = json.dumps({"ok": False, "grund": "kein_fenster", "zustand": GUTER_ZUSTAND}).encode() + b"\n"
+    wlan_host(lambda _zeile: antwort)
+    ergebnis = client(ordner).speichern("Heimnetz", PASSWORT)
+    assert ergebnis.ok is False and ergebnis.grund == "kein_fenster" and ergebnis.zustand.funk == "hotspot"
+
+
+def test_zu_grosse_anfrage_geht_nicht_an_den_host(ordner, wlan_host):
+    s = wlan_host(gut())
+    ergebnis = client(ordner).speichern("a" * 32, "p" * 2000)
+    assert ergebnis.ok is False and ergebnis.grund == "zu_gross" and s.anfragen == []
+
+
+def test_sonderzeichen_im_passwort_bleiben_eine_zeile(ordner, wlan_host):
+    s = wlan_host(gut())
+    client(ordner).speichern("Netz", 'pa"ss\näü\\wort')
+    assert s.anfragen[0].count(b"\n") == 1
+    assert json.loads(s.anfragen[0])["passwort"] == 'pa"ss\näü\\wort'
+
+
+# --- Fehler: nie eine Ausnahme, immer host_nicht_erreichbar ---
+
+def _unerreichbar(ergebnis):
+    assert ergebnis == Ergebnis(False, HOST_NICHT_ERREICHBAR, HostZustand((), None, None, False))
+
+
+def test_fehlender_socket(ordner):
+    _unerreichbar(client(ordner).scan())
+
+
+def test_keine_antwort_nach_der_frist(ordner, wlan_host):
+    wlan_host(None, warten=True)
+    _unerreichbar(client(ordner, frist_s=0.3).scan())
+
+
+def test_verbindung_ohne_antwort_geschlossen(ordner, wlan_host):
+    wlan_host(lambda _zeile: None)
+    _unerreichbar(client(ordner).scan())
+
+
+@pytest.mark.parametrize("roh", [
+    b"kein json\n",
+    b"[1, 2]\n",
+    b'{"ok": "ja", "zustand": {}}\n',
+    b'{"ok": true}\n',
+    b'{"ok": true, "zustand": {"netze": "x", "funk": null, "verbindungsfehler": null, "kandidat": false}}\n',
+    b'{"ok": true, "zustand": {"netze": [1], "funk": null, "verbindungsfehler": null, "kandidat": false}}\n',
+    b'{"ok": true, "zustand": {"netze": [], "funk": 3, "verbindungsfehler": null, "kandidat": false}}\n',
+    b'{"ok": true, "zustand": {"netze": [], "funk": null, "verbindungsfehler": null, "kandidat": 1}}\n',
+    b'{"ok": false, "zustand": {"netze": [], "funk": null, "verbindungsfehler": null, "kandidat": false}}\n',
+    b'{"ok": true, "zustand": {"netze": [], "funk": null, "verbindungsfehler": null, "kandidat": false}}',
+])
+def test_kaputte_antwort(ordner, wlan_host, roh):
+    wlan_host(lambda _zeile: roh)
+    _unerreichbar(client(ordner).scan())
+
+
+def test_zu_lange_antwort(ordner, wlan_host):
+    netze = ["x" * 32] * 3000  # weit ueber der Obergrenze
+    roh = json.dumps({"ok": True, "zustand": {**GUTER_ZUSTAND, "netze": netze}}).encode() + b"\n"
+    assert len(roh) > wlan_uebergabe.ANTWORT_MAX_BYTES
+    wlan_host(lambda _zeile: roh)
+    _unerreichbar(client(ordner).scan())
+
+
+def test_zu_viele_netze(ordner, wlan_host):
+    wlan_host(gut(netze=["n"] * (wlan_uebergabe.NETZE_MAX + 1)))
+    _unerreichbar(client(ordner).scan())
+
+
+def test_eine_antwort_bis_zur_obergrenze_wird_gelesen(ordner, wlan_host):
+    netze = ["x" * 32] * wlan_uebergabe.NETZE_MAX
+    wlan_host(gut(netze=netze))
+    assert client(ordner).scan().zustand.netze == tuple(netze)
+
+
+def test_das_passwort_steht_nie_im_log_und_nie_im_ergebnis(ordner, wlan_host, caplog):
+    caplog.set_level(logging.DEBUG)
+    c = client(ordner)
+    ergebnisse = [c.speichern("Heimnetz", PASSWORT)]  # kein Socket
+    wlan_host(lambda _zeile: b"kaputt: " + PASSWORT.encode() + b"\n")
+    ergebnisse.append(c.speichern("Heimnetz", PASSWORT))
+    assert PASSWORT not in caplog.text and PASSWORT not in repr(ergebnisse)
+    assert "Heimnetz" not in caplog.text
+
+
+def test_kein_befehl_des_servers_erreicht_den_client():
+    quelle = (Path(wlan_uebergabe.__file__).parent / "befehle.py").read_text(encoding="utf-8")
+    assert "wlan_uebergabe" not in quelle and "WlanUebergabe" not in quelle
+
+
+def test_eine_unerwartete_ausnahme_geht_nicht_nach_oben(ordner, monkeypatch):
+    def kaputt(*_args, **_kwargs):
+        raise RuntimeError("unerwartet " + PASSWORT)
+
+    monkeypatch.setattr(wlan_uebergabe.socket, "socket", kaputt)
+    _unerreichbar(client(ordner).speichern("Heimnetz", PASSWORT))

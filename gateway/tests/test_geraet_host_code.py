@@ -8,12 +8,14 @@ import threading
 import pytest
 import world as welt_modul
 from geraet_welt import Welt
+from wlan_server import gut
 
 from smartheat_device import bootstrap
 from smartheat_device.host import Anzeige
 from smartheat_gateway import geraet_host as gh
 from smartheat_gateway.diagnose import render_html, seite
 from smartheat_gateway.geraet_host import ZustandsDatei
+from smartheat_gateway.wlan_uebergabe import WlanUebergabe
 
 
 @pytest.fixture
@@ -180,6 +182,29 @@ def test_ein_fehlergrund_geht_je_wechsel_einmal_an_den_rueckruf(tmp_path, clock)
     welt.device.code_fehler_grund = "abgelehnt"  # derselbe Grund nach einem Wechsel ist wieder ein Wechsel
     _takt(welt)
     assert gemeldet == ["abgelehnt", "frist_abgelaufen", "abgelehnt"]
+
+
+def test_der_fehlergrund_geht_ueber_den_wlan_client_an_den_host(tmp_path, clock, ordner, wlan_host):
+    """Der Rueckruf des Betriebs ist `WlanUebergabe.uebernahme_fehler`: je Wechsel eine Anfrage an den Host."""
+    host = wlan_host(gut())
+    client = WlanUebergabe(pfad=ordner / "w.sock", frist_s=1.0)
+    welt = Welt(tmp_path, clock, uebernahme_fehler_melden=client.uebernahme_fehler)
+    for _ in range(3):
+        _takt(welt)
+    assert host.anfragen == []
+    welt.device.code_fehler_grund = "frist_abgelaufen"
+    for _ in range(3):
+        _takt(welt)
+    assert [json.loads(a) for a in host.anfragen] == [{"art": "uebernahme_fehler", "grund": "frist_abgelaufen"}]
+
+
+def test_ein_unerreichbarer_host_stoert_die_anzeige_nicht(tmp_path, clock, ordner):
+    client = WlanUebergabe(pfad=ordner / "fehlt.sock", frist_s=1.0)
+    welt = Welt(tmp_path, clock, uebernahme_fehler_melden=client.uebernahme_fehler)
+    welt.device.code_fehler_grund = "abgelehnt"
+    _takt(welt)
+    _takt(welt)
+    assert _datei(welt)["code_fehler"] is True
 
 
 def test_ein_scheiternder_rueckruf_stoert_die_anzeige_nicht(tmp_path, clock):

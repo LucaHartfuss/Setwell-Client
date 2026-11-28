@@ -11,6 +11,10 @@ _.sign_off  # smartheat_gateway/befehle.py
 _.neue_identitaet  # smartheat_gateway/befehle.py
 _.new_claim_code  # smartheat_gateway/befehle.py
 _.code_anfordern  # smartheat_gateway/geraet_host.py: Aufrufer ist die Geraeteseite (diagnose.py), noch nicht angebunden; Tests rufen es
+_.scan  # smartheat_gateway/wlan_uebergabe.py: Aufrufer ist die Geraeteseite (diagnose.py, ueber geraet.wlan), noch nicht angebunden; Tests rufen es
+_.speichern  # smartheat_gateway/wlan_uebergabe.py: wie scan
+_.verbinden  # smartheat_gateway/wlan_uebergabe.py: wie scan
+_.verbindungsfehler  # smartheat_gateway/wlan_uebergabe.py HostZustand: Grund fuer die Geraeteseite, Leser noch nicht angebunden
 
 # --- paho-mqtt: Callback-Attribute und Callback-Signaturen (lokaler Bus, CallbackAPIVersion.VERSION2) ---
 _.on_connect  # smartheat_gateway/bus.py: paho ruft client.on_connect

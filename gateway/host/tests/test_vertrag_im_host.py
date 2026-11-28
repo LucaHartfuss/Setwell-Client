@@ -2,6 +2,7 @@
 (test_device_wire.py::test_the_copy_is_literal und Contract-Check 49). Der Test importiert den Updater, und der
 importiert smartheat_core, smartheat_gateway und smartheat_host; er braucht also den Quellbaum des Gateways, nicht nur
 die Standardbibliothek."""
+from pathlib import Path
 from types import SimpleNamespace
 
 from smartheat_device import wire
@@ -98,3 +99,71 @@ def test_der_hotspot_liest_uebernommen_so_wie_die_laufzeit_es_schreibt(tmp_path)
     assert wlan.uebernommen_lesen(pfad) is True
     datei.update("startet")  # vor dem ersten Takt der Anzeige
     assert wlan.uebernommen_lesen(pfad) is True
+
+
+def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
+    """Der Client im Container (smartheat_gateway.wlan_uebergabe) kopiert die Konstanten der Gegenstelle; er darf das
+    Host-Paket nicht importieren."""
+    from smartheat_gateway import wlan_uebergabe as client
+    from smartheat_host import wlan_uebergabe as host
+
+    for name in ("STANDARD_PFAD", "BEFEHL_MAX_BYTES", "NETZE_MAX", "ART_SCAN", "ART_SPEICHERN", "ART_VERBINDEN",
+                 "ART_UEBERNAHME_FEHLER", "UEBERNAHME_GRUENDE"):
+        assert getattr(client, name) == getattr(host, name), name
+    quelle = Path(client.__file__).read_text(encoding="utf-8")
+    assert "import smartheat_host" not in quelle and "from smartheat_host" not in quelle
+
+
+def test_der_wlan_client_spricht_mit_dem_echten_host_server():
+    """Jede Art einmal: Client (Container) gegen UebergabeServer mit Uebergabe (Host), Funk als Attrappe."""
+    import os
+    import shutil
+    import tempfile
+    import threading
+
+    from smartheat_gateway.wlan_uebergabe import HostZustand, WlanUebergabe
+    from smartheat_host import wlan
+    from smartheat_host.wlan_uebergabe import Uebergabe, UebergabeServer
+
+    class Funk:
+        def __init__(self):
+            self.aufrufe = []
+
+        def scan(self):
+            return ["Eins", "Zwei"]
+
+        def verbinden(self, ssid, pmk):
+            self.aufrufe.append(("verbinden", ssid, len(pmk)))
+
+        def profil_ersetzen(self, ssid, pmk):
+            raise AssertionError("kein Profil vor dem Erfolg")
+
+    funk = Funk()
+    uebergabe = Uebergabe(funk)
+    uebergabe.entscheidung_melden(wlan.Entscheidung(wlan.FUNK_HOTSPOT, "Grund"))
+    ordner = Path(tempfile.mkdtemp(prefix="w"))  # kurz genug fuer AF_UNIX
+    server = UebergabeServer(ordner / "w.sock", uebergabe, erlaubte_uid=os.getuid(), lese_frist_s=1.0)
+    server.oeffnen()
+    ende = threading.Event()
+
+    def bedienen():
+        while not ende.is_set():
+            server.bedienen(0.05)
+
+    thread = threading.Thread(target=bedienen, daemon=True)
+    thread.start()
+    try:
+        client = WlanUebergabe(pfad=ordner / "w.sock", frist_s=2.0)
+        scan = client.scan()
+        assert scan.ok and scan.zustand == HostZustand(("Eins", "Zwei"), wlan.FUNK_HOTSPOT, None, False)
+        assert client.verbinden().grund == "kein_kandidat"  # eine Ablehnung des Hosts kommt mit ihrem Grund an
+        speichern = client.speichern("Heimnetz", "geheimes-passwort-123")
+        assert speichern.ok and speichern.zustand.kandidat is True
+        assert client.verbinden().ok and funk.aufrufe == [("verbinden", "Heimnetz", 64)]
+        assert client.uebernahme_fehler("abgelehnt").ok
+    finally:
+        ende.set()
+        thread.join(timeout=10)
+        server.schliessen()
+        shutil.rmtree(ordner, ignore_errors=True)
+    assert uebergabe.uebernahme_fehler_abholen() == "abgelehnt"

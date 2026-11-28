@@ -43,6 +43,7 @@ from smartheat_gateway.geraet_host import GatewayDeviceHost
 from smartheat_gateway.host import GatewayAnlagenHost, GatewayHost
 from smartheat_gateway.paths import Paths, from_env
 from smartheat_gateway.version import GATEWAY_VERSION
+from smartheat_gateway.wlan_uebergabe import WlanUebergabe
 from smartheat_gateway.zigbee import ZigbeeMirror
 from smartheat_runtime import app, kreise
 from smartheat_runtime.aufraeumen import Markierung
@@ -195,7 +196,9 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     """Die Host-Schritte vor laufen; angelegt bekommt den Geraete-Host, sobald es ihn gibt (fuer vor_der_pause)."""
     ausstehend = aufraeumen(paths)  # vor dem Geraetekern: kein Rennen mit driver_login oder inventory nach hello
     host_dir = Path(os.environ.get("SHG_HOST_DIR", "/host"))
-    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir)
+    wlan = WlanUebergabe()  # Socket des Hosts; ein Fehler der Uebernahme geht ueber ihn an die Zeitsteuerung des Hotspots
+    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir, uebernahme_fehler_melden=wlan.uebernahme_fehler)
+    geraet.wlan = wlan
     geraet.start_markierung = ausstehend
     angelegt(geraet)
     device = Device(geraet, paths.data, os.environ["SHG_DEVICE_API_URL"], befehl_fehler=befehle.fehler_uebersetzen)
