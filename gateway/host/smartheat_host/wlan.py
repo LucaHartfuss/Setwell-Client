@@ -19,8 +19,11 @@ Regeln:
 - Verbindungsversuch: laeuft er, ist der Hotspot zu und der Funk sucht; scheitert er (Passwort falsch, Netz nicht gefunden),
   ist der Hotspot sofort wieder offen und der Grund lesbar. Ein neues Profil ersetzt das alte erst nach Erfolg
   (`Entscheidung.profil_ersetzen`); sonst bleibt das alte.
+- Liegt eine Adresse des Geraets (Kabel oder WLAN) im Netz des Hotspots, oeffnet kein Fenster und ein offenes schliesst
+  (`netz_kollision`, im Zweifel wahr); Ereignisse verfallen wie beim Probestart.
 
 Dazu `uebernommen_lesen`: das Feld `uebernommen` aus data/agent_state.json (im Zweifel uebernommen)."""
+import ipaddress
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -39,6 +42,9 @@ UEBERNAHME_FEHLER_FENSTER_S = 10 * 60  # Hotspot nach einem Uebernahme-Fehler
 VERBINDUNG_MAX_S = 60  # ein Verbindungsversuch dauert hoechstens so lange (die Frist setzt die Funk-Anbindung)
 FEHLSCHLAG_FENSTER_S = 10 * 60  # Hotspot nach einem gescheiterten Verbindungsversuch (die Spec nennt keine Dauer)
 STAND_ALTER_MAX_S = 300  # agent_state.json: aelter gilt als uebernommen
+
+#: Adresse des Geraets im Hotspot (DHCP .10 bis .50, kein DNS, kein Gateway); endgueltig nach dem Spike.
+HOTSPOT_ADRESSE = "10.213.47.1/24"
 
 FUNK_HOTSPOT = "hotspot"  # Zugangspunkt offen
 FUNK_CLIENT = "client"  # Suche nach dem gespeicherten WLAN bzw. Verbindung
@@ -62,6 +68,7 @@ class Eingabe:
     probestart: bool  # Systemwechsel in Phase probestart oder Netzprobe nach `bestaetigt` laeuft
     uebernahme_fehler: bool = False
     versuch: str | None = None  # None oder eines der VERSUCH_*
+    netz_kollision: bool = False  # eine Adresse an eth0/wlan0 liegt im Netz des Hotspots (`netz_kollision`)
 
 
 @dataclass(frozen=True)
@@ -95,12 +102,12 @@ def _phase(zustand: Zustand, eingabe: Eingabe) -> str:
 def _ereignisse(zustand: Zustand, eingabe: Eingabe) -> Zustand:
     t = eingabe.sekunden
     if eingabe.versuch in _FEHLSCHLAEGE:
-        bis = None if eingabe.probestart else t + FEHLSCHLAG_FENSTER_S
+        bis = None if eingabe.probestart or eingabe.netz_kollision else t + FEHLSCHLAG_FENSTER_S
         zustand = replace(zustand, fehler=eingabe.versuch, fehlschlag_bis=bis)
     elif eingabe.versuch in (VERSUCH_LAEUFT, VERSUCH_ERFOLG):
         zustand = replace(zustand, fehler=None, fehlschlag_bis=None)
     if eingabe.uebernahme_fehler and not eingabe.uebernommen and not eingabe.probestart \
-            and not zustand.uebernahme_fehler_genutzt:
+            and not eingabe.netz_kollision and not zustand.uebernahme_fehler_genutzt:
         zustand = replace(zustand, uebernahme_fehler_genutzt=True, uebernahme_fehler_bis=t + UEBERNAHME_FEHLER_FENSTER_S)
     return zustand
 
@@ -129,6 +136,8 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return ohne_hotspot("Kabel hat Vorrang, der Hotspot bleibt zu")
     if eingabe.probestart:
         return ohne_hotspot("Probestart nach einem System-Update laeuft, kein Hotspot")
+    if eingabe.netz_kollision:
+        return ohne_hotspot("Netz des Geraets liegt im Adressbereich des Hotspots, kein Hotspot")
     if eingabe.versuch == VERSUCH_LAEUFT:
         return ohne_hotspot("Verbindung zum WLAN wird aufgebaut")
     if eingabe.versuch == VERSUCH_ERFOLG:
@@ -147,6 +156,20 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     if phase == "suche":
         return ohne_hotspot("Kein Netz: Suche nach dem WLAN, Hotspot zu", suche=True)
     return ohne_hotspot("Kein Netz: wartet auf das Fenster des Hotspots")
+
+
+def netz_kollision(adressen: list[str]) -> bool:
+    """Ueberlappt eine IPv4-Adresse des Geraets (Schreibweise `a.b.c.d/laenge`, von eth0 oder wlan0 im Client-Betrieb, nie
+    die eigene des Hotspots) das Netz des Hotspots? Nicht lesbare Angaben gelten als Kollision (kein Fenster im Zweifel)."""
+    hotspot = ipaddress.ip_interface(HOTSPOT_ADRESSE).network
+    for adresse in adressen:
+        try:
+            netz = ipaddress.ip_interface(adresse).network
+        except ValueError:
+            return True
+        if netz.version == 4 and netz.overlaps(hotspot):
+            return True
+    return False
 
 
 def uebernommen_lesen(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:

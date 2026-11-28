@@ -17,7 +17,8 @@ class Lauf:
 
     def __init__(self, **eingaben):
         self.zustand = wlan.Zustand()
-        self.eingaben = {"kabel": False, "wlan": False, "profil": False, "uebernommen": False, "probestart": False}
+        self.eingaben = {"kabel": False, "wlan": False, "profil": False, "uebernommen": False, "probestart": False,
+                         "kollision": False}
         self.eingaben.update(eingaben)
         self.entscheidung = None
 
@@ -25,7 +26,7 @@ class Lauf:
         self.eingaben.update(aenderung)
         e = self.eingaben
         eingabe = wlan.Eingabe(sekunden=t, kabel_adresse=e["kabel"], wlan_adresse=e["wlan"], profil_gespeichert=e["profil"],
-                               uebernommen=e["uebernommen"], probestart=e["probestart"],
+                               uebernommen=e["uebernommen"], probestart=e["probestart"], netz_kollision=e["kollision"],
                                uebernahme_fehler=ereignis == "uebernahme_fehler", versuch=versuch)
         self.zustand, self.entscheidung = wlan.schritt(self.zustand, eingabe)
         return self.entscheidung
@@ -241,6 +242,28 @@ def test_uebernahme_fehler_nur_solange_nicht_uebernommen():
 
 
 # --- HS-10 / HS-14: Verbindungsversuch -------------------------------------------------------------------------------
+
+def test_liegt_ein_netz_des_geraets_im_hotspot_netz_oeffnet_kein_fenster():
+    """Fail-closed (Planung 2026-11-28): kein Zyklus-Fenster, kein Fenster nach Uebernahme-Fehler oder Fehlschlag; ein
+    offenes Fenster schliesst, der Grund nennt keine Adresse."""
+    lauf = Lauf(profil=True, wlan=True, kollision=True)
+    assert lauf.funk(0, ereignis="uebernahme_fehler") == C
+    assert lauf.funk(1, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == C
+    assert "." not in lauf.entscheidung.grund and "Netz" in lauf.entscheidung.grund
+    offen = Lauf()
+    assert offen.funk(2 * MIN) == H
+    assert offen.funk(2 * MIN + 1, kollision=True) != H
+    assert offen.funk(2 * MIN + 2, kollision=False) == H
+
+
+@pytest.mark.parametrize("adressen, soll", [
+    (["192.168.178.20/24"], False), ([], False), (["10.213.47.9/24"], True), (["10.213.0.5/16"], True),
+    (["10.213.48.1/24"], False), (["192.168.1.2/24", "10.0.0.1/8"], True), (["fe80::1/64"], False),
+    (["kaputt"], True)])
+def test_kollision_erkennt_ueberlappende_netze_und_ist_im_zweifel_wahr(adressen, soll):
+    assert wlan.HOTSPOT_ADRESSE == "10.213.47.1/24"
+    assert wlan.netz_kollision(adressen) is soll
+
 
 def test_waehrend_des_versuchs_ist_der_hotspot_zu_und_der_funk_sucht():
     lauf = Lauf()
