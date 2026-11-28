@@ -211,7 +211,9 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.zustand = GeraetZustand()
         self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
         self._schutz_gemeldet: set[int] = set()  # Kreise, deren laufender Schutz schon als "ohne Eingriff" gemeldet ist
-        self._schutz_offen: set[int] = set()  # Kreise mit Ausloesung, die noch auf die Verbindung des Geraetekerns wartet
+        # Kreise mit Ausloesung, die noch auf die Verbindung des Geraetekerns wartet; nur im Speicher: ein Neustart vor der
+        # Verbindung verliert die Meldung (bekannte Grenze, Review c3b Teil 2, K-4)
+        self._schutz_offen: set[int] = set()
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
