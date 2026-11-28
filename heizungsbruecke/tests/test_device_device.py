@@ -1076,6 +1076,162 @@ def test_eine_gescheiterte_erste_registrierung_gibt_keinen_code_frei(tmp_path):
     assert world.device.uebernahme_code is None
 
 
+def _angenommen(world):
+    return bootstrap.Antwort("nicht_uebernommen", world.zugang)
+
+
+def test_ein_anhaengiger_code_ruft_das_netz_nicht_und_gilt_sofort(tmp_path):
+    world = World(tmp_path)
+    code = world.device.anhaengigen_code_erzeugen()
+    assert world.client.calls == [] and world.client.idents == []
+    assert world.device.uebernahme_code == code and world.device.code_fehler_grund is None
+    assert code != world.device.identity.claim_code
+
+
+def test_der_anhaengige_code_geht_als_erster_schritt_und_genau_einmal_per_register_hinaus(tmp_path):
+    world = World(tmp_path)
+    vorher = []
+    world.client.script["register"] = [lambda ident: vorher.append(len(world.links)) or _angenommen(world)]
+    code = world.device.anhaengigen_code_erzeugen()
+    for _ in range(3):
+        world.device.schritt()
+        world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    assert [call[0] for call in world.client.calls] == ["register"]
+    assert vorher == [0]  # noch kein Link, kein anderer Verkehr
+    assert world.client.idents[-1].claim_code == code
+    assert world.device.identity.claim_code == code
+    assert world.device.uebernahme_code == code and world.device.code_fehler_grund is None
+    assert not (world.dir / identity.CLAIM_CODE_FILE).exists()
+
+
+def test_ein_neuer_anhaengiger_code_ersetzt_den_alten(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [_angenommen(world)]
+    alt = world.device.anhaengigen_code_erzeugen()
+    neu = world.device.anhaengigen_code_erzeugen()
+    assert neu != alt and world.device.uebernahme_code == neu
+    world.device.schritt()
+    assert len(world.client.calls) == 1 and world.client.idents[-1].claim_code == neu
+    assert world.device.uebernahme_code == neu
+
+
+def test_eine_ablehnung_des_servers_ist_der_grund_abgelehnt_und_ein_neuer_code_loescht_ihn(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [bootstrap.Rejected("register: HTTP 400")]
+    world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    assert world.device.code_fehler_grund == "abgelehnt" and world.device.uebernahme_code is None
+    world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    world.device.schritt()
+    assert len(world.client.calls) == 1  # abgelehnt: kein Wiederholen
+    world.client.script["register"] = [_angenommen(world)]
+    neu = world.device.anhaengigen_code_erzeugen()
+    assert world.device.code_fehler_grund is None and world.device.uebernahme_code == neu
+
+
+@pytest.mark.parametrize("fehler", [bootstrap.Unavailable("register: HTTP 503"),
+                                    bootstrap.NotAuthenticated("register: HTTP 401")])
+def test_ein_nicht_erreichbarer_server_wiederholt_nach_der_pause_ohne_fehlergrund(tmp_path, fehler):
+    world = World(tmp_path)
+    world.client.script["register"] = [fehler, _angenommen(world)]
+    code = world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    assert len(world.client.calls) == 1
+    assert world.device.code_fehler_grund is None and world.device.uebernahme_code == code  # zeigt ihn weiter
+    world.device.schritt()
+    assert len(world.client.calls) == 1  # Pause
+    world.clock.now += bootstrap.RETRY_MIN_SECONDS
+    world.device.schritt()
+    assert len(world.client.calls) == 2 and world.client.idents[-1].claim_code == code
+    assert world.device.identity.claim_code == code and world.device.code_fehler_grund is None
+    world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    world.device.schritt()
+    assert len(world.client.calls) == 2
+
+
+def test_eine_stunde_ohne_registrierung_verwirft_den_code_mit_dem_grund_frist_abgelaufen(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503")] * 100
+    vorher = world.device.identity.claim_code
+    world.device.anhaengigen_code_erzeugen()
+    start = world.clock.now
+    while world.clock.now < start + device.ANHAENGIG_SEKUNDEN - bootstrap.RETRY_MAX_SECONDS:
+        world.clock.now += bootstrap.RETRY_MAX_SECONDS
+        world.device.schritt()
+    assert world.device.code_fehler_grund is None and world.device.uebernahme_code is not None
+    world.clock.now = start + device.ANHAENGIG_SEKUNDEN
+    world.device.schritt()
+    assert world.device.code_fehler_grund == "frist_abgelaufen" and world.device.uebernahme_code is None
+    aufrufe = len(world.client.calls)
+    world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    world.device.schritt()
+    assert len(world.client.calls) == aufrufe and world.device.identity.claim_code == vorher
+
+
+def test_die_antwort_uebernommen_raeumt_den_anhaengigen_code_ohne_fehler_auf(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [bootstrap.Antwort("uebernommen", world.zugang)]
+    world.device.anhaengigen_code_erzeugen()
+    for _ in range(3):
+        world.device.schritt()
+        world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    assert len(world.client.calls) == 1
+    assert world.device.code_fehler_grund is None and world.device.uebernahme_code is None
+
+
+def test_die_erste_anmeldung_traegt_den_anhaengigen_code_mit_und_registriert_nicht_zweimal(tmp_path):
+    world = World(tmp_path, access=False)
+    world.client.script["register"] = [_angenommen(world)]
+    code = world.device.anhaengigen_code_erzeugen()
+    assert world.client.calls == []
+    for _ in range(3):
+        world.device.schritt()
+        world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    assert [call[0] for call in world.client.calls] == ["register"]
+    assert world.client.idents[-1].claim_code == code
+    assert world.device.uebernahme_code == code and world.device.code_fehler_grund is None
+
+
+def test_eine_ausgebliebene_erste_anmeldung_meldet_den_alten_anhaengigen_code_nie_mehr(tmp_path):
+    world = World(tmp_path, access=False)
+    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503")] * 100
+    code = world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    world.clock.now += device.ANHAENGIG_SEKUNDEN
+    world.device.schritt()
+    assert world.device.code_fehler_grund == "frist_abgelaufen" and world.device.uebernahme_code is None
+    assert world.device.identity.claim_code != code
+
+
+def test_ein_code_waehrend_der_ersten_anmeldung_erzeugt_wird_bleibt_anhaengig(tmp_path):
+    world = World(tmp_path, access=False)
+    spaeter = []
+    world.client.script["register"] = [
+        lambda ident: spaeter.append(world.device.anhaengigen_code_erzeugen()) or _angenommen(world),
+        _angenommen(world)]
+    erster = world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    assert world.client.idents[0].claim_code == erster
+    assert world.device.uebernahme_code == spaeter[0]
+    world.device.schritt()
+    assert len(world.client.calls) == 2 and world.client.idents[-1].claim_code == spaeter[0]
+    assert world.device.uebernahme_code == spaeter[0]
+
+
+def test_der_startcode_verdraengt_den_anhaengigen_code_nicht(tmp_path):
+    """Scheitert die Meldung des anhaengigen Codes, meldet der Takt nicht ersatzweise den unsichtbaren Startcode: der
+    angezeigte Code bliebe sonst ungemeldet."""
+    world = _welt_nach_neustart(tmp_path, state="nicht_uebernommen")
+    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503"), _angenommen(world)]
+    code = world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    assert len(world.client.calls) == 1 and world.device.uebernahme_code == code
+    world.clock.now += bootstrap.RETRY_MAX_SECONDS
+    world.device.schritt()
+    assert len(world.client.calls) == 2 and world.client.idents[-1].claim_code == code
+    assert world.device.uebernahme_code == code and world.device.identity.claim_code == code
+
+
 def test_der_code_gelangt_in_kein_log(tmp_path, caplog):
     world = _welt_nach_neustart(tmp_path, state="nicht_uebernommen")
     world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503"),
