@@ -1,0 +1,366 @@
+"""Zeitsteuerung der WLAN-Einrichtung: reine Logik ueber Zustand und eine Test-Uhr (`sekunden` stellt der Test vor).
+
+Randwerte: je Grenze eine Sekunde davor und genau an der Grenze; jede Folge laeuft ueber mindestens zwei Zyklen."""
+import json
+import os
+import time
+
+import pytest
+
+from smartheat_host import wlan
+
+MIN = 60
+
+
+class Lauf:
+    """Fuehrt den Zustand mit; `schritt(t, **aenderung)` merkt sich die Eingaben fuer die folgenden Schritte."""
+
+    def __init__(self, **eingaben):
+        self.zustand = wlan.Zustand()
+        self.eingaben = {"kabel": False, "wlan": False, "profil": False, "uebernommen": False, "probestart": False}
+        self.eingaben.update(eingaben)
+        self.entscheidung = None
+
+    def schritt(self, t, *, ereignis=None, versuch=None, **aenderung):
+        self.eingaben.update(aenderung)
+        e = self.eingaben
+        eingabe = wlan.Eingabe(sekunden=t, kabel_adresse=e["kabel"], wlan_adresse=e["wlan"], profil_gespeichert=e["profil"],
+                               uebernommen=e["uebernommen"], probestart=e["probestart"],
+                               uebernahme_fehler=ereignis == "uebernahme_fehler", versuch=versuch)
+        self.zustand, self.entscheidung = wlan.schritt(self.zustand, eingabe)
+        return self.entscheidung
+
+    def funk(self, t, **kw):
+        return self.schritt(t, **kw).funk
+
+
+def pruefe_folge(lauf, folge):
+    for t, soll in folge:
+        assert lauf.funk(t) == soll, f"t={t}"
+
+
+H, C = wlan.FUNK_HOTSPOT, wlan.FUNK_CLIENT
+
+
+def test_die_zeitwerte_stehen_wie_in_der_spec():
+    assert (wlan.ERSTSTART_WARTEN_S, wlan.ERSTSTART_FENSTER_S, wlan.SUCHE_S) == (2 * MIN, 30 * MIN, 5 * MIN)
+    assert (wlan.PROFIL_WARTEN_S, wlan.PROFIL_FENSTER_S) == (10 * MIN, 10 * MIN)
+    assert wlan.NACH_UEBERNAHME_S == 30 * MIN
+    assert wlan.UEBERNAHME_FEHLER_FENSTER_S == 10 * MIN
+    assert wlan.VERBINDUNG_MAX_S == 60
+
+
+# --- HS-9: erster Start ohne gespeichertes WLAN ---------------------------------------------------------------------
+
+def test_erster_start_ohne_wlan_wartet_2_min_oeffnet_30_min_sucht_5_min_und_wiederholt():
+    lauf = Lauf()
+    pruefe_folge(lauf, [
+        (0, wlan.FUNK_NICHTS), (119, wlan.FUNK_NICHTS), (120, H),  # Wartezeit 2 min
+        (1919, H), (1920, C),  # 30 min Hotspot ab Minute 2
+        (2219, C), (2220, H),  # 5 min Suche, zweiter Zyklus
+        (4019, H), (4020, C), (4319, C), (4320, H),  # dritter Zyklus beginnt gleich
+        (6119, H), (6120, C),
+    ])
+
+
+def test_mit_gespeichertem_wlan_nach_10_min_fenster_10_min_dazwischen_5_min_suche():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [
+        (0, C), (599, C), (600, H),
+        (1199, H), (1200, C),
+        (1499, C), (1500, H),
+        (2099, H), (2100, C),
+        (2399, C), (2400, H),
+        (2999, H), (3000, C),
+    ])
+
+
+def test_der_grund_nennt_die_phase_lesbar():
+    lauf = Lauf()
+    assert "wartet" in lauf.schritt(10).grund.lower()
+    assert "offen" in lauf.schritt(200).grund.lower()
+    assert "such" in lauf.schritt(2000).grund.lower()
+    assert lauf.schritt(200).grund
+
+
+def test_verbindungsverlust_vor_der_uebernahme_zaehlt_ab_dem_verlust():
+    lauf = Lauf(profil=True, wlan=True)
+    pruefe_folge(lauf, [(0, C), (4999, C)])
+    lauf.schritt(5000, wlan=False)
+    pruefe_folge(lauf, [(5599, C), (5600, H)])
+
+
+def test_netz_dazwischen_setzt_die_wartezeit_zurueck():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [(0, C), (500, C)])
+    lauf.schritt(550, wlan=True)  # Netz kurz da
+    lauf.schritt(560, wlan=False)  # wieder weg
+    pruefe_folge(lauf, [(1159, C), (1160, H)])
+
+
+def test_internet_dns_oder_serverausfall_zaehlen_nicht_nur_adressen():
+    # Mit Adresse (Kabel oder WLAN) gilt Netz da, egal was dahinter ist: die Logik kennt nur die Adressen.
+    for kw in ({"kabel": True}, {"wlan": True}):
+        lauf = Lauf(**kw)
+        pruefe_folge(lauf, [(0, wlan.FUNK_NICHTS), (120, wlan.FUNK_NICHTS), (2000, wlan.FUNK_NICHTS),
+                            (4020, wlan.FUNK_NICHTS)])
+
+
+# --- HS-9: nach der Uebernahme ---------------------------------------------------------------------------------------
+
+def test_nach_uebernahme_ohne_wlan_oeffnet_nur_in_den_ersten_30_min_nach_dem_start():
+    lauf = Lauf(uebernommen=True)
+    pruefe_folge(lauf, [
+        (0, wlan.FUNK_NICHTS), (119, wlan.FUNK_NICHTS), (120, H),
+        (1799, H), (1800, wlan.FUNK_NICHTS),
+        (2220, wlan.FUNK_NICHTS), (4020, wlan.FUNK_NICHTS), (4320, wlan.FUNK_NICHTS), (9000, wlan.FUNK_NICHTS),
+    ])
+
+
+def test_nach_uebernahme_mit_wlan_gilt_derselbe_zyklus_nur_bis_minute_30():
+    lauf = Lauf(uebernommen=True, profil=True)
+    pruefe_folge(lauf, [
+        (599, C), (600, H), (1199, H), (1200, C), (1499, C), (1500, H), (1799, H), (1800, C),
+        (2100, C), (2400, C), (3000, C), (5000, C),
+    ])
+
+
+def test_nach_uebernahme_oeffnet_ein_verbindungsverlust_im_betrieb_nie():
+    lauf = Lauf(uebernommen=True, profil=True, wlan=True)
+    pruefe_folge(lauf, [(0, C), (3000, C)])
+    lauf.schritt(3001, wlan=False)
+    for t in (3600, 3601, 4000, 6000, 9000, 20000):
+        assert lauf.funk(t) != H, f"t={t}"
+
+
+def test_nach_uebernahme_oeffnet_ein_verlust_in_den_ersten_30_min_nicht_wenn_das_netz_schon_da_war():
+    lauf = Lauf(uebernommen=True, profil=True, wlan=True)
+    lauf.schritt(10)
+    lauf.schritt(100, wlan=False)
+    for t in (700, 1000, 1799, 1800):
+        assert lauf.funk(t) != H, f"t={t}"
+
+
+def test_nach_uebernahme_schliesst_ein_netz_den_hotspot_der_ersten_30_min():
+    lauf = Lauf(uebernommen=True)
+    assert lauf.funk(500) == H
+    assert lauf.funk(1000, kabel=True) != H
+
+
+def test_vor_der_uebernahme_oeffnet_der_verlust_im_betrieb_nach_der_wartezeit():
+    lauf = Lauf(uebernommen=False, profil=True, wlan=True)
+    pruefe_folge(lauf, [(0, C), (7000, C)])
+    lauf.schritt(8000, wlan=False)
+    pruefe_folge(lauf, [(8599, C), (8600, H)])
+
+
+# --- HS-7: das Kabel hat Vorrang -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("uebernommen", [False, True])
+@pytest.mark.parametrize("profil", [False, True])
+def test_mit_kabel_oeffnet_der_hotspot_nie(uebernommen, profil):
+    lauf = Lauf(kabel=True, uebernommen=uebernommen, profil=profil)
+    for t in (0, 119, 120, 600, 1000, 1919, 1920, 2220, 4020, 9000):
+        assert lauf.funk(t) != H, f"t={t}"
+    assert "kabel" in lauf.entscheidung.grund.lower()
+
+
+def test_ein_kabel_bei_offenem_hotspot_schliesst_ihn():
+    lauf = Lauf()
+    assert lauf.funk(125) == H
+    assert lauf.funk(130, kabel=True) != H
+    assert "kabel" in lauf.entscheidung.grund.lower()
+    # Kabel wieder ab: das Netz fehlt von neuem, die Wartezeit zaehlt ab dem Verlust
+    assert lauf.funk(500, kabel=False) == wlan.FUNK_NICHTS
+    pruefe_folge(lauf, [(500 + 119, wlan.FUNK_NICHTS), (500 + 120, H)])
+
+
+def test_das_kabel_schliesst_auch_das_fenster_nach_einem_verbindungsfehler_und_nach_dem_uebernahme_fehler():
+    lauf = Lauf(wlan=True, profil=True)
+    lauf.schritt(100, ereignis="uebernahme_fehler")
+    assert lauf.funk(101) == H
+    assert lauf.funk(102, kabel=True) != H
+    lauf = Lauf()
+    lauf.schritt(100, versuch=wlan.VERSUCH_PASSWORT_FALSCH)
+    assert lauf.funk(101) == H
+    assert lauf.funk(102, kabel=True) != H
+
+
+# --- Probestart und Netzprobe ----------------------------------------------------------------------------------------
+
+def test_waehrend_probestart_oeffnet_kein_fenster_und_ein_offenes_schliesst():
+    lauf = Lauf()
+    assert lauf.funk(125) == H
+    assert lauf.funk(200, probestart=True) != H
+    assert "probestart" in lauf.entscheidung.grund.lower()
+    assert lauf.funk(5000, probestart=True) != H
+
+
+def test_nach_dem_probestart_zaehlt_die_wartezeit_ab_dessen_ende():
+    lauf = Lauf()
+    lauf.schritt(300, probestart=True)  # letzte Beobachtung des Probestarts
+    assert lauf.funk(400, probestart=False) == wlan.FUNK_NICHTS
+    assert lauf.funk(419) == wlan.FUNK_NICHTS  # 2 min nach der letzten Beobachtung noch nicht
+    assert lauf.funk(420) == H
+
+
+def test_probestart_sperrt_auch_den_uebernahme_fehler_und_den_verbindungsfehler():
+    lauf = Lauf(wlan=True, profil=True, probestart=True)
+    assert lauf.funk(100, ereignis="uebernahme_fehler") != H
+    lauf = Lauf(probestart=True)
+    assert lauf.funk(100, versuch=wlan.VERSUCH_NETZ_FEHLT) != H
+
+
+# --- HS-16: Uebernahme-Fehler ----------------------------------------------------------------------------------------
+
+def test_uebernahme_fehler_oeffnet_trotz_netz_einmal_10_min():
+    lauf = Lauf(wlan=True, profil=True)
+    assert lauf.funk(900) == C
+    assert lauf.funk(1000, ereignis="uebernahme_fehler") == H
+    assert "uebernahme" in lauf.entscheidung.grund.lower()
+    pruefe_folge(lauf, [(1599, H), (1600, C)])
+
+
+def test_uebernahme_fehler_oeffnet_kein_zweites_mal_auch_nicht_im_offenen_fenster():
+    lauf = Lauf(wlan=True, profil=True)
+    lauf.schritt(1000, ereignis="uebernahme_fehler")
+    assert lauf.funk(1300, ereignis="uebernahme_fehler") == H  # laeuft weiter, wird nicht verlaengert
+    pruefe_folge(lauf, [(1599, H), (1600, C)])
+    assert lauf.funk(3000, ereignis="uebernahme_fehler") == C
+    pruefe_folge(lauf, [(3001, C), (9000, C)])
+
+
+def test_uebernahme_fehler_nur_solange_nicht_uebernommen():
+    lauf = Lauf(wlan=True, profil=True, uebernommen=True)
+    assert lauf.funk(1000, ereignis="uebernahme_fehler") == C
+    assert lauf.funk(1001) == C
+    # und nach der Uebernahme auch dann nicht, wenn er zuvor schon genutzt war
+    lauf = Lauf(wlan=True, profil=True)
+    lauf.schritt(100, ereignis="uebernahme_fehler")
+    assert lauf.funk(200, uebernommen=True) == C
+
+
+# --- HS-10 / HS-14: Verbindungsversuch -------------------------------------------------------------------------------
+
+def test_waehrend_des_versuchs_ist_der_hotspot_zu_und_der_funk_sucht():
+    lauf = Lauf()
+    assert lauf.funk(500) == H
+    assert lauf.funk(510, versuch=wlan.VERSUCH_LAEUFT) == C
+    assert lauf.funk(569, versuch=wlan.VERSUCH_LAEUFT) == C
+
+
+@pytest.mark.parametrize("fehler, wort", [(wlan.VERSUCH_PASSWORT_FALSCH, "passwort"), (wlan.VERSUCH_NETZ_FEHLT, "netz")])
+def test_ein_fehlschlag_oeffnet_den_hotspot_sofort_mit_lesbarem_grund_und_ersetzt_das_profil_nicht(fehler, wort):
+    lauf = Lauf(profil=True)
+    lauf.schritt(0)
+    lauf.schritt(700, versuch=wlan.VERSUCH_LAEUFT)
+    e = lauf.schritt(720, versuch=fehler)
+    assert e.funk == H
+    assert e.profil_ersetzen is False
+    assert e.verbindungsfehler == fehler
+    assert wort in e.grund.lower()
+    assert "fehlgeschlagen" in e.grund.lower()
+    # ohne weiteres Ereignis bleibt der Hotspot und der Fehler lesbar
+    e = lauf.schritt(721)
+    assert e.funk == H and e.verbindungsfehler == fehler and e.profil_ersetzen is False
+
+
+def test_der_fehlschlag_oeffnet_auch_ausserhalb_des_zyklus_und_endet_nach_dem_fenster():
+    lauf = Lauf(wlan=True, profil=True)  # Netz da: der Zyklus oeffnet nichts
+    assert lauf.funk(50, versuch=wlan.VERSUCH_LAEUFT) == C
+    assert lauf.funk(100, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H
+    pruefe_folge(lauf, [(699, H), (700, C)])
+
+
+def test_erfolg_meldet_profil_ersetzen_einmal_und_oeffnet_nichts():
+    lauf = Lauf()
+    lauf.schritt(500, versuch=wlan.VERSUCH_LAEUFT)
+    e = lauf.schritt(520, versuch=wlan.VERSUCH_ERFOLG)
+    assert e.profil_ersetzen is True
+    assert e.funk != H
+    assert e.verbindungsfehler is None
+
+
+def test_profil_ersetzen_nur_beim_erfolg():
+    lauf = Lauf()
+    for t, v in [(10, None), (20, wlan.VERSUCH_LAEUFT), (30, wlan.VERSUCH_PASSWORT_FALSCH), (40, wlan.VERSUCH_NETZ_FEHLT)]:
+        assert lauf.schritt(t, versuch=v).profil_ersetzen is False
+
+
+def test_fehlschlag_nach_uebernahme_und_den_ersten_30_min_oeffnet_nicht():
+    lauf = Lauf(uebernommen=True, profil=True)
+    assert lauf.funk(2000, versuch=wlan.VERSUCH_NETZ_FEHLT) != H
+
+
+def test_ein_neuer_versuch_loescht_den_alten_fehler():
+    lauf = Lauf()
+    lauf.schritt(200, versuch=wlan.VERSUCH_NETZ_FEHLT)
+    assert lauf.schritt(210, versuch=wlan.VERSUCH_LAEUFT).verbindungsfehler is None
+
+
+def test_die_grundtexte_enthalten_weder_ssid_noch_adresse():
+    lauf = Lauf()
+    for t, kw in [(10, {}), (200, {}), (2000, {}), (300, {"versuch": wlan.VERSUCH_PASSWORT_FALSCH}), (301, {"kabel": True})]:
+        grund = lauf.schritt(t, **kw).grund
+        assert grund and "ssid" not in grund.lower()
+
+
+# --- Lesefunktion "uebernommen" --------------------------------------------------------------------------------------
+
+def _datei(tmp_path, inhalt, alter=0.0):
+    pfad = tmp_path / "agent_state.json"
+    pfad.write_text(inhalt if isinstance(inhalt, str) else json.dumps(inhalt))
+    stempel = time.time() - alter
+    os.utime(pfad, (stempel, stempel))
+    return pfad
+
+
+def test_nur_ein_echtes_false_gilt_als_nicht_uebernommen(tmp_path):
+    assert wlan.uebernommen_lesen(_datei(tmp_path, {"zustand": "regelt", "uebernommen": False})) is False
+    assert wlan.uebernommen_lesen(_datei(tmp_path, {"zustand": "regelt", "uebernommen": True})) is True
+
+
+@pytest.mark.parametrize("wert", ["false", 0, None, "", [], {}, "nein"])
+def test_andere_werte_als_false_gelten_als_uebernommen(tmp_path, wert):
+    assert wlan.uebernommen_lesen(_datei(tmp_path, {"uebernommen": wert})) is True
+
+
+@pytest.mark.parametrize("inhalt", ["{}", '{"zustand": "regelt"}', "kein json", "", "[1, 2]", "null", '{"uebernommen": fals',
+                                    "\x00\x01"])
+def test_fehlendes_feld_oder_kaputte_datei_gilt_als_uebernommen(tmp_path, inhalt):
+    assert wlan.uebernommen_lesen(_datei(tmp_path, inhalt)) is True
+
+
+def test_fehlende_datei_gilt_als_uebernommen(tmp_path):
+    assert wlan.uebernommen_lesen(tmp_path / "gibt_es_nicht.json") is True
+
+
+def test_verzeichnis_oder_zu_grosse_datei_gilt_als_uebernommen(tmp_path):
+    assert wlan.uebernommen_lesen(tmp_path) is True
+    gross = _datei(tmp_path, '{"uebernommen": false, "x": "' + "a" * 70000 + '"}')
+    assert wlan.uebernommen_lesen(gross) is True
+
+
+def test_symlink_gilt_als_uebernommen(tmp_path):
+    ziel = _datei(tmp_path, {"uebernommen": False})
+    link = tmp_path / "link.json"
+    link.symlink_to(ziel)
+    assert wlan.uebernommen_lesen(link) is True
+
+
+def test_eine_datei_aelter_als_5_min_gilt_als_uebernommen(tmp_path):
+    jetzt = 1_000_000.0
+    pfad = _datei(tmp_path, {"uebernommen": False})
+    os.utime(pfad, (jetzt - 300, jetzt - 300))
+    assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is False  # genau 5 min: noch frisch
+    os.utime(pfad, (jetzt - 301, jetzt - 301))
+    assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is True
+    os.utime(pfad, (jetzt - 299, jetzt - 299))
+    assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is False
+
+
+def test_die_logik_ruft_keine_uhr_auf():
+    import inspect
+    quelltext = inspect.getsource(wlan.schritt)
+    for name in ("time.", "monotonic", "datetime"):
+        assert name not in quelltext
