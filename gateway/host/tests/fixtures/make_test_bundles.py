@@ -3,8 +3,8 @@ tests/test_gateway_updater.sh.
 Aufruf (Python mit pyyaml und cryptography): python3 make_test_bundles.py --archive-dir DIR --out DIR --base-url URL
 Eingabe: --archive-dir enthaelt je Version ein OCI-Archiv `<version>.oci.tar` (anderes Image je Version, damit der Rueckweg
 auf ein anderes Image zeigt). Ausgabe: DIR/<version>/{docker-compose.yml,mosquitto.conf,gateway-image.oci.tar,
-manifest.json,manifest.json.sig}, dazu DIR/0.9.4/manifest.json (Manifest von 0.9.2 mit geaenderter Version, also andere
-Bytes als die Signatur von 0.9.2: wird abgelehnt), DIR/test-roots.pem und auf stdout JSON
+manifest.json,manifest.json.sig}, dazu DIR/90.0.4/manifest.json (Manifest von 90.0.2 mit geaenderter Version, also andere
+Bytes als die Signatur von 90.0.2: wird abgelehnt), DIR/test-roots.pem und auf stdout JSON
 {version: {"manifest_url", "manifest_sha256", "signature"}}; die URL liegt unter BASE_URL/<version>/ (neben dem Archiv)."""
 import argparse
 import hashlib
@@ -23,8 +23,9 @@ from build_bundle import build  # noqa: E402
 from kette_helper import release, roots_pem, signiere  # noqa: E402
 from kette_helper import root as neue_root  # noqa: E402
 
-VERSIONS = ("0.9.1", "0.9.2", "0.9.3")  # 0.9.3: Laufzeit wirft im laufenden Prozess -> ungesund -> Rueckweg
-# 0.9.3: der Regel-Worker wirft 10 s nach dem Start (Geraetekern verbunden, Lebenszeichen frisch); prozess.laufen
+# Testversionen weit ueber jeder echten: der Updater im Test lehnt jede Version <= GATEWAY_VERSION ab (Downgrade-Schutz)
+VERSIONS = ("90.0.1", "90.0.2", "90.0.3")  # 90.0.3: Laufzeit wirft im laufenden Prozess -> ungesund -> Rueckweg
+# 90.0.3: der Regel-Worker wirft 10 s nach dem Start (Geraetekern verbunden, Lebenszeichen frisch); prozess.laufen
 # trennt, pausiert 60 s und startet neu. In der Pause muss sich das Gateway ungesund melden,
 # sonst behielte der Updater das Update. Die Datei data/testfehler belegt dem Testskript, dass dieser Weg lief.
 BROKEN_RUNTIME = ("import time; from smartheat_runtime.worker import RegulationWorker; "
@@ -59,13 +60,13 @@ def main() -> int:
         (target / "manifest.json.sig").write_text(signature)
         answer[version] = {"manifest_url": f"{args.base_url}/{version}/manifest.json",
                            "manifest_sha256": hashlib.sha256(raw).hexdigest(), "signature": signature}
-    original = (args.out / "0.9.2" / "manifest.json").read_bytes()
-    tampered = original.replace(b'"version": "0.9.2"', b'"version": "0.9.4"')
+    original = (args.out / "90.0.2" / "manifest.json").read_bytes()
+    tampered = original.replace(b'"version": "90.0.2"', b'"version": "90.0.4"')
     assert tampered != original
-    (args.out / "0.9.4").mkdir()
-    (args.out / "0.9.4" / "manifest.json").write_bytes(tampered)
-    answer["0.9.4"] = {"manifest_url": answer["0.9.2"]["manifest_url"].replace("/0.9.2/", "/0.9.4/"),
-                       "manifest_sha256": hashlib.sha256(tampered).hexdigest(), "signature": answer["0.9.2"]["signature"]}
+    (args.out / "90.0.4").mkdir()
+    (args.out / "90.0.4" / "manifest.json").write_bytes(tampered)
+    answer["90.0.4"] = {"manifest_url": answer["90.0.2"]["manifest_url"].replace("/90.0.2/", "/90.0.4/"),
+                       "manifest_sha256": hashlib.sha256(tampered).hexdigest(), "signature": answer["90.0.2"]["signature"]}
     print(json.dumps(answer))
     return 0
 
