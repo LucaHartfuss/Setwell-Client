@@ -1,0 +1,542 @@
+"""Uebergabe der WLAN-Einrichtung vom Container an den Host: Eingabepruefung, PMK, Protokoll, Grenze je Fenster und der
+Unix-Socket (echter Socket in einem kurzen Verzeichnis unter TMPDIR, Pfadlaenge von AF_UNIX).
+
+Der Container gilt als nicht vertrauenswuerdig: jede Eingabe wird im Host geprueft, nie ein Wert im Log."""
+import json
+import logging
+import os
+import shutil
+import socket
+import stat
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from smartheat_host import wlan, wlan_uebergabe
+from smartheat_host.wlan_uebergabe import (
+    BEFEHL_MAX_BYTES,
+    SPEICHERN_JE_FENSTER,
+    Uebergabe,
+    UebergabeFehler,
+    UebergabeServer,
+    passwort_pruefen,
+    pmk_berechnen,
+    ssid_pruefen,
+)
+
+PASSWORT = "geheimes-passwort-123"
+SSID = "Heimnetz-Mueller"
+
+
+class FunkAttrappe:
+    def __init__(self, netze=None):
+        self.netze = netze if netze is not None else ["Eins", "Zwei"]
+        self.aufrufe = []
+        self.scan_fehler = False
+
+    def scan(self):
+        self.aufrufe.append("scan")
+        if self.scan_fehler:
+            raise OSError("kein Funk")
+        return list(self.netze)
+
+    def verbinden(self, ssid, pmk):
+        self.aufrufe.append(("verbinden", ssid, pmk))
+
+    def profil_ersetzen(self, ssid, pmk):
+        self.aufrufe.append(("profil_ersetzen", ssid, pmk))
+
+
+def entscheidung(funk=wlan.FUNK_HOTSPOT, fehler=None, ersetzen=False):
+    return wlan.Entscheidung(funk, "Grund", profil_ersetzen=ersetzen, verbindungsfehler=fehler)
+
+
+@pytest.fixture
+def funk():
+    return FunkAttrappe()
+
+
+@pytest.fixture
+def uebergabe(funk):
+    u = Uebergabe(funk)
+    u.entscheidung_melden(entscheidung())
+    return u
+
+
+def anfrage(u, **felder):
+    return json.loads(u.bearbeiten(json.dumps(felder).encode()))
+
+
+# --- Eingabepruefung ---
+
+
+@pytest.mark.parametrize("ssid,ok", [
+    ("", False),
+    ("a", True),
+    ("a" * 32, True),
+    ("a" * 33, False),
+    ("ä" * 16, True),  # 32 Byte
+    ("ä" * 17, False),  # 34 Byte
+    ("mit\ttab", False),
+    ("mit\nzeile", False),
+    ("nul\x00", False),
+    ("del\x7f", False),
+    ("c1\x85", False),
+    ("Café Setwell ☕", True),
+    ("\ud800", False),  # unpaariges Surrogat, nicht als UTF-8 kodierbar
+])
+def test_ssid_pruefen(ssid, ok):
+    assert (ssid_pruefen(ssid) is None) == ok
+    if not ok:
+        assert ssid_pruefen(ssid) == "ssid_ungueltig"
+
+
+def test_ssid_muss_text_sein():
+    assert ssid_pruefen(None) == "ssid_ungueltig"
+    assert ssid_pruefen(12345) == "ssid_ungueltig"
+    assert ssid_pruefen(b"abc") == "ssid_ungueltig"
+
+
+@pytest.mark.parametrize("passwort,ok", [
+    ("", False),
+    ("a" * 7, False),
+    ("a" * 8, True),
+    ("a" * 63, True),
+    ("z" * 64, False),  # 64 Zeichen nur als Hex
+    ("a" * 65, False),
+    ("0123456789abcdef" * 4, True),
+    ("0123456789ABCDEF" * 4, True),
+    ("0123456789abcdeg" * 4, False),
+    ("mit leerzeichen ok", True),
+    ("umlautääää", False),
+    ("tab\there123", False),
+    ("zeile\nzwei12", False),
+    ("del\x7fdel\x7fdel", False),
+])
+def test_passwort_pruefen(passwort, ok):
+    assert (passwort_pruefen(passwort) is None) == ok
+    if not ok:
+        assert passwort_pruefen(passwort) == "passwort_ungueltig"
+
+
+def test_passwort_muss_text_sein():
+    assert passwort_pruefen(None) == "passwort_ungueltig"
+    assert passwort_pruefen(12345678) == "passwort_ungueltig"
+
+
+def test_pmk_testvektor_ieee_80211i():
+    assert pmk_berechnen("IEEE", "password") == "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
+
+
+def test_pmk_testvektor_zweiter_aus_80211i():
+    ssid = "ThisIsASSID"
+    passwort = "ThisIsAPassword"
+    assert pmk_berechnen(ssid, passwort) == "0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af"
+
+
+def test_pmk_bei_64_hex_ist_das_passwort_selbst():
+    pmk = "0123456789ABCDEF" * 4
+    assert pmk_berechnen("egal", pmk) == pmk.lower()
+
+
+# --- Protokoll ohne Socket ---
+
+
+def test_scan_liefert_netzliste_und_zustand(uebergabe, funk):
+    antwort = anfrage(uebergabe, art="scan")
+    assert antwort["ok"] is True and "grund" not in antwort
+    assert antwort["zustand"] == {"netze": ["Eins", "Zwei"], "funk": "hotspot", "verbindungsfehler": None,
+                                  "kandidat": False}
+    assert funk.aufrufe == ["scan"]
+
+
+def test_scan_bereinigt_die_netzliste(funk):
+    funk.netze = ["gut", "gut", "", "x" * 33, "tab\t", "ä" * 16, 7, "z"] + [f"n{i}" for i in range(100)]
+    u = Uebergabe(funk)
+    u.entscheidung_melden(entscheidung())
+    netze = anfrage(u, art="scan")["zustand"]["netze"]
+    assert netze[:3] == ["gut", "ä" * 16, "z"] and len(netze) == wlan_uebergabe.NETZE_MAX
+
+
+def test_scan_fehler_ist_abgelehnt_und_zustand_bleibt(uebergabe, funk):
+    anfrage(uebergabe, art="scan")
+    funk.scan_fehler = True
+    antwort = anfrage(uebergabe, art="scan")
+    assert antwort["ok"] is False and antwort["grund"] == "funk_fehler"
+    assert antwort["zustand"]["netze"] == ["Eins", "Zwei"]
+
+
+def test_unbekannte_art_abgelehnt(uebergabe):
+    for art in ("loeschen", "", None, 5, ["scan"]):
+        antwort = anfrage(uebergabe, art=art)
+        assert antwort["ok"] is False and antwort["grund"] == "art_unbekannt"
+        assert "zustand" in antwort
+    assert json.loads(uebergabe.bearbeiten(b'{"ssid": "x"}'))["grund"] == "art_unbekannt"
+
+
+@pytest.mark.parametrize("roh", [b"", b"nicht json", b"[1, 2]", b'"scan"', b"null", b"\xff\xfe", b'{"art": ',
+                                 b"[" * 450 + b"]" * 450])
+def test_kaputte_anfrage_abgelehnt(uebergabe, roh):
+    antwort = json.loads(uebergabe.bearbeiten(roh))
+    assert antwort["ok"] is False and antwort["grund"] == "anfrage_ungueltig"
+    assert "zustand" in antwort
+
+
+def test_speichern_prueft_ssid_und_passwort(uebergabe):
+    assert anfrage(uebergabe, art="speichern", ssid="", passwort=PASSWORT)["grund"] == "ssid_ungueltig"
+    assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort="kurz")["grund"] == "passwort_ungueltig"
+    assert anfrage(uebergabe, art="speichern", ssid=SSID)["grund"] == "passwort_ungueltig"
+    assert anfrage(uebergabe, art="speichern", passwort=PASSWORT)["grund"] == "ssid_ungueltig"
+    assert anfrage(uebergabe, art="scan")["zustand"]["kandidat"] is False
+
+
+def test_antwort_nennt_nie_den_wert(uebergabe):
+    roh = uebergabe.bearbeiten(json.dumps({"art": "speichern", "ssid": SSID, "passwort": "zu kurz"}).encode()).decode()
+    assert SSID not in roh and "zu kurz" not in roh
+    roh = uebergabe.bearbeiten(json.dumps({"art": "speichern", "ssid": SSID, "passwort": PASSWORT}).encode()).decode()
+    assert PASSWORT not in roh and SSID not in roh and pmk_berechnen(SSID, PASSWORT) not in roh
+
+
+def test_speichern_merkt_kandidat_nur_im_speicher(uebergabe, funk):
+    antwort = anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    assert antwort["ok"] is True and antwort["zustand"]["kandidat"] is True
+    assert funk.aufrufe == []  # nichts gespeichert, nichts verbunden
+
+
+def test_verbinden_ohne_kandidat(uebergabe, funk):
+    antwort = anfrage(uebergabe, art="verbinden")
+    assert antwort["ok"] is False and antwort["grund"] == "kein_kandidat"
+    assert funk.aufrufe == []
+
+
+def test_verbinden_reicht_ssid_und_pmk_an_den_funk(uebergabe, funk):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    assert anfrage(uebergabe, art="verbinden")["ok"] is True
+    assert funk.aufrufe == [("verbinden", SSID, pmk_berechnen(SSID, PASSWORT))]
+
+
+def test_passwort_wird_nicht_aufbewahrt(uebergabe):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    inhalt = repr(vars(uebergabe))
+    assert PASSWORT not in inhalt
+    assert pmk_berechnen(SSID, PASSWORT) in inhalt
+
+
+def test_funk_fehler_beim_verbinden(uebergabe, funk):
+    def kaputt(ssid, pmk):
+        raise OSError("kein Funk")
+
+    funk.verbinden = kaputt
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    antwort = anfrage(uebergabe, art="verbinden")
+    assert antwort["ok"] is False and antwort["grund"] == "funk_fehler"
+
+
+def test_profil_wird_erst_nach_erfolg_ersetzt(uebergabe, funk):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    pmk = pmk_berechnen(SSID, PASSWORT)
+    # Versuch laeuft, dann Fehlschlag: kein Ersetzen, Kandidat bleibt fuer einen neuen Versuch
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT, fehler=wlan.VERSUCH_PASSWORT_FALSCH))
+    assert not any(a[0] == "profil_ersetzen" for a in funk.aufrufe if isinstance(a, tuple))
+    # Erfolg: jetzt wird das Profil ersetzt, der Kandidat ist danach weg
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
+    assert funk.aufrufe[-1] == ("profil_ersetzen", SSID, pmk)
+    assert anfrage(uebergabe, art="scan")["zustand"]["kandidat"] is False
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))  # ein zweites Mal: nichts mehr
+    assert sum(1 for a in funk.aufrufe if isinstance(a, tuple) and a[0] == "profil_ersetzen") == 1
+
+
+def test_antwort_traegt_zustand_und_verbindungsgrund(uebergabe):
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT, fehler=wlan.VERSUCH_NETZ_FEHLT))
+    zustand = anfrage(uebergabe, art="scan")["zustand"]
+    assert zustand["funk"] == "hotspot" and zustand["verbindungsfehler"] == "netz_fehlt"
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    zustand = anfrage(uebergabe, art="speichern", ssid="", passwort="")["zustand"]
+    assert zustand["funk"] == "client" and zustand["verbindungsfehler"] is None
+
+
+def test_ohne_offenes_fenster_nichts_ausser_zustand(funk):
+    u = Uebergabe(funk)
+    for art in ("scan", "speichern", "verbinden"):
+        antwort = anfrage(u, art=art, ssid=SSID, passwort=PASSWORT)
+        assert antwort["ok"] is False and antwort["grund"] == "kein_fenster"
+        assert antwort["zustand"]["funk"] is None
+    u.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    assert anfrage(u, art="scan")["grund"] == "kein_fenster"
+    assert funk.aufrufe == []
+
+
+def test_sechstes_speichern_je_fenster_abgelehnt(uebergabe):
+    assert SPEICHERN_JE_FENSTER == 5
+    for _ in range(5):
+        assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["ok"] is True
+    antwort = anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    assert antwort["ok"] is False and antwort["grund"] == "zu_viele_anfragen"
+
+
+def test_ungueltige_eingaben_zaehlen_mit(uebergabe):
+    for _ in range(5):
+        anfrage(uebergabe, art="speichern", ssid=SSID, passwort="kurz")
+    assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["grund"] == "zu_viele_anfragen"
+
+
+def test_zaehler_setzt_beim_naechsten_oeffnen_zurueck(uebergabe):
+    for _ in range(6):
+        anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    # Hotspot bleibt offen: weiter gesperrt, auch bei wiederholter Meldung desselben Zustands
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["grund"] == "zu_viele_anfragen"
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT))
+    assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["ok"] is True
+
+
+def test_uebernahme_fehler_wird_weitergereicht(funk):
+    u = Uebergabe(funk)  # auch ohne offenes Fenster: der Fehler oeffnet es erst
+    assert u.uebernahme_fehler_abholen() is None
+    antwort = anfrage(u, art="uebernahme_fehler", grund="abgelehnt")
+    assert antwort["ok"] is True
+    assert u.uebernahme_fehler_abholen() == "abgelehnt"
+    assert u.uebernahme_fehler_abholen() is None  # einmal je Ereignis
+    anfrage(u, art="uebernahme_fehler", grund="frist_abgelaufen")
+    assert u.uebernahme_fehler_abholen() == "frist_abgelaufen"
+
+
+@pytest.mark.parametrize("grund", [None, "", "egal", 3, "Abgelehnt"])
+def test_uebernahme_fehler_mit_unbekanntem_grund(funk, grund):
+    u = Uebergabe(funk)
+    antwort = anfrage(u, art="uebernahme_fehler", grund=grund)
+    assert antwort["ok"] is False and antwort["grund"] == "grund_ungueltig"
+    assert u.uebernahme_fehler_abholen() is None
+
+
+def test_kein_geheimnis_im_log(uebergabe, caplog):
+    caplog.set_level(logging.DEBUG)
+    pmk = pmk_berechnen(SSID, PASSWORT)
+    anfrage(uebergabe, art="scan")
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort="zu kurz")
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    anfrage(uebergabe, art="geheim-" + SSID)
+    uebergabe.bearbeiten(("{" + SSID).encode())
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
+    text = caplog.text
+    assert text  # es wird protokolliert
+    for geheim in (SSID, PASSWORT, "zu kurz", pmk, "Eins"):
+        assert geheim not in text
+
+
+# --- Unix-Socket ---
+
+
+@pytest.fixture
+def verzeichnis():
+    ordner = Path(tempfile.mkdtemp(prefix="w"))
+    yield ordner
+    shutil.rmtree(ordner, ignore_errors=True)
+
+
+@pytest.fixture
+def server(verzeichnis, uebergabe):
+    s = UebergabeServer(verzeichnis / "wlan.sock", uebergabe, erlaubte_uid=os.getuid(), lese_frist_s=0.5)
+    s.oeffnen()
+    yield s
+    s.schliessen()
+
+
+def verbinde(server):
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.settimeout(3)
+    c.connect(str(server.pfad))
+    return c
+
+
+def lies(c):
+    puffer = b""
+    while not puffer.endswith(b"\n"):
+        try:
+            teil = c.recv(4096)
+        except ConnectionResetError:  # ungelesene Daten beim Schliessen ohne Antwort
+            break
+        if not teil:
+            break
+        puffer += teil
+    return puffer
+
+
+def austausch(server, daten):
+    c = verbinde(server)
+    try:
+        c.sendall(daten)
+        assert server.bedienen(2.0) is True
+        return lies(c)
+    finally:
+        c.close()
+
+
+def test_socket_modus_0660(server):
+    assert stat.S_ISSOCK(os.lstat(server.pfad).st_mode)
+    assert stat.S_IMODE(os.lstat(server.pfad).st_mode) == 0o660
+
+
+def test_socket_antwort_ist_eine_zeile_json(server):
+    roh = austausch(server, b'{"art": "scan"}\n')
+    assert roh.endswith(b"\n") and roh.count(b"\n") == 1
+    antwort = json.loads(roh)
+    assert antwort["ok"] is True and antwort["zustand"]["netze"] == ["Eins", "Zwei"]
+
+
+def test_socket_mehrere_verbindungen_nacheinander(server):
+    for _ in range(3):
+        assert json.loads(austausch(server, b'{"art": "scan"}\n'))["ok"] is True
+
+
+def test_socket_ablauf_speichern_verbinden(server, funk):
+    zeile = json.dumps({"art": "speichern", "ssid": SSID, "passwort": PASSWORT}).encode() + b"\n"
+    assert json.loads(austausch(server, zeile))["zustand"]["kandidat"] is True
+    assert json.loads(austausch(server, b'{"art": "verbinden"}\n'))["ok"] is True
+    assert funk.aufrufe == [("verbinden", SSID, pmk_berechnen(SSID, PASSWORT))]
+
+
+def test_socket_unbekannte_art_und_kaputtes_json(server):
+    assert json.loads(austausch(server, b'{"art": "rm"}\n'))["grund"] == "art_unbekannt"
+    assert json.loads(austausch(server, b"{kaputt\n"))["grund"] == "anfrage_ungueltig"
+
+
+def test_socket_zu_lange_anfrage_abgelehnt_und_geschlossen(server, funk):
+    zeile = b'{"art": "scan", "x": "' + b"a" * BEFEHL_MAX_BYTES + b'"}\n'
+    c = verbinde(server)
+    try:
+        c.sendall(zeile[:BEFEHL_MAX_BYTES + 100])
+        assert server.bedienen(2.0) is True
+        antwort = json.loads(lies(c))
+        assert antwort["ok"] is False and antwort["grund"] == "zu_gross"
+        assert c.recv(10) == b""  # Verbindung vom Host geschlossen
+    finally:
+        c.close()
+    assert funk.aufrufe == []
+
+
+def test_socket_genau_an_der_grenze_noch_erlaubt(server):
+    kopf = b'{"art": "scan", "x": "'
+    ende = b'"}\n'
+    zeile = kopf + b"a" * (BEFEHL_MAX_BYTES - len(kopf) - len(ende)) + ende
+    assert len(zeile) == BEFEHL_MAX_BYTES
+    assert json.loads(austausch(server, zeile))["ok"] is True
+
+
+def test_socket_ohne_zeilenende_laeuft_in_die_frist(server, funk):
+    c = verbinde(server)
+    try:
+        c.sendall(b'{"art": "scan"}')  # kein Zeilenende, Gegenstelle schweigt
+        assert server.bedienen(2.0) is True
+        assert lies(c) == b""  # ohne Antwort geschlossen
+    finally:
+        c.close()
+    assert funk.aufrufe == []
+
+
+def test_socket_verbindung_ohne_daten_blockiert_nicht_ewig(server):
+    c = verbinde(server)
+    try:
+        assert server.bedienen(2.0) is True
+        assert lies(c) == b""
+    finally:
+        c.close()
+    assert json.loads(austausch(server, b'{"art": "scan"}\n'))["ok"] is True
+
+
+def test_socket_ohne_verbindung_kehrt_nach_der_wartezeit_zurueck(server):
+    assert server.bedienen(0.05) is False
+
+
+def test_socket_fremde_uid_wird_ohne_antwort_geschlossen(verzeichnis, uebergabe, funk, caplog):
+    caplog.set_level(logging.DEBUG)
+    s = UebergabeServer(verzeichnis / "f.sock", uebergabe, erlaubte_uid=os.getuid() + 1, lese_frist_s=0.5)
+    s.oeffnen()
+    try:
+        c = verbinde(s)
+        try:
+            c.sendall(b'{"art": "scan"}\n')
+            assert s.bedienen(2.0) is True
+            assert lies(c) == b""
+        finally:
+            c.close()
+    finally:
+        s.schliessen()
+    assert funk.aufrufe == []
+    assert "fremder uid" in caplog.text
+
+
+def test_socket_alter_socket_wird_ersetzt(verzeichnis, uebergabe):
+    pfad = verzeichnis / "alt.sock"
+    alt = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    alt.bind(str(pfad))
+    alt.close()  # Altlast eines abgestuerzten Dienstes
+    s = UebergabeServer(pfad, uebergabe, erlaubte_uid=os.getuid())
+    s.oeffnen()
+    try:
+        assert stat.S_ISSOCK(os.lstat(pfad).st_mode)
+    finally:
+        s.schliessen()
+    assert not pfad.exists() and not pfad.is_symlink()
+
+
+def test_socket_symlink_wird_nicht_geloescht_und_start_scheitert(verzeichnis, uebergabe):
+    ziel = verzeichnis / "ziel.txt"
+    ziel.write_text("wichtig", encoding="utf-8")
+    pfad = verzeichnis / "link.sock"
+    pfad.symlink_to(ziel)
+    with pytest.raises(UebergabeFehler):
+        UebergabeServer(pfad, uebergabe, erlaubte_uid=os.getuid()).oeffnen()
+    assert pfad.is_symlink() and ziel.read_text(encoding="utf-8") == "wichtig"
+
+
+def test_socket_symlink_auf_socket_wird_nicht_gefolgt(verzeichnis, uebergabe):
+    echt = verzeichnis / "echt.sock"
+    s0 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s0.bind(str(echt))
+    s0.close()
+    pfad = verzeichnis / "link.sock"
+    pfad.symlink_to(echt)
+    with pytest.raises(UebergabeFehler):
+        UebergabeServer(pfad, uebergabe, erlaubte_uid=os.getuid()).oeffnen()
+    assert pfad.is_symlink() and stat.S_ISSOCK(os.lstat(echt).st_mode)
+
+
+def test_socket_reguelaere_datei_wird_nicht_geloescht(verzeichnis, uebergabe):
+    pfad = verzeichnis / "datei.sock"
+    pfad.write_text("wichtig", encoding="utf-8")
+    with pytest.raises(UebergabeFehler):
+        UebergabeServer(pfad, uebergabe, erlaubte_uid=os.getuid()).oeffnen()
+    assert pfad.read_text(encoding="utf-8") == "wichtig"
+
+
+def test_socket_verzeichnis_fehlt_scheitert_laut(verzeichnis, uebergabe):
+    with pytest.raises(UebergabeFehler):
+        UebergabeServer(verzeichnis / "fehlt" / "w.sock", uebergabe, erlaubte_uid=os.getuid()).oeffnen()
+
+
+def test_schliessen_entfernt_nur_den_eigenen_socket(verzeichnis, uebergabe):
+    pfad = verzeichnis / "s.sock"
+    s = UebergabeServer(pfad, uebergabe, erlaubte_uid=os.getuid())
+    s.oeffnen()
+    s.schliessen()
+    s.schliessen()  # zweimal ist harmlos
+    pfad.write_text("fremd", encoding="utf-8")
+    s.schliessen()
+    assert pfad.read_text(encoding="utf-8") == "fremd"
+
+
+def test_socket_kein_geheimnis_im_log(server, caplog):
+    caplog.set_level(logging.DEBUG)
+    pmk = pmk_berechnen(SSID, PASSWORT)
+    austausch(server, json.dumps({"art": "speichern", "ssid": SSID, "passwort": PASSWORT}).encode() + b"\n")
+    austausch(server, json.dumps({"art": "speichern", "ssid": SSID, "passwort": "kurz"}).encode() + b"\n")
+    austausch(server, b'{"art": "verbinden"}\n')
+    austausch(server, ("{" + SSID + PASSWORT + "\n").encode())
+    for geheim in (SSID, PASSWORT, pmk):
+        assert geheim not in caplog.text
