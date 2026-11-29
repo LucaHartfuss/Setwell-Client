@@ -8,8 +8,8 @@ sobald der aelteste Neustart eine Stunde zurueckliegt. Die Zaehler leben nur im 
 neu, die Uhr ist `time.monotonic` (kein Sprung durch NTP).
 
 Pausiert (kein Neustart, die Folge beginnt neu), solange der Updater die Container selbst umstellt oder das System wechselt
-(`updater/state.json`: `in_progress` oder `system.phase` in installiere, installiert, probestart) oder `host/werksreset.json`
-liegt; ebenso, solange ein anderer die Compose-Sperre (`updater/compose.lock`) haelt. Der Neustart nimmt die Sperre ohne zu
+(`updater/state.json`: `in_progress` oder `system.phase` in installiere, installiert, probestart); ebenso, solange ein
+anderer die Compose-Sperre (`updater/compose.lock`) haelt. Der Neustart nimmt die Sperre ohne zu
 warten: ein `up` des Updaters oder des Erststarts und ein `restart` ueberlappen nie, und ein gerade aktualisierter Container
 wird nicht nachtraeglich noch einmal neu gestartet."""
 import logging
@@ -50,16 +50,13 @@ def pruefe(health: dict[str, str], zustand: dict, jetzt: float, pausiert: bool) 
 
 
 def systemwechsel(state: updater.State) -> bool:
-    """Wechselt das System gerade (Phase installiere, installiert oder probestart)? Der Werksreset liest dieselbe Lesart
-    (der Werksreset weist dann ab)."""
+    """Wechselt das System gerade (Phase installiere, installiert oder probestart)?"""
     return state.system is not None and state.system["phase"] in PAUSE_PHASEN
 
 
 def pausiert(root: Path) -> bool:
-    """Stellt der Updater gerade um, wechselt das System oder laeuft ein Werksreset? (Eine unlesbare Zustandsdatei gilt als
-    leer, siehe `updater.State.load`.)"""
-    if (root / "host" / "werksreset.json").exists():
-        return True
+    """Stellt der Updater gerade um oder wechselt das System? (Eine unlesbare Zustandsdatei gilt als leer, siehe
+    `updater.State.load`.)"""
     state = updater.State.load(root / "updater" / "state.json")
     return state.in_progress is not None or systemwechsel(state)
 

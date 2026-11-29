@@ -1,5 +1,5 @@
 """Waechter fuer `runtime` (GA-09, FR-35): drei ungesunde Pruefungen in Folge -> Neustart, hoechstens drei je Stunde, nie
-waehrend eines Updater-Auftrags, eines Systemwechsels oder eines Werksresets. `pruefe` ist rein (Zeit und Zustand als
+waehrend eines Updater-Auftrags oder eines Systemwechsels. `pruefe` ist rein (Zeit und Zustand als
 Eingabe); `schritt` verdrahtet es mit Zustandsdatei, Compose-Sperre und Neustart."""
 import json
 import logging
@@ -152,12 +152,6 @@ def test_ein_laufender_systemwechsel_pausiert(root, phase):
 def test_nach_bestaetigt_oder_zurueck_ist_nicht_mehr_pausiert(root, phase, extra):
     _state(root, **_system(phase, **extra))
     assert waechter.pausiert(root) is False
-
-
-def test_ein_werksreset_pausiert(root):
-    _state(root)
-    (root / "host" / "werksreset.json").write_text("{}")
-    assert waechter.pausiert(root) is True
 
 
 def test_ohne_zustandsdatei_ist_nicht_pausiert(root):
