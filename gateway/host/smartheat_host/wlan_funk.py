@@ -54,6 +54,7 @@ HOSTAPD_FRIST_S = 15.0  # bis hostapd "AP-ENABLED" meldet
 HOTSPOT_ADRESSE_FRIST_S = 10.0  # nach AP-ENABLED, bis networkd die Hotspot-Adresse an wlan0 gesetzt hat
 BEENDEN_FRIST_S = 5.0  # terminate -> kill
 IWD_BEREIT_FRIST_S = 10.0  # nach dem Start von iwd bis die Station antwortet
+NETZ_SUCHE_FRIST_S = 15.0  # danach, bis das gewaehlte Netz im Scan steht
 VERBINDEN_FRIST_S = 30.0  # iwctl connect
 ADRESSE_FRIST_S = 20.0  # Verbindung steht bis IPv4 an wlan0
 SCAN_WARTEN_S = 3.0  # nach dem Scan-Auftrag, bis iwd Ergebnisse hat
@@ -552,7 +553,7 @@ class FunkAnbindung:
         return rc == 0
 
     def _versuch(self, ssid: str) -> str:
-        if not self._auf_station_warten():
+        if not self._auf_station_warten() or not self._auf_netz_warten(ssid):
             return wlan.VERSUCH_NETZ_FEHLT
         rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
         if rc == 0:
@@ -574,6 +575,19 @@ class FunkAnbindung:
             if self._uhr() >= ende:
                 return False
             self._schlafen(1.0)
+
+    def _auf_netz_warten(self, ssid: str) -> bool:
+        """True, sobald `ssid` im Scan der Station steht. Direkt nach dem Start antwortet iwd schon, kennt aber noch kein
+        Netz, und connect scheitert sofort mit "Network not found" (Labor 2026-11-29)."""
+        ende = self._uhr() + NETZ_SUCHE_FRIST_S
+        while True:
+            try:
+                if ssid in self._station_scan():  # wartet selbst SCAN_WARTEN_S
+                    return True
+            except OSError:
+                pass
+            if self._uhr() >= ende:
+                return False
 
     def _auf_hotspot_adresse_warten(self) -> None:
         """Wartet, bis die Hotspot-Adresse an wlan0 steht (Labor: rund 50 ms nach AP-ENABLED); sonst `OSError`."""

@@ -48,7 +48,10 @@ def test_die_zeitwerte_stehen_wie_in_der_spec():
     assert (wlan.PROFIL_WARTEN_S, wlan.PROFIL_FENSTER_S) == (10 * MIN, 10 * MIN)
     assert wlan.NACH_UEBERNAHME_S == 30 * MIN
     assert wlan.UEBERNAHME_FEHLER_FENSTER_S == 10 * MIN
-    assert wlan.VERBINDUNG_MAX_S == 60
+    assert wlan.VERBINDUNG_MAX_S == 90  # HS-32
+    from smartheat_host import wlan_funk as f
+    assert (f.IWD_BEREIT_FRIST_S + f.NETZ_SUCHE_FRIST_S + f.SCAN_WARTEN_S + f.VERBINDEN_FRIST_S
+            + f.ADRESSE_FRIST_S) <= wlan.VERBINDUNG_MAX_S
 
 
 # --- HS-9: erster Start ohne gespeichertes WLAN ---------------------------------------------------------------------

@@ -28,6 +28,7 @@ IWD_START = ("ausfuehren", "systemctl", "start", "iwd")
 GEHEIM = (PASSWORT, PMK)
 HOTSPOT_ADRESSE_ABFRAGE = ("ip", "-4", "-o", "addr", "show", "dev", "wlan0", "to", "10.213.47.1")
 HOTSPOT_ADRESSE_DA = "3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\n"
+GET_NETWORKS_ABFRAGE = ("iwctl", "station", "wlan0", "get-networks")
 
 
 class ProzessAttrappe:
@@ -116,6 +117,7 @@ def laeufer(verlauf):
     obj = LaeuferAttrappe(verlauf)
     obj.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="3: wlan0 inet 192.168.2.31/24 brd x\n")
     obj.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe=HOTSPOT_ADRESSE_DA)
+    obj.antwort_setzen(*GET_NETWORKS_ABFRAGE, ausgabe=f"  {SSID}      psk    ****\n")  # das Heimnetz ist sichtbar
     return obj
 
 
@@ -608,6 +610,30 @@ def test_verbinden_fehlschlag_bei_unsichtbarer_ssid_ist_netz_fehlt(funk, laeufer
     assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
 
 
+def test_verbinden_wartet_nach_dem_start_von_iwd_bis_das_netz_im_scan_steht(funk, laeufer, verlauf):
+    # Labor 2026-11-29: iwd antwortet 1 ms nach dem Start, kennt aber noch kein Netz; connect meldete sofort
+    # "Network not found". Erst wenn die SSID im Scan steht, darf connect kommen.
+    antworten = iter(["", "  Andere      psk    ***\n", f"  {SSID}      psk    ****\n"])
+    laeufer.antworten[GET_NETWORKS_ABFRAGE] = lambda argv: (0, next(antworten))
+    funk.verbinden(SSID, PASSWORT)
+    abfragen = [i for i, e in enumerate(verlauf) if e == ("ausfuehren", *GET_NETWORKS_ABFRAGE)]
+    assert len(abfragen) == 3
+    assert index(verlauf, "ausfuehren", "iwctl", "station", "wlan0", "connect") > abfragen[-1]
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
+
+
+def test_verbinden_ohne_sichtbares_netz_bis_zur_frist_ist_netz_fehlt_ohne_connect(funk, laeufer, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    alt = pfade["iwd_ordner"] / "Altnetz.psk"
+    alt.write_text("[Security]\nPassphrase=altaltalt\n")
+    laeufer.antwort_setzen(*GET_NETWORKS_ABFRAGE, ausgabe="  Andere      psk    ***\n")
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
+    assert not any(argv[3:4] == ["connect"] for argv in laeufer.aufrufe if argv[:1] == ["iwctl"])
+    assert alt.read_text() == "[Security]\nPassphrase=altaltalt\n"
+    assert not profil(pfade).exists()
+
+
 def test_verbinden_ohne_adresse_bis_zur_frist_scheitert_und_stellt_her(funk, laeufer, pfade):
     laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
     funk.verbinden(SSID, PASSWORT)
@@ -851,6 +877,7 @@ def test_oeffnen_scannt_vorher_best_effort(funk, laeufer, verlauf):
 
 def test_scan_im_hotspot_ohne_jede_liste_ist_leer(funk, laeufer):
     laeufer.antwort_setzen("iw", "dev", "wlan0", "scan", "ap-force", rc=1)
+    laeufer.antwort_setzen(*GET_NETWORKS_ABFRAGE, ausgabe="")  # auch vor dem Oeffnen kein Netz
     funk.hotspot_oeffnen(WERK_SSID, PMK)
     assert funk.scan() == []
 
