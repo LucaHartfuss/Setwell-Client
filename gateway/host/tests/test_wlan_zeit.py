@@ -265,18 +265,10 @@ def test_kollision_erkennt_ueberlappende_netze_und_ist_im_zweifel_wahr(adressen,
     assert wlan.netz_kollision(adressen) is soll
 
 
-def test_waehrend_des_versuchs_ist_der_hotspot_zu_und_der_funk_sucht():
-    lauf = Lauf()
-    assert lauf.funk(500) == H
-    assert lauf.funk(510, versuch=wlan.VERSUCH_LAEUFT) == C
-    assert lauf.funk(569, versuch=wlan.VERSUCH_LAEUFT) == C
-
-
 @pytest.mark.parametrize("fehler, wort", [(wlan.VERSUCH_PASSWORT_FALSCH, "passwort"), (wlan.VERSUCH_NETZ_FEHLT, "netz")])
 def test_ein_fehlschlag_oeffnet_den_hotspot_sofort_mit_lesbarem_grund_und_ersetzt_das_profil_nicht(fehler, wort):
     lauf = Lauf(profil=True)
     lauf.schritt(0)
-    lauf.schritt(700, versuch=wlan.VERSUCH_LAEUFT)
     e = lauf.schritt(720, versuch=fehler)
     assert e.funk == H
     assert e.profil_ersetzen is False
@@ -289,15 +281,14 @@ def test_ein_fehlschlag_oeffnet_den_hotspot_sofort_mit_lesbarem_grund_und_ersetz
 
 
 def test_der_fehlschlag_oeffnet_auch_ausserhalb_des_zyklus_und_endet_nach_dem_fenster():
-    lauf = Lauf(wlan=True, profil=True)  # Netz da: der Zyklus oeffnet nichts
-    assert lauf.funk(50, versuch=wlan.VERSUCH_LAEUFT) == C
-    assert lauf.funk(100, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H
-    pruefe_folge(lauf, [(699, H), (700, C)])
+    lauf = Lauf(profil=True)  # kein Netz; um Minute 20 ist der Zyklus in der Suche zwischen zwei Fenstern
+    pruefe_folge(lauf, [(1199, H), (1200, C)])
+    assert lauf.funk(1250, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H
+    assert lauf.funk(1499) == H
 
 
 def test_erfolg_meldet_profil_ersetzen_einmal_und_oeffnet_nichts():
     lauf = Lauf()
-    lauf.schritt(500, versuch=wlan.VERSUCH_LAEUFT)
     e = lauf.schritt(520, versuch=wlan.VERSUCH_ERFOLG)
     assert e.profil_ersetzen is True
     assert e.funk != H
@@ -306,7 +297,7 @@ def test_erfolg_meldet_profil_ersetzen_einmal_und_oeffnet_nichts():
 
 def test_profil_ersetzen_nur_beim_erfolg():
     lauf = Lauf()
-    for t, v in [(10, None), (20, wlan.VERSUCH_LAEUFT), (30, wlan.VERSUCH_PASSWORT_FALSCH), (40, wlan.VERSUCH_NETZ_FEHLT)]:
+    for t, v in [(10, None), (30, wlan.VERSUCH_PASSWORT_FALSCH), (40, wlan.VERSUCH_NETZ_FEHLT)]:
         assert lauf.schritt(t, versuch=v).profil_ersetzen is False
 
 
@@ -315,10 +306,54 @@ def test_fehlschlag_nach_uebernahme_und_den_ersten_30_min_oeffnet_nicht():
     assert lauf.funk(2000, versuch=wlan.VERSUCH_NETZ_FEHLT) != H
 
 
-def test_ein_neuer_versuch_loescht_den_alten_fehler():
+def test_uebernommen_ausdruecklich_zaehlt_nur_ein_echtes_true_in_frischer_datei(tmp_path):
+    pfad = tmp_path / "agent_state.json"
+    jetzt = lambda: os.path.getmtime(pfad) + 10  # noqa: E731
+    for inhalt, soll in (({"uebernommen": True}, True), ({"uebernommen": False}, False), ({"uebernommen": None}, False),
+                         ({"zustand": "startet"}, False), ({"uebernommen": "ja"}, False)):
+        pfad.write_text(json.dumps(inhalt))
+        assert wlan.uebernommen_ausdruecklich(pfad, jetzt) is soll, inhalt
+    pfad.write_text(json.dumps({"uebernommen": True}))
+    assert wlan.uebernommen_ausdruecklich(pfad, lambda: os.path.getmtime(pfad) + wlan.STAND_ALTER_MAX_S + 1) is False
+    pfad.write_text("kaputt{")
+    assert wlan.uebernommen_ausdruecklich(pfad, jetzt) is False
+    assert wlan.uebernommen_ausdruecklich(tmp_path / "fehlt.json") is False
+
+
+def test_ein_erfolg_loescht_den_alten_fehler():
     lauf = Lauf()
     lauf.schritt(200, versuch=wlan.VERSUCH_NETZ_FEHLT)
-    assert lauf.schritt(210, versuch=wlan.VERSUCH_LAEUFT).verbindungsfehler is None
+    assert lauf.schritt(210, versuch=wlan.VERSUCH_ERFOLG).verbindungsfehler is None
+
+
+def test_hoechstens_fuenf_fehlschlaege_verlaengern_das_fenster_danach_laeuft_es_zum_ende_aus():
+    lauf = Lauf(profil=True)
+    for t in (100, 200, 300, 400, 500):  # jeder verlaengert: das Fenster reicht bis 500 + 10 min
+        assert lauf.funk(t, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H
+    assert lauf.funk(900, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H  # der sechste verlaengert nicht mehr
+    pruefe_folge(lauf, [(1099, H), (1100, H)])  # das regulaere Fenster (ab 600) laeuft bis 1200
+    pruefe_folge(lauf, [(1199, H), (1200, C)])  # mit Verlaengerung stuende hier noch H (bis 1500)
+
+
+def test_nach_dem_ende_des_fensters_zaehlen_die_fehlschlaege_neu():
+    lauf = Lauf(profil=True)
+    for t in (100, 200, 300, 400, 500, 900):
+        lauf.funk(t, versuch=wlan.VERSUCH_NETZ_FEHLT)
+    assert lauf.funk(1250) == C  # die Suche zwischen zwei Fenstern: nichts mehr offen
+    assert lauf.funk(1300, versuch=wlan.VERSUCH_NETZ_FEHLT) == H  # ein neuer Lauf von Fehlschlaegen
+    assert lauf.funk(1499) == H
+
+
+def test_ein_fehlschlag_oeffnet_nicht_mehr_wenn_das_heim_wlan_inzwischen_verbunden_ist():
+    lauf = Lauf(profil=True)
+    assert lauf.funk(700, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H
+    e = lauf.schritt(710, wlan=True)  # die Altprofile sind zurueck und iwd verbindet sich
+    assert e.funk == C and "Netz vorhanden" in e.grund
+
+
+def test_ein_uebernahme_fehler_oeffnet_trotz_wlan_netz():
+    lauf = Lauf(profil=True, wlan=True)
+    assert lauf.funk(100, ereignis="uebernahme_fehler") == H
 
 
 def test_die_grundtexte_enthalten_weder_ssid_noch_adresse():

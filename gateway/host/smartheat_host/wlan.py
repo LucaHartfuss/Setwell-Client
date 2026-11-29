@@ -16,13 +16,15 @@ Regeln:
 - Kein Fenster, solange ein Probestart (samt laufender Netzprobe) laeuft; die Wartezeit zaehlt dann ab dem letzten Takt
   mit Probestart. Ereignisse, die ein Fenster oeffnen wuerden, verfallen in dieser Zeit.
 - Uebernahme-Fehler (einmal je Lauf des Dienstes, nur solange nicht uebernommen): Hotspot fuer 10 min, auch bei WLAN-Netz.
-- Verbindungsversuch: laeuft er, ist der Hotspot zu und der Funk sucht; scheitert er (Passwort falsch, Netz nicht gefunden),
-  ist der Hotspot sofort wieder offen und der Grund lesbar. Ein neues Profil ersetzt das alte erst nach Erfolg
-  (`Entscheidung.profil_ersetzen`); sonst bleibt das alte.
+- Verbindungsversuch: er laeuft synchron im Takt des Dienstes (Hotspot zu, Funk sucht); scheitert er (Passwort falsch,
+  Netz nicht gefunden), ist der Hotspot sofort wieder offen und der Grund lesbar, ausser das Heim-WLAN ist inzwischen
+  verbunden. Hoechstens 5 Fehlschlaege verlaengern das Fenster (je 10 min ab dem Fehlschlag); danach laeuft es zum Ende
+  aus. Ein neues Profil ersetzt das alte erst nach Erfolg (`Entscheidung.profil_ersetzen`); sonst bleibt das alte.
 - Liegt eine Adresse des Geraets (Kabel oder WLAN) im Netz des Hotspots, oeffnet kein Fenster und ein offenes schliesst
   (`netz_kollision`, im Zweifel wahr); Ereignisse verfallen wie beim Probestart.
 
-Dazu `uebernommen_lesen`: das Feld `uebernommen` aus data/agent_state.json (im Zweifel uebernommen)."""
+Dazu `uebernommen_lesen`: das Feld `uebernommen` aus data/agent_state.json (im Zweifel uebernommen) und
+`uebernommen_ausdruecklich` (nur ein echtes `true` in frischer Datei, fuer das Zaehlen eines WLAN-Wechsels)."""
 import ipaddress
 import time
 from collections.abc import Callable
@@ -41,6 +43,7 @@ NACH_UEBERNAHME_S = 30 * 60  # nach der Uebernahme: Fenster nur so lange nach de
 UEBERNAHME_FEHLER_FENSTER_S = 10 * 60  # Hotspot nach einem Uebernahme-Fehler
 VERBINDUNG_MAX_S = 60  # ein Verbindungsversuch dauert hoechstens so lange (die Frist setzt die Funk-Anbindung)
 FEHLSCHLAG_FENSTER_S = 10 * 60  # Hotspot nach einem gescheiterten Verbindungsversuch (die Spec nennt keine Dauer)
+FEHLSCHLAEGE_MAX = 5  # so viele Fehlschlaege in Folge verlaengern das Fenster, weitere nicht
 STAND_ALTER_MAX_S = 300  # agent_state.json: aelter gilt als uebernommen
 
 #: Adresse des Geraets im Hotspot (dnsmasq: DHCP .10 bis .50, Router und DNS = diese Adresse, alle Namen zeigen
@@ -51,7 +54,6 @@ FUNK_HOTSPOT = "hotspot"  # Zugangspunkt offen
 FUNK_CLIENT = "client"  # Suche nach dem gespeicherten WLAN bzw. Verbindung
 FUNK_NICHTS = "nichts"  # Funk ruht
 
-VERSUCH_LAEUFT = "laeuft"
 VERSUCH_ERFOLG = "erfolg"
 VERSUCH_PASSWORT_FALSCH = "passwort_falsch"
 VERSUCH_NETZ_FEHLT = "netz_fehlt"
@@ -60,7 +62,7 @@ _FEHLSCHLAEGE = {VERSUCH_PASSWORT_FALSCH: "Passwort falsch", VERSUCH_NETZ_FEHLT:
 
 @dataclass(frozen=True)
 class Eingabe:
-    """Ein Takt. `uebernahme_fehler` und `versuch` (laeuft/erfolg/Fehlschlag) sind Ereignisse: je einmal uebergeben."""
+    """Ein Takt. `uebernahme_fehler` und `versuch` (erfolg/Fehlschlag) sind Ereignisse: je einmal uebergeben."""
     sekunden: float
     kabel_adresse: bool
     wlan_adresse: bool
@@ -77,6 +79,7 @@ class Zustand:
     ohne_netz_seit: float | None = 0.0  # None = Netz da; beim Start fehlt es ab Sekunde 0
     netz_gesehen: bool = False  # seit dem Start war irgendwann ein Netz da
     fehlschlag_bis: float | None = None
+    fehlschlaege: int = 0  # Fehlschlaege in Folge im laufenden Fenster (`fehlschlag_bis`)
     fehler: str | None = None  # letzter Fehlschlag, bis zum naechsten Versuch
     uebernahme_fehler_genutzt: bool = False
     uebernahme_fehler_bis: float | None = None
@@ -103,10 +106,15 @@ def _phase(zustand: Zustand, eingabe: Eingabe) -> str:
 def _ereignisse(zustand: Zustand, eingabe: Eingabe) -> Zustand:
     t = eingabe.sekunden
     if eingabe.versuch in _FEHLSCHLAEGE:
-        bis = None if eingabe.probestart or eingabe.netz_kollision else t + FEHLSCHLAG_FENSTER_S
-        zustand = replace(zustand, fehler=eingabe.versuch, fehlschlag_bis=bis)
-    elif eingabe.versuch in (VERSUCH_LAEUFT, VERSUCH_ERFOLG):
-        zustand = replace(zustand, fehler=None, fehlschlag_bis=None)
+        if eingabe.probestart or eingabe.netz_kollision:
+            zustand = replace(zustand, fehler=eingabe.versuch, fehlschlag_bis=None, fehlschlaege=0)
+        else:
+            laufend = zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis
+            anzahl = zustand.fehlschlaege + 1 if laufend else 1
+            bis = t + FEHLSCHLAG_FENSTER_S if anzahl <= FEHLSCHLAEGE_MAX else zustand.fehlschlag_bis
+            zustand = replace(zustand, fehler=eingabe.versuch, fehlschlag_bis=bis, fehlschlaege=anzahl)
+    elif eingabe.versuch == VERSUCH_ERFOLG:
+        zustand = replace(zustand, fehler=None, fehlschlag_bis=None, fehlschlaege=0)
     if eingabe.uebernahme_fehler and not eingabe.uebernommen and not eingabe.probestart \
             and not eingabe.netz_kollision and not zustand.uebernahme_fehler_genutzt:
         zustand = replace(zustand, uebernahme_fehler_genutzt=True, uebernahme_fehler_bis=t + UEBERNAHME_FEHLER_FENSTER_S)
@@ -126,7 +134,7 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     fehler = zustand.fehler
 
     def ohne_hotspot(grund: str, suche: bool = False) -> tuple[Zustand, Entscheidung]:
-        client = eingabe.profil_gespeichert or suche or eingabe.versuch in (VERSUCH_LAEUFT, VERSUCH_ERFOLG)
+        client = eingabe.profil_gespeichert or suche or eingabe.versuch == VERSUCH_ERFOLG
         return zustand, Entscheidung(FUNK_CLIENT if client else FUNK_NICHTS, grund,
                                      profil_ersetzen=eingabe.versuch == VERSUCH_ERFOLG, verbindungsfehler=fehler)
 
@@ -139,13 +147,11 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return ohne_hotspot("Probestart nach einem System-Update laeuft, kein Hotspot")
     if eingabe.netz_kollision:
         return ohne_hotspot("Netz des Geraets liegt im Adressbereich des Hotspots, kein Hotspot")
-    if eingabe.versuch == VERSUCH_LAEUFT:
-        return ohne_hotspot("Verbindung zum WLAN wird aufgebaut")
     if eingabe.versuch == VERSUCH_ERFOLG:
         return ohne_hotspot("Verbindung zum WLAN hergestellt")
     if eingabe.uebernommen and (t >= NACH_UEBERNAHME_S or zustand.netz_gesehen):
         return ohne_hotspot("Gateway uebernommen: Hotspot nur in den ersten 30 Minuten nach einem Start ohne Netz")
-    if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis:
+    if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis and not netz:  # mit Netz: nichts mehr zu oeffnen
         return hotspot(f"Verbindung fehlgeschlagen: {_FEHLSCHLAEGE[fehler]}; Hotspot offen" if fehler in _FEHLSCHLAEGE
                        else "Verbindung fehlgeschlagen; Hotspot offen")
     if zustand.uebernahme_fehler_bis is not None and t < zustand.uebernahme_fehler_bis:
@@ -184,3 +190,16 @@ def uebernommen_lesen(pfad: Path, jetzt: Callable[[], float] = time.time) -> boo
         return lesen.parse_json(daten).get("uebernommen") is not False
     except (OSError, ValueError, AttributeError):
         return True
+
+
+def uebernommen_ausdruecklich(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
+    """Nur ein echtes `true` in `uebernommen` einer frischen, lesbaren agent_state.json gilt als uebernommen; jeder Zweifel
+    (fehlendes Feld, kaputte, grosse oder alte Datei) ist `False`. Gegenstueck zu `uebernommen_lesen`: das Zaehlen eines
+    WLAN-Wechsels (Meldung an den Server) darf nie aus einem Zweifel entstehen."""
+    try:
+        daten, info = lesen.read_stat(pfad)
+        if jetzt() - info.st_mtime > STAND_ALTER_MAX_S:
+            return False
+        return lesen.parse_json(daten).get("uebernommen") is True
+    except (OSError, ValueError, AttributeError):
+        return False
