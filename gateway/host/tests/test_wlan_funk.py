@@ -9,6 +9,7 @@ import pytest
 
 from smartheat_host import wlan
 from smartheat_host.wlan_funk import (
+    NFT_HOTSPOT_DATEI,
     FunkAnbindung,
     Kindprozess,
     SystemLaeufer,
@@ -19,6 +20,10 @@ SSID = "Heimnetz Mueller"
 PASSWORT = "geheimes-passwort-123"
 WERK_SSID = "Setwell-0001"
 PMK = "ab" * 32
+NFT_LADEN = ("ausfuehren", "nft", "-f", NFT_HOTSPOT_DATEI)
+NFT_PRUEFEN = ("ausfuehren", "nft", "list", "table", "inet", "smartheat_hotspot")
+NFT_LOESCHEN = ("ausfuehren", "nft", "delete", "table", "inet", "smartheat_hotspot")
+IWD_START = ("ausfuehren", "systemctl", "start", "iwd")
 GEHEIM = (PASSWORT, PMK)
 
 
@@ -280,8 +285,8 @@ def test_schliessen_raeumt_auf_und_startet_iwd(funk, laeufer, verlauf, pfade):
     assert not (pfade["arbeitsordner"] / "hostapd.conf").exists()
     assert not (pfade["arbeitsordner"] / "dnsmasq.conf").exists()
     assert not pfade["networkd_datei"].exists()
-    assert verlauf == [("beenden", "dnsmasq"), ("beenden", "hostapd"), ("ausfuehren", "networkctl", "reload"), ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0"),
-                       ("ausfuehren", "systemctl", "start", "iwd")]
+    assert verlauf == [("beenden", "dnsmasq"), ("beenden", "hostapd"), NFT_LOESCHEN, ("ausfuehren", "networkctl", "reload"),
+                       ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0"), IWD_START]
     assert not funk.hotspot_offen
 
 
@@ -380,6 +385,85 @@ def test_schliessen_arbeitet_alle_schritte_ab_und_meldet_den_fehler(funk, laeufe
     assert ("ausfuehren", "systemctl", "start", "iwd") in verlauf
     assert ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0") in verlauf
     assert not funk.hotspot_offen
+
+
+# --- Hotspot-Tabelle der Firewall ---
+
+
+def test_oeffnen_laedt_und_prueft_die_hotspot_tabelle_vor_hostapd(funk, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert index(verlauf, "ausfuehren", "systemctl", "stop", "iwd") < verlauf.index(NFT_LADEN)
+    assert verlauf.index(NFT_LADEN) < verlauf.index(NFT_PRUEFEN) < index(verlauf, "starten", "hostapd")
+    assert index(verlauf, "ausfuehren", "networkctl", "reload") > verlauf.index(NFT_PRUEFEN)
+
+
+@pytest.mark.parametrize("scheitert", [NFT_LADEN, NFT_PRUEFEN], ids=["laden", "pruefen"])
+def test_oeffnen_ohne_geladene_tabelle_startet_weder_hostapd_noch_dnsmasq(funk, laeufer, verlauf, scheitert):
+    laeufer.antwort_setzen(*scheitert[1:], rc=1, ausgabe="Error: Operation not permitted")
+    with pytest.raises(OSError):
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert laeufer.gestartet == []
+    assert not funk.hotspot_offen
+    assert verlauf[-1] == IWD_START  # Rueckweg: iwd laeuft wieder, die Tabelle ist (soweit da) weg
+    assert NFT_LOESCHEN in verlauf
+
+
+def test_schliessen_loescht_die_tabelle_erst_nach_dem_ende_der_prozesse_und_vor_iwd(funk, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    verlauf.clear()
+    funk.hotspot_schliessen()
+    assert verlauf.index(("beenden", "dnsmasq")) < verlauf.index(NFT_LOESCHEN)
+    assert verlauf.index(("beenden", "hostapd")) < verlauf.index(NFT_LOESCHEN) < verlauf.index(IWD_START)
+
+
+def test_schliessen_loescht_die_tabelle_nicht_solange_ein_prozess_lebt(funk, laeufer, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.dns.haengt = True
+    laeufer.dns.kill = lambda: None
+    verlauf.clear()
+    assert funk.hotspot_schliessen_still() is False
+    assert NFT_LOESCHEN not in verlauf and IWD_START not in verlauf
+
+
+def test_scheitert_das_loeschen_startet_iwd_nicht_und_der_naechste_versuch_wiederholt_es(funk, laeufer, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*NFT_LOESCHEN[1:], rc=1, ausgabe="Error: Operation not permitted")
+    verlauf.clear()
+    with pytest.raises(OSError):
+        funk.hotspot_schliessen()
+    assert IWD_START not in verlauf
+    assert not funk.hotspot_offen  # die Prozesse sind weg; der Dienst wiederholt das Schliessen je Takt
+    laeufer.antworten.clear()
+    verlauf.clear()
+    assert funk.hotspot_schliessen_still() is True
+    assert NFT_LOESCHEN in verlauf and verlauf[-1] == IWD_START
+
+
+def test_fehlende_tabelle_gilt_als_geloescht_ohne_fehler_im_log(funk, laeufer, verlauf, caplog):
+    laeufer.antwort_setzen(*NFT_LOESCHEN[1:], rc=1, ausgabe="Error: No such file or directory\ndelete table inet x\n")
+    with caplog.at_level(logging.INFO):
+        assert funk.hotspot_schliessen_still() is True  # ohne offenen Hotspot: Altlast des Starts
+    assert verlauf[-1] == IWD_START
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_schliessen_ohne_offenen_hotspot_raeumt_die_altlast_der_tabelle(funk, verlauf):
+    assert funk.hotspot_schliessen_still() is True
+    assert verlauf.index(NFT_LOESCHEN) < verlauf.index(IWD_START)
+
+
+def test_oeffnen_mit_ueberlebendem_altprozess_scheitert_ohne_zweiten_hostapd(funk, laeufer, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.dns.beendet = True  # hotspot_lebt() ist False: es wird erst geschlossen
+    laeufer.prozess.haengt = True
+    laeufer.prozess.kill = lambda: None  # stirbt auch nicht
+    laeufer.gestartet.clear()
+    verlauf.clear()
+    with pytest.raises(OSError):
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert laeufer.gestartet == []
+    assert NFT_LADEN not in verlauf and IWD_START not in verlauf
+    assert funk.hotspot_offen
 
 
 # --- Verbinden mit dem Heim-WLAN ---

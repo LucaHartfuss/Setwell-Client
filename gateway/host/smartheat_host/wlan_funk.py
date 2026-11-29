@@ -1,7 +1,9 @@
 """WLAN-Einrichtung am Gateway, Schicht Funk-Anbindung: Hotspot (hostapd und dnsmasq als Kindprozesse, Adresse ueber
 systemd-networkd) und Heim-WLAN (iwd-Station mit gespeicherter Passphrase). Je Zustand laeuft nur einer von beiden: der
 Hotspot oeffnet, indem `iwd` gestoppt und `hostapd`, dann `dnsmasq` gestartet werden, und schliesst umgekehrt; `iwd` startet
-erst, wenn beide Prozesse weg sind (kein fremder DHCP/DNS-Server im Heimnetz).
+erst, wenn beide Prozesse weg sind (kein fremder DHCP/DNS-Server im Heimnetz). Zum Hotspot gehoert die Firewall-Tabelle
+`inet smartheat_hotspot`: sie wird vor hostapd geladen und geprueft (sonst oeffnet kein Hotspot) und nach dem Ende beider
+Prozesse, vor dem Start von iwd, geloescht; scheitert das Loeschen, ist das Schliessen unvollstaendig.
 
 Alle Prozessaufrufe laufen ueber einen `Laeufer` (Liste als Argumente, nie eine Shell, `stdin` leer); im Test eine
 Attrappe. Dateien liegen unter einem Arbeitsordner (`/run/smartheat-wlan-priv`), der networkd-Datei und dem iwd-Ordner.
@@ -38,6 +40,9 @@ ARBEITSORDNER = "/run/smartheat-wlan-priv"  # nicht in den Container eingehaengt
 NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
 IWD_ORDNER = "/var/lib/iwd"
 SCHNITTSTELLE = "wlan0"
+NFT_HOTSPOT_DATEI = "/etc/smartheat/nftables-hotspot.conf"  # legt install.sh ab; die Haupttabelle laedt sie nicht
+NFT_HOTSPOT_TABELLE = ["inet", "smartheat_hotspot"]
+NFT_FEHLT = "No such file or directory"  # Antwort von `nft delete table` auf eine nicht vorhandene Tabelle (LC_ALL=C)
 HOSTAPD_BEREIT = "AP-ENABLED"
 DNSMASQ_BEREIT = "started,"  # "dnsmasq: started, version ..." (LC_ALL=C)
 
@@ -238,7 +243,7 @@ class FunkAnbindung:
     # --- Hotspot ---
 
     def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None:
-        """Stoppt iwd, schreibt Konfiguration und networkd-Datei, startet hostapd, danach dnsmasq (die Adresse steht dann am
+        """Stoppt iwd, laedt die Firewall-Tabelle des Hotspots, schreibt Konfiguration und networkd-Datei, startet hostapd, danach dnsmasq (die Adresse steht dann am
         laufenden Zugangspunkt) und wartet jeweils auf die Bereitschaft. Scheitert es, ist alles zurueckgenommen (iwd laeuft
         wieder, sofern beide Prozesse beendet sind) und `OSError` geworfen."""
         if not _ssid_ascii(ssid) or len(pmk_hex) != PMK_HEX or any(z not in _HEX for z in pmk_hex):
@@ -246,11 +251,16 @@ class FunkAnbindung:
         if self.hotspot_offen:
             if self.hotspot_lebt():
                 return
-            self.hotspot_schliessen_still()
+            if not self.hotspot_schliessen_still():
+                raise OSError("Hotspot nicht sauber geschlossen")  # ein Altprozess lebt: nie ein zweiter hostapd
         with contextlib.suppress(OSError):
             self._station_scan()  # die Liste fuer den Hotspot-Zustand, solange iwd noch laeuft
         try:
             self._befehl(["systemctl", "stop", "iwd"])
+            # Erst die Firewall-Tabelle des Hotspots (DHCP, DNS, forward-, IPv6- und 443-Sperre), dann hostapd: ohne sie
+            # liessen die Haupttabelle DHCP und DNS auf wlan0 nicht durch. Scheitert das, oeffnet kein Hotspot.
+            self._befehl(["nft", "-f", NFT_HOTSPOT_DATEI])
+            self._befehl(["nft", "list", "table", *NFT_HOTSPOT_TABELLE])
             conf = self._arbeit / "hostapd.conf"
             dateien.schreiben_text(conf, self._hostapd_conf(ssid, pmk_hex), modus=dateien.PRIVAT)
             dateien.schreiben_text(self._netzdatei, _netzdatei(), modus=dateien.LESBAR)
@@ -322,6 +332,8 @@ class FunkAnbindung:
         if hostapd is not None and not self._beenden(hostapd):
             self._prozess = hostapd
             ok = False
+        if ok and not self._tabelle_loeschen():  # erst nach dem Ende beider Prozesse, immer vor dem Start von iwd
+            ok = False
         for datei in (self._arbeit / "hostapd.conf", self._arbeit / "dnsmasq.conf", self._arbeit / "dnsmasq.leases",
                       self._netzdatei):
             try:
@@ -337,6 +349,14 @@ class FunkAnbindung:
             except OSError:
                 ok = False
         return ok
+
+    def _tabelle_loeschen(self) -> bool:
+        """True, wenn die Hotspot-Tabelle nachweislich weg ist (auch eine nie geladene); sonst bleibt das Schliessen offen."""
+        try:
+            rc, ausgabe = self._laeufer.ausfuehren(["nft", "delete", "table", *NFT_HOTSPOT_TABELLE], BEFEHL_FRIST_S)
+        except OSError:
+            return False
+        return rc == 0 or NFT_FEHLT in ausgabe
 
     def _beenden(self, prozess: Prozess) -> bool:
         """True erst, wenn der Prozess nachweislich beendet ist (terminate, Frist, kill, Frist)."""
