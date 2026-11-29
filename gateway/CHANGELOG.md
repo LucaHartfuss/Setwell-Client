@@ -1,5 +1,23 @@
 # Changelog SmartHeat-Gateway
 
+## 1.0.0
+
+- Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
+  gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
+
+- „Code anzeigen“ auf der Geraeteseite ersetzt den Knopf fuer den Uebernahme-Code; der Code erscheint erst auf diese
+  Anforderung.
+
+- Die Geraeteseite schuetzt ihre Aktionen gegen fremde Aufrufe (CSRF-Token, Pruefung des Origin-Kopfs).
+
+- Aendert sich das WLAN des Geraets, meldet es das als Meldung „WLAN geaendert“ an den Server.
+
+- **Aenderung, die ein Neubespielen verlangt:** Die Werksdaten haben jetzt Format 2 und enthalten den Schluessel des
+  Hotspots; Format 1 wird abgelehnt, bereits bespielte Geraete muessen mit Format 2 neu bespielt werden.
+
+- Fuer den Hotspot gibt es eine eigene Firewall-Tabelle, die nur waehrend der WLAN-Einrichtung die noetigen Zugriffe
+  erlaubt.
+
 ## 0.9.1
 
 - Erstes Release mit der echten Release-Root im Schluesselbund (statt des Platzhalters): das Geraet nimmt Updates an,

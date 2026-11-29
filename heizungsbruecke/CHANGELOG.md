@@ -12,6 +12,11 @@ Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Re
 - Der Übernahme-Code erscheint erst, wenn die Einrichtung ihn anfordert, und gilt eine Stunde; nach einem Neustart gibt
   es einen neuen Code.
 
+- Am Gateway ersetzt „Code anzeigen“ auf der Geräteseite den Knopf für den Übernahme-Code; das Add-on registriert einen
+  angeforderten Code verzögert beim Server.
+
+- Ändert sich das WLAN des Geräts, erscheint die Meldung „WLAN geändert“.
+
 ## 2.0.1
 
 Wartungsrelease ohne Änderung am Add-on: nur die CI-Dateien des Repos (Lese-Token für das Kern-Repo) ziehen auf `main`
