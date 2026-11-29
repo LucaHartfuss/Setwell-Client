@@ -21,6 +21,7 @@ STANDARD_PFAD = "/run/smartheat-wlan/wlan.sock"
 BEFEHL_MAX_BYTES = 1024  # eine Anfrage samt Zeilenende
 NETZE_MAX = 50
 ART_SCAN = "scan"
+ART_ZUSTAND = "zustand"
 ART_SPEICHERN = "speichern"
 ART_VERBINDEN = "verbinden"
 ART_UEBERNAHME_FEHLER = "uebernahme_fehler"
@@ -29,10 +30,11 @@ UEBERNAHME_GRUENDE = ("abgelehnt", "frist_abgelaufen")
 ANTWORT_MAX_BYTES = 64 * 1024  # 50 SSIDs zu je 32 Byte passen mit grosser Reserve
 FRIST_KURZ_S = 5.0  # Verbindung, Senden und Antwort zusammen; der Host antwortet auf diese Arten sofort
 FRIST_SCAN_S = 25.0  # der Scan unter hostapd dauert bis 20 s (Host: BEFEHL_FRIST_S), dazu Reserve
+FRIST_ZUSTAND_S = 2.0  # nur den Zustand lesen: der Host antwortet sofort, die Seite soll nie lange darauf warten
 # Frist je Art. `verbinden` kehrt sofort zurueck (der Versuch laeuft danach im Host, bis ~90 s, und waehrenddessen bedient
 # er den Socket nicht): eine lange Frist dort liesse die Seite haengen, statt `host_nicht_erreichbar` zu zeigen.
-FRISTEN_S = {ART_SCAN: FRIST_SCAN_S, ART_SPEICHERN: FRIST_KURZ_S, ART_VERBINDEN: FRIST_KURZ_S,
-             ART_UEBERNAHME_FEHLER: FRIST_KURZ_S}
+FRISTEN_S = {ART_SCAN: FRIST_SCAN_S, ART_ZUSTAND: FRIST_ZUSTAND_S, ART_SPEICHERN: FRIST_KURZ_S,
+             ART_VERBINDEN: FRIST_KURZ_S, ART_UEBERNAHME_FEHLER: FRIST_KURZ_S}
 HOST_NICHT_ERREICHBAR = "host_nicht_erreichbar"
 _GRUND_MAX = 64
 
@@ -45,6 +47,7 @@ class HostZustand:
     funk: str | None  # Soll-Zustand des Funks (hotspot, ...)
     verbindungsfehler: str | None  # Grund des letzten gescheiterten Versuchs, solange er gilt
     kandidat: bool  # ein Netz (ohne Passwort) ist zum Verbinden vorgemerkt
+    hotspot_aktiv: bool = False  # Ist: der Hotspot ist jetzt wirklich offen (Prozesse laufen, Absender-Sperre geladen); fehlt es, False
 
 
 @dataclass(frozen=True)
@@ -71,10 +74,12 @@ def _zustand_lesen(roh: object) -> HostZustand | None:
         return None
     netze, funk, fehler, kandidat = (roh.get("netze"), roh.get("funk"), roh.get("verbindungsfehler"),
                                      roh.get("kandidat"))
+    aktiv = roh.get("hotspot_aktiv", False)  # ein fehlendes Feld heisst: nicht offen
     if (not isinstance(netze, list) or len(netze) > NETZE_MAX or not all(isinstance(n, str) for n in netze)
-            or not _text_oder_none(funk) or not _text_oder_none(fehler) or not isinstance(kandidat, bool)):
+            or not _text_oder_none(funk) or not _text_oder_none(fehler) or not isinstance(kandidat, bool)
+            or not isinstance(aktiv, bool)):
         return None
-    return HostZustand(tuple(netze), funk, fehler, kandidat)
+    return HostZustand(tuple(netze), funk, fehler, kandidat, aktiv)
 
 
 def _antwort_lesen(zeile: bytes) -> Ergebnis | None:
@@ -102,6 +107,10 @@ class WlanUebergabe:
     def scan(self) -> Ergebnis:
         """Netzliste auffrischen; das Ergebnis traegt sie im Zustand."""
         return self._anfrage({"art": ART_SCAN})
+
+    def zustand(self) -> Ergebnis:
+        """Nur den Zustand des Hosts lesen (ohne Funkaktion, auch bei geschlossenem Fenster)."""
+        return self._anfrage({"art": ART_ZUSTAND})
 
     def speichern(self, ssid: str, passwort: str) -> Ergebnis:
         """Netz und Passwort an den Host geben; er prueft sie und merkt nur den Kandidaten."""

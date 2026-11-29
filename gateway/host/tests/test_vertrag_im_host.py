@@ -122,8 +122,8 @@ def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
     from smartheat_gateway import wlan_uebergabe as client
     from smartheat_host import wlan_uebergabe as host
 
-    for name in ("STANDARD_PFAD", "BEFEHL_MAX_BYTES", "NETZE_MAX", "ART_SCAN", "ART_SPEICHERN", "ART_VERBINDEN",
-                 "ART_UEBERNAHME_FEHLER", "UEBERNAHME_GRUENDE"):
+    for name in ("STANDARD_PFAD", "BEFEHL_MAX_BYTES", "NETZE_MAX", "ART_SCAN", "ART_ZUSTAND", "ART_SPEICHERN",
+                 "ART_VERBINDEN", "ART_UEBERNAHME_FEHLER", "UEBERNAHME_GRUENDE"):
         assert getattr(client, name) == getattr(host, name), name
     quelle = Path(client.__file__).read_text(encoding="utf-8")
     assert "import smartheat_host" not in quelle and "from smartheat_host" not in quelle
@@ -151,6 +151,19 @@ def test_die_adresse_des_hotspots_im_container_ist_die_des_hosts():
     from smartheat_host import wlan
 
     assert diagnose.HOTSPOT_ADRESSE == wlan.HOTSPOT_ADRESSE
+
+
+def test_der_dhcp_bereich_im_container_ist_der_des_hosts():
+    """Die Geraeteseite nennt dem Besucher den Bereich, aus dem der Hotspot Adressen vergibt; der Host schreibt ihn in die
+    dnsmasq-Konfiguration."""
+    import ipaddress
+
+    from smartheat_gateway import diagnose
+    from smartheat_host import wlan, wlan_funk
+
+    netz = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).network
+    assert netz.network_address + wlan_funk.DHCP_VON == diagnose.HOTSPOT_DHCP_VON
+    assert netz.network_address + wlan_funk.DHCP_BIS == diagnose.HOTSPOT_DHCP_BIS
 
 
 def test_der_wlan_client_spricht_mit_dem_echten_host_server():
@@ -194,7 +207,7 @@ def test_der_wlan_client_spricht_mit_dem_echten_host_server():
     try:
         client = WlanUebergabe(pfad=ordner / "w.sock", frist_s=2.0)
         scan = client.scan()
-        assert scan.ok and scan.zustand == HostZustand(("Eins", "Zwei"), wlan.FUNK_HOTSPOT, None, False)
+        assert scan.ok and scan.zustand == HostZustand(("Eins", "Zwei"), wlan.FUNK_HOTSPOT, None, False, False)
         assert client.verbinden().grund == "kein_kandidat"  # eine Ablehnung des Hosts kommt mit ihrem Grund an
         speichern = client.speichern("Heimnetz", "geheimes-passwort-123")
         assert speichern.ok and speichern.zustand.kandidat is True

@@ -43,6 +43,8 @@ ARBEITSORDNER = "/run/smartheat-wlan-priv"  # nicht in den Container eingehaengt
 NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
 IWD_ORDNER = "/var/lib/iwd"
 SCHNITTSTELLE = "wlan0"
+DHCP_VON = 10  # erste und letzte vergebene Adresse des Hotspots, gezaehlt ab der Netzadresse; die Geraeteseite im Container
+DHCP_BIS = 50  # nennt den Bereich (diagnose.HOTSPOT_DHCP_VON/BIS), ein Vertragstest haelt beide gleich
 NFT_HOTSPOT_DATEI = "/etc/smartheat/nftables-hotspot.conf"  # legt install.sh ab; die Haupttabelle laedt sie nicht
 NFT_HOTSPOT_TABELLE = ["inet", "smartheat_hotspot"]
 NFT_FEHLT = "No such file or directory"  # Antwort von `nft delete table` auf eine nicht vorhandene Tabelle (LC_ALL=C)
@@ -307,7 +309,7 @@ class FunkAnbindung:
         return "\n".join([
             f"interface={SCHNITTSTELLE}", "bind-interfaces", f"listen-address={adresse}", "except-interface=lo",
             "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", "pid-file=", f"address=/#/{adresse}",
-            f"dhcp-range={netz.network_address + 10},{netz.network_address + 50},{netz.netmask},5m",
+            f"dhcp-range={netz.network_address + DHCP_VON},{netz.network_address + DHCP_BIS},{netz.netmask},5m",
             f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}", f'dhcp-option=114,"http://{adresse}/"',
             f"dhcp-leasefile={self._arbeit}/dnsmasq.leases", "log-facility=-", ""])
 

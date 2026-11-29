@@ -9,6 +9,7 @@ import logging
 import re
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -243,6 +244,51 @@ def test_siebzehnte_sitzung_verdraengt_die_aelteste(uhr):
     assert all(sitzungen.gueltig(token) for token in [*tokens[1:], siebzehnte])
     assert len(set(tokens) | {siebzehnte}) == 17  # secrets.token_urlsafe(32): 43 Zeichen, jedes Mal neu
     assert all(len(token) == 43 for token in tokens)
+
+
+def test_hoechstzahl_ist_ein_parameter(uhr):
+    sitzungen = Sitzungen(uhr, hoechstens=2)
+    aelteste, zweite, dritte = (sitzungen.neu() for _ in range(3))
+    assert not sitzungen.gueltig(aelteste)
+    assert sitzungen.gueltig(zweite) and sitzungen.gueltig(dritte)
+
+
+def test_gebundene_sitzung_gilt_nur_fuer_ihre_adresse(uhr):
+    sitzungen = Sitzungen(uhr)
+    token = sitzungen.neu("192.168.4.20")
+    csrf = sitzungen.csrf(token, "192.168.4.20")
+    assert csrf is not None
+    assert sitzungen.gueltig(token, "192.168.4.20") is True
+    assert sitzungen.csrf_gueltig(token, csrf, "192.168.4.20") is True
+    for fremd in ("192.168.4.21", None):
+        assert sitzungen.csrf(token, fremd) is None
+        assert sitzungen.gueltig(token, fremd) is False
+        assert sitzungen.csrf_gueltig(token, csrf, fremd) is False
+
+
+def test_ungebundene_sitzung_gilt_von_jeder_adresse(uhr):
+    sitzungen = Sitzungen(uhr)
+    token = sitzungen.neu()
+    assert sitzungen.gueltig(token) is True
+    assert sitzungen.gueltig(token, "192.168.4.20") is True
+
+
+def test_hotspot_sitzungen_verdraengen_keine_passwort_sitzung(uhr):
+    zugang = Zugang(Path("/gibt/es/nicht/werk.json"), uhr)
+    passwort = zugang.sitzungen.neu()
+    hotspot = [zugang.hotspot_sitzungen.neu("192.168.4.20") for _ in range(anmeldung.HOTSPOT_SITZUNG_MAX + 1)]
+    assert zugang.sitzungen.gueltig(passwort)
+    assert not zugang.hotspot_sitzungen.gueltig(hotspot[0], "192.168.4.20")
+    assert all(zugang.hotspot_sitzungen.gueltig(token, "192.168.4.20") for token in hotspot[1:])
+    assert anmeldung.HOTSPOT_SITZUNG_MAX == 8
+
+
+def test_passwort_sitzungen_verdraengen_keine_hotspot_sitzung(uhr):
+    zugang = Zugang(Path("/gibt/es/nicht/werk.json"), uhr)
+    hotspot = zugang.hotspot_sitzungen.neu("192.168.4.20")
+    for _ in range(anmeldung.SITZUNG_MAX + 1):
+        zugang.sitzungen.neu()
+    assert zugang.hotspot_sitzungen.gueltig(hotspot, "192.168.4.20")
 
 
 # --- die echte Pruefung ------------------------------------------------------------------------------------------

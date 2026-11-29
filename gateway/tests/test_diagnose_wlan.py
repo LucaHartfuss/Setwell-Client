@@ -61,6 +61,10 @@ class FakeWlan:
         self.aufrufe.append(("verbinden",))
         return self._verbinden
 
+    def zustand(self):
+        self.aufrufe.append(("zustand",))
+        return self._scan
+
 
 @pytest.fixture
 def starten(monkeypatch):

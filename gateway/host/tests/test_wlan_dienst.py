@@ -37,6 +37,7 @@ class FunkAttrappe:
         self.oeffnen_aufrufe = []
         self.oeffnen_fehler = None
         self.schliessen_ok = True
+        self.schliessen_haengt = False  # das Schliessen scheitert, die Prozesse und die Tabelle bleiben
         self.schliessen_aufrufe = 0
         self.iwd_laeuft = True
         self.verbinden_fehler = None
@@ -78,6 +79,8 @@ class FunkAttrappe:
     def hotspot_schliessen_still(self):
         self.ereignisse.append("schliessen")
         self.schliessen_aufrufe += 1
+        if self.schliessen_haengt:
+            return False
         if not self.schliessen_ok:
             self.offen = False  # die Prozesse sind weg, ein spaeterer Schritt scheiterte
             return False
@@ -632,3 +635,74 @@ def test_led_zeigt_den_hotspot_schon_vor_dem_verbindungsversuch_als_zu(welt):
     assert welt.anfrage(art="verbinden")["ok"]
     welt.weiter(1)
     assert gesehen == [{"hotspot_offen": False}]
+
+
+# --- Ist des Hotspots in der Antwort (nicht das Soll) ---
+
+def _aktiv(welt):
+    antwort = welt.anfrage(art="zustand")
+    assert antwort["ok"]
+    return antwort["zustand"]["hotspot_aktiv"]
+
+
+def test_hotspot_aktiv_ist_wahr_nur_wenn_der_hotspot_wirklich_offen_ist(welt):
+    welt.dienst.takt()
+    assert _aktiv(welt) is False  # nichts offen
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.anfrage(art="zustand")["zustand"]["funk"] == wlan.FUNK_HOTSPOT
+    assert _aktiv(welt) is True
+
+
+def test_hotspot_aktiv_ist_falsch_wenn_das_oeffnen_scheitert_obwohl_das_soll_hotspot_ist(welt):
+    welt.funk.oeffnen_fehler = OSError("hostapd")
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    zustand = welt.anfrage(art="zustand")["zustand"]
+    assert zustand["funk"] == wlan.FUNK_HOTSPOT and zustand["hotspot_aktiv"] is False
+
+
+def test_hotspot_aktiv_ist_falsch_wenn_nach_dem_oeffnen_die_tabelle_fehlt(welt):
+    oeffnen = welt.funk.hotspot_oeffnen
+
+    def ohne_tabelle(ssid, pmk_hex):
+        oeffnen(ssid, pmk_hex)
+        welt.funk.tabelle = False  # Prozesse laufen, die Absender-Sperre fehlt: das Ist folgt der Tabelle selbst
+
+    welt.funk.hotspot_oeffnen = ohne_tabelle
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)  # genau der Takt, der oeffnet
+    assert welt.funk.offen and welt.funk.hotspot_lebt()
+    zustand = welt.anfrage(art="zustand")["zustand"]
+    assert zustand["funk"] == wlan.FUNK_HOTSPOT and zustand["hotspot_aktiv"] is False
+
+
+def test_hotspot_aktiv_ist_falsch_ohne_werkdaten(welt):
+    welt.werk = None
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    zustand = welt.anfrage(art="zustand")["zustand"]
+    assert zustand["funk"] == wlan.FUNK_HOTSPOT and zustand["hotspot_aktiv"] is False
+
+
+def test_hotspot_aktiv_ist_falsch_wenn_die_tabelle_fehlt_und_das_schliessen_scheitert(welt):
+    hotspot_oeffnen(welt)
+    assert _aktiv(welt) is True
+    welt.funk.tabelle = False
+    welt.funk.schliessen_haengt = True  # offen und lebendig, aber ohne Absender-Sperre
+    welt.weiter(1)
+    assert welt.funk.offen and welt.funk.hotspot_lebt()
+    zustand = welt.anfrage(art="zustand")["zustand"]
+    assert zustand["funk"] == wlan.FUNK_HOTSPOT and zustand["hotspot_aktiv"] is False
+
+
+def test_hotspot_aktiv_ist_falsch_sobald_hostapd_tot_ist_auch_zwischen_zwei_takten(welt):
+    hotspot_oeffnen(welt)
+    assert _aktiv(welt) is True
+    welt.funk.lebt = False  # kein Takt dazwischen
+    assert _aktiv(welt) is False
+
+
+def test_hotspot_aktiv_ist_falsch_nach_dem_wechsel_ins_client_netz(welt):
+    hotspot_oeffnen(welt)
+    welt.wlan_wechseln()
+    assert _aktiv(welt) is False

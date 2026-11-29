@@ -4,6 +4,8 @@
 
 - Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
+  Im offenen Hotspot entfällt die zweite Anmeldung an der Geräteseite (der Beitritt verlangt das Etikett-Passwort schon);
+  die Firewall verwirft dafür gefälschte Absender aus dem Hotspot-Netz an jeder anderen Schnittstelle.
 
 - Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
   den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann

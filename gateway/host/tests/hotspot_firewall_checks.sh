@@ -46,6 +46,18 @@ if modus == "udp":  # udp QUELLPORT ZIEL PORT: ein Datagramm (auch an Broadcast)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.bind(("", int(sys.argv[2])))
     s.sendto(b"probe", (sys.argv[3], int(sys.argv[4])))
+if modus == "udpq":  # udpq QUELLADRESSE QUELLPORT ZIEL PORT: ein Datagramm mit fest gewaehlter Absenderadresse
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind((sys.argv[2], int(sys.argv[3])))
+    s.sendto(b"probe", (sys.argv[4], int(sys.argv[5])))
+if modus == "reset":  # reset HOST PORT: ok nur, wenn der Host die Verbindung sofort mit einem Reset ablehnt
+    try:
+        socket.create_connection((sys.argv[2], int(sys.argv[3])), timeout=3).close()
+    except ConnectionRefusedError:
+        sys.exit(0)
+    except OSError:
+        pass
+    sys.exit(1)
 if modus == "lausche":  # lausche PORT DATEI: schreibt jedes Datagramm als Zeile in DATEI
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("", int(sys.argv[2])))
@@ -96,6 +108,49 @@ ip addr add 192.168.77.1/24 dev haus0 && ip link set haus0 up || setup_fail "hau
 ip -n haus addr add $HAUS_IP/24 dev haus1 && ip -n haus link set haus1 up && ip -n haus link set lo up \
   && ip -n haus route add default via 192.168.77.1 || setup_fail "haus1"
 sysctl -qw net.ipv4.ip_forward=1 || setup_fail "ip_forward"
+# Absender aus dem Hotspot-Netz an anderen Schnittstellen: "eth0" ist hier haus0 (Hausnetz), dazu eine Bridge mit eigener
+# Adresse (wie eine Docker-Bridge); die Gegenseiten tragen je eine Hotspot-Adresse als Absender.
+FALSCH_HAUS=10.213.47.77
+FALSCH_BRIDGE=10.213.47.78
+BRIDGE_IP=172.31.5.1
+ip netns add brns || setup_fail "netns brns"
+ip link add hsbr0 type bridge && ip link add brv0 type veth peer name brv1 && ip link set brv0 master hsbr0 \
+  && ip link set brv1 netns brns || setup_fail "bridge hsbr0"
+ip addr add $BRIDGE_IP/24 dev hsbr0 && ip link set hsbr0 up && ip link set brv0 up || setup_fail "hsbr0 hoch"
+ip -n brns addr add 172.31.5.2/24 dev brv1 && ip -n brns addr add $FALSCH_BRIDGE/32 dev brv1 && ip -n brns link set brv1 up \
+  && ip -n brns link set lo up && ip -n brns route add default via $BRIDGE_IP || setup_fail "brv1"
+ip -n haus addr add $FALSCH_HAUS/32 dev haus1 || setup_fail "Hotspot-Adresse in haus"
+# Messtafel: eigene Tabelle mit Zaehlern knapp hinter der Hotspot-Tabelle (-305 gegen deren -310). Ein Zaehler steigt nur, wenn
+# ein Paket mit Absender aus dem Hotspot-Netz die Hotspot-Tabelle ueberstanden hat; unabhaengig von Routing und Haupttabelle.
+nft -f - <<'EOF' || setup_fail "Messtafel"
+table inet messung {
+  counter z_haus {}
+  counter z_bridge {}
+  counter z_wlan {}
+  counter z_lokal {}
+  chain prerouting {
+    type filter hook prerouting priority -305; policy accept;
+    iifname "haus0" ip saddr 10.213.47.0/24 counter name "z_haus"
+    iifname "hsbr0" ip saddr 10.213.47.0/24 counter name "z_bridge"
+    iifname "wlan0" ip saddr 10.213.47.0/24 counter name "z_wlan"
+    iifname "lo" ip saddr 10.213.47.0/24 counter name "z_lokal"
+  }
+}
+EOF
+# Feste Nachbareintraege: die Pakete sollen ohne ARP und unabhaengig von rp_filter ankommen (rp_filter wirkt erst nach prerouting)
+mac() { ip -o link show "$1" | sed -n 's/.*link\/ether \([0-9a-f:]*\) .*/\1/p'; }
+ip -n haus neigh replace 192.168.77.1 lladdr "$(mac haus0)" dev haus1 nud permanent \
+  && ip -n brns neigh replace $BRIDGE_IP lladdr "$(mac hsbr0)" dev brv1 nud permanent || setup_fail "Nachbareintraege"
+zaehler() { nft list counter inet messung "$1" | sed -n 's/.*packets \([0-9]*\) bytes.*/\1/p' | head -1; }
+# steigt_nach ZAEHLER BEFEHL...: ok, wenn der Zaehler nach dem Befehl hoeher steht (das Paket kam an der Messtafel an)
+steigt_nach() {
+  local z=$1 vorher nachher; shift
+  vorher=$(zaehler "z_$z"); "$@" >/dev/null 2>&1; sleep 1; nachher=$(zaehler "z_$z")
+  [ -n "$vorher" ] && [ -n "$nachher" ] && [ "$nachher" -gt "$vorher" ]
+}
+falsch_haus() { ip netns exec haus python3 /tmp/probe.py udpq $FALSCH_HAUS 40077 192.168.77.1 9999; }
+falsch_bridge() { ip netns exec brns python3 /tmp/probe.py udpq $FALSCH_BRIDGE 40078 $BRIDGE_IP 9999; }
+falsch_lokal() { python3 /tmp/probe.py udpq $HOTSPOT_IP 40079 $HOTSPOT_IP 9999; }
 # Dienste ausserhalb von Docker: ein "SSH" auf dem Host (Port 22), ein Dienst im Hausnetz, DHCP- und DNS-Lauscher am Host
 # --bind :: lauscht in http.server auf IPv4 und IPv6 (DualStackServer)
 (python3 -m http.server 22 --bind :: >/dev/null 2>&1 &)
@@ -129,6 +184,12 @@ erwartet_ja kontrolle_haus_ohne_tabelle_erreichbar tcp_von_phone $HAUS_IP 9000
 erwartet_ja kontrolle_tcp80_ohne_hotspot_tabelle tcp_von_phone $HOTSPOT_IP 80
 erwartet_ja kontrolle_ipv6_tcp22_ohne_tabelle_offen tcp_von_phone $HOTSPOT_IP6 22
 
+# Kontrollen der Absender-Sperre: ohne die Hotspot-Tabelle kommen gefaelschte Absender an der Messtafel an (eth0-Ersatz, Bridge
+# an die eigene Adresse, lo)
+erwartet_ja kontrolle_absender_ueber_haus0_ohne_tabelle_zaehlt steigt_nach haus falsch_haus
+erwartet_ja kontrolle_absender_ueber_bridge_ohne_tabelle_zaehlt steigt_nach bridge falsch_bridge
+erwartet_ja kontrolle_absender_ueber_lo_ohne_tabelle_zaehlt steigt_nach lokal falsch_lokal
+
 # Hotspot-Tabelle laden, zweimal (idempotent)
 nft -f $SRC/nftables-hotspot.conf && nft -f $SRC/nftables-hotspot.conf && ergebnis tabelle_zweimal_ladbar ok \
   || ergebnis tabelle_zweimal_ladbar fail
@@ -147,6 +208,13 @@ erwartet_ja udp53_kommt_an udp_angekommen /tmp/udp53.log 68
 # DNS-Clients nehmen beliebige Quellports
 udp_senden 40001 $HOTSPOT_IP 53
 erwartet_ja udp53_anderer_quellport_kommt_an udp_angekommen /tmp/udp53.log 40001
+# Absender-Sperre: aus dem Hotspot-Netz ueber haus0 oder die Bridge (an deren eigene Adresse) kommt nichts durch; ueber wlan0
+# und lo bleibt es unberuehrt; https aus dem Hotspot bekommt weiterhin den Reset
+erwartet_nein absender_ueber_haus0_nicht steigt_nach haus falsch_haus
+erwartet_nein absender_ueber_bridge_nicht steigt_nach bridge falsch_bridge
+erwartet_ja absender_ueber_wlan0_kommt_durch steigt_nach wlan udp_senden 68 $HOTSPOT_IP 67
+erwartet_ja absender_ueber_lo_bleibt_unberuehrt steigt_nach lokal falsch_lokal
+erwartet_ja tcp443_aus_dem_hotspot_bekommt_reset phone timeout 6 python3 /tmp/probe.py reset $HOTSPOT_IP 443
 erwartet_nein tcp22_nicht tcp_von_phone $HOTSPOT_IP 22
 erwartet_nein mqtt_nicht tcp_von_phone $HOTSPOT_IP 1883
 erwartet_nein container_direkt_nicht tcp_von_phone "$RUNTIME_IP" 8080

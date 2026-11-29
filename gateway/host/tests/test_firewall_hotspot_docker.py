@@ -30,6 +30,11 @@ PRUEFUNGEN = [
     # IPv6 am Hotspot (Auflage Planung 2026-11-28): ohne Tabelle offen, mit Tabelle verworfen, danach wie zuvor;
     # dazu der Bus-Container direkt (Weiterleitung in ein Docker-Netz)
     "kontrolle_ipv6_tcp22_ohne_tabelle_offen", "ipv6_tcp22_nicht", "bus_direkt_nicht", "nach_loeschen_ipv6_wie_zuvor",
+    # Absender aus dem Hotspot-Netz: nur ueber wlan0 (und lo); ueber haus0 (eth0-Ersatz) und eine Bridge mit eigener Adresse
+    # verworfen; ohne die Tabelle kommen die gefaelschten Pakete an (Kontrollen); https aus dem Hotspot bekommt den Reset
+    "kontrolle_absender_ueber_haus0_ohne_tabelle_zaehlt", "kontrolle_absender_ueber_bridge_ohne_tabelle_zaehlt",
+    "kontrolle_absender_ueber_lo_ohne_tabelle_zaehlt", "absender_ueber_haus0_nicht", "absender_ueber_bridge_nicht",
+    "absender_ueber_wlan0_kommt_durch", "absender_ueber_lo_bleibt_unberuehrt", "tcp443_aus_dem_hotspot_bekommt_reset",
 ]
 
 

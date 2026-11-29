@@ -24,7 +24,32 @@ def test_scan_schickt_art_scan_und_gibt_den_zustand_zurueck(ordner, wlan_host):
     s = wlan_host(gut())
     ergebnis = client(ordner).scan()
     assert json.loads(s.anfragen[0]) == {"art": "scan"}
-    assert ergebnis == Ergebnis(True, None, HostZustand(("Eins", "Zwei"), "hotspot", None, False))
+    assert ergebnis == Ergebnis(True, None, HostZustand(("Eins", "Zwei"), "hotspot", None, False, True))
+
+
+def test_zustand_schickt_art_zustand_und_gibt_den_zustand_zurueck(ordner, wlan_host):
+    s = wlan_host(gut())
+    ergebnis = client(ordner).zustand()
+    assert json.loads(s.anfragen[0]) == {"art": "zustand"}
+    assert ergebnis == Ergebnis(True, None, HostZustand(("Eins", "Zwei"), "hotspot", None, False, True))
+
+
+def test_hotspot_aktiv_ist_das_ist_des_hosts_und_fehlt_es_gilt_es_als_falsch(ordner, wlan_host):
+    wlan_host(gut(hotspot_aktiv=False))
+    ergebnis = client(ordner).zustand()
+    assert ergebnis.ok and ergebnis.zustand.funk == "hotspot" and ergebnis.zustand.hotspot_aktiv is False
+
+
+def test_fehlt_hotspot_aktiv_in_der_antwort_gilt_es_als_falsch(ordner, wlan_host):
+    roh = {k: v for k, v in GUTER_ZUSTAND.items() if k != "hotspot_aktiv"}
+    wlan_host(lambda zeile: json.dumps({"ok": True, "zustand": roh}).encode() + b"\n")
+    ergebnis = client(ordner).zustand()
+    assert ergebnis.ok and ergebnis.zustand.funk == "hotspot" and ergebnis.zustand.hotspot_aktiv is False
+
+
+def test_hotspot_aktiv_kein_bool_ist_eine_ungueltige_antwort(ordner, wlan_host):
+    wlan_host(gut(hotspot_aktiv=1))
+    assert client(ordner).zustand() == Ergebnis(False, HOST_NICHT_ERREICHBAR, HostZustand((), None, None, False))
 
 
 def test_speichern_schickt_ssid_und_passwort(ordner, wlan_host):
@@ -61,6 +86,7 @@ def test_die_fristen_je_art_decken_den_scan_und_halten_den_rest_kurz():
     for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN, wlan_uebergabe.ART_UEBERNAHME_FEHLER):
         assert wlan_uebergabe.FRISTEN_S[art] <= 5.0
     assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_SCAN] == wlan_uebergabe.FRIST_SCAN_S
+    assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_ZUSTAND] == wlan_uebergabe.FRIST_ZUSTAND_S <= 2.0
 
 
 def test_verbinden_kehrt_sofort_zurueck_und_haengt_nicht_am_versuch(ordner, wlan_host):
