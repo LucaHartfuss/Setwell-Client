@@ -384,9 +384,11 @@ class FunkAnbindung:
             try:
                 prozess.kill()
                 prozess.wait(BEENDEN_FRIST_S)
-            except OSError:
+            except OSError as fehler:
+                log.error("Prozess nicht beendet: %s", type(fehler).__name__)
                 return False
-        except OSError:
+        except OSError as fehler:  # z. B. PermissionError ohne CAP_KILL (dnsmasq laeuft dann als nobody)
+            log.error("Prozess nicht beendet: %s", type(fehler).__name__)
             return False
         return prozess.poll() is not None
 

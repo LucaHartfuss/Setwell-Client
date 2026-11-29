@@ -172,7 +172,9 @@ def test_der_wlan_dienst_hat_genau_die_noetigen_faehigkeiten():
     erlaubt = {"CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"}
     # dnsmasq gibt nach dem Start die Rechte ab (user/group nobody): dafuer SETUID/SETGID im Bounding-Set, aber nicht
     # ambient (der Dienst laeuft als root und behaelt sie dort nur fuer diesen Wechsel nach unten).
-    assert set(wlan["CapabilityBoundingSet"]) == erlaubt | {"CAP_SETUID", "CAP_SETGID"}
+    # CAP_KILL: der Dienst muss dnsmasq (dann uid nobody) beim Schliessen beenden koennen; ohne blieb dnsmasq im Labor
+    # 2026-11-29 stehen und jeder Verbindungsversuch scheiterte.
+    assert set(wlan["CapabilityBoundingSet"]) == erlaubt | {"CAP_SETUID", "CAP_SETGID", "CAP_KILL"}
     assert set(wlan["AmbientCapabilities"]) == erlaubt
     assert wlan["NoNewPrivileges"] == ["yes"]  # ein Wechsel nach unten bleibt erlaubt
     # Netlink, Paket-Sockets und /dev/rfkill braucht der Funk: diese Haertungen wuerden ihn lahmlegen.
