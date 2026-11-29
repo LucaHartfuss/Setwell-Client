@@ -62,6 +62,10 @@ SSID_MAX_BYTES = 32
 # Host-Paket nicht, ein Vertragstest im Host-Testordner haelt beide gleich.
 HOTSPOT_ADRESSE = "10.213.47.1/24"
 HOTSPOT_NETZ = ipaddress.ip_interface(HOTSPOT_ADRESSE).network
+# Bereich, aus dem der Hotspot Adressen vergibt (Kopie von DHCP_VON/DHCP_BIS im Host, gleiche Rechnung ab Netzadresse);
+# ein Vertragstest im Host-Testordner haelt beide gleich.
+HOTSPOT_DHCP_VON = HOTSPOT_NETZ.network_address + 10
+HOTSPOT_DHCP_BIS = HOTSPOT_NETZ.network_address + 50
 # Ziel der Umleitung fuer Anfragen aus dem Hotspot mit fremdem Host (Erkennungsabfragen von Handys und Browsern, deren Namen
 # der Hotspot-DNS auf das Geraet leitet): nur die Adresse des Geraets, nie ein Wert aus der Anfrage.
 UMLEITUNG = f"http://{ipaddress.ip_interface(HOTSPOT_ADRESSE).ip}/"
@@ -400,6 +404,7 @@ class WlanAnschluss(Protocol):
     """Was die Geraeteseite vom WLAN-Client (`wlan_uebergabe.WlanUebergabe`) braucht."""
 
     def scan(self) -> Ergebnis: ...
+    def zustand(self) -> Ergebnis: ...
     def speichern(self, ssid: str, passwort: str) -> Ergebnis: ...
     def verbinden(self) -> Ergebnis: ...
 

@@ -138,6 +138,16 @@ def test_scan_liefert_netzliste_und_zustand(uebergabe, funk):
     assert funk.aufrufe == ["scan"]
 
 
+def test_zustand_antwortet_ohne_offenes_fenster_mit_dem_funk_und_ruehrt_den_funk_nicht_an(funk):
+    u = Uebergabe(funk)
+    assert anfrage(u, art="zustand")["zustand"]["funk"] is None
+    u.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    antwort = anfrage(u, art="zustand")
+    assert antwort["ok"] is True and "grund" not in antwort
+    assert antwort["zustand"] == {"netze": [], "funk": wlan.FUNK_CLIENT, "verbindungsfehler": None, "kandidat": False}
+    assert funk.aufrufe == []
+
+
 def test_scan_bereinigt_die_netzliste(funk):
     funk.netze = ["gut", "gut", "", "x" * 33, "tab\t", "ä" * 16, 7, "z"] + [f"n{i}" for i in range(100)]
     u = Uebergabe(funk)

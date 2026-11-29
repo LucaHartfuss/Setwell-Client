@@ -7,6 +7,7 @@ Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilen
 `ok`, bei `ok: false` dem `grund` und immer dem `zustand` fuer die Geraeteseite (`netze` aus dem letzten Scan, `funk`,
 `verbindungsfehler` (auch `funk_fehler`, wenn der Versuch am Funk nicht zustande kam), `kandidat`). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
+- `zustand`: nur den Zustand lesen; ohne Funkaktion und auch ohne offenes Fenster (immer `ok`).
 - `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
 - `verbinden`: den Kandidaten verwenden (Funk-Anbindung startet den Versuch). Das gespeicherte Profil ersetzt der Host erst
@@ -41,6 +42,7 @@ LESE_FRIST_S = 2.0  # eine Anfrage muss in dieser Zeit vollstaendig sein
 SOCKET_MODUS = 0o660
 
 ART_SCAN = "scan"
+ART_ZUSTAND = "zustand"
 ART_SPEICHERN = "speichern"
 ART_VERBINDEN = "verbinden"
 ART_UEBERNAHME_FEHLER = "uebernahme_fehler"
@@ -184,7 +186,8 @@ class Uebergabe:
             log.warning("Anfrage abgelehnt: kein gueltiges JSON-Objekt")
             return self.ablehnen("anfrage_ungueltig")
         art = anfrage.get("art")
-        behandlung = {ART_SCAN: self._scan, ART_SPEICHERN: self._speichern, ART_VERBINDEN: self._verbinden,
+        behandlung = {ART_SCAN: self._scan, ART_ZUSTAND: self._nur_zustand, ART_SPEICHERN: self._speichern,
+                      ART_VERBINDEN: self._verbinden,
                       ART_UEBERNAHME_FEHLER: self._uebernahme_fehler_melden}.get(art) if isinstance(art, str) else None
         if behandlung is None:
             log.warning("Anfrage abgelehnt: Art unbekannt")
@@ -197,6 +200,9 @@ class Uebergabe:
         return self.ablehnen(grund)
 
     # Jede Behandlung liefert None (angenommen) oder den Grund der Ablehnung.
+
+    def _nur_zustand(self, _anfrage: dict) -> str | None:
+        return None
 
     def _scan(self, _anfrage: dict) -> str | None:
         if not self._fenster:

@@ -27,6 +27,13 @@ def test_scan_schickt_art_scan_und_gibt_den_zustand_zurueck(ordner, wlan_host):
     assert ergebnis == Ergebnis(True, None, HostZustand(("Eins", "Zwei"), "hotspot", None, False))
 
 
+def test_zustand_schickt_art_zustand_und_gibt_den_zustand_zurueck(ordner, wlan_host):
+    s = wlan_host(gut())
+    ergebnis = client(ordner).zustand()
+    assert json.loads(s.anfragen[0]) == {"art": "zustand"}
+    assert ergebnis == Ergebnis(True, None, HostZustand(("Eins", "Zwei"), "hotspot", None, False))
+
+
 def test_speichern_schickt_ssid_und_passwort(ordner, wlan_host):
     s = wlan_host(gut(kandidat=True))
     ergebnis = client(ordner).speichern("Heimnetz", PASSWORT)
@@ -61,6 +68,7 @@ def test_die_fristen_je_art_decken_den_scan_und_halten_den_rest_kurz():
     for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN, wlan_uebergabe.ART_UEBERNAHME_FEHLER):
         assert wlan_uebergabe.FRISTEN_S[art] <= 5.0
     assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_SCAN] == wlan_uebergabe.FRIST_SCAN_S
+    assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_ZUSTAND] == wlan_uebergabe.FRIST_ZUSTAND_S <= 2.0
 
 
 def test_verbinden_kehrt_sofort_zurueck_und_haengt_nicht_am_versuch(ordner, wlan_host):
