@@ -12,16 +12,19 @@ Geheimnisse: die Passphrase des Heim-WLANs steht nur im iwd-Profil (0600), der P
 (0600). Beides erscheint nie in Argumenten, Log oder Ausnahmetexten; Ausnahmen haben feste Texte, das Log nennt weder
 SSID noch Passwort.
 
-Ablauf von `verbinden`: gespeicherte Profile sichern, Kandidat schreiben, Hotspot schliessen (falls offen), mit `iwctl`
-verbinden, auf eine IPv4-Adresse an `wlan0` warten. Misserfolg: Kandidat weg, Altprofile zurueck; das Ergebnis liefert
-`ergebnis_abholen` (`wlan.VERSUCH_*`) fuer die Zeitsteuerung. Erst `profil_ersetzen` (nach bestaetigtem Erfolg) gibt die
-Sicherung auf."""
+Ablauf von `verbinden`: gespeicherte Profile in `<iwd>/.sicherung` kopieren (Ordner 0700, dauerhaft, nicht in `/run`),
+erst dann die Originale loeschen und den Kandidaten schreiben, Hotspot schliessen (falls offen), mit `iwctl` verbinden,
+auf eine IPv4-Adresse an `wlan0` warten. Erfolg: Kandidat bleibt, Ordner weg. Misserfolg: Kandidat weg, Altprofile
+zurueck, Ordner weg; das Ergebnis liefert `ergebnis_abholen` (`wlan.VERSUCH_*`) fuer die Zeitsteuerung. Der Ordner
+`.sicherung` heisst: ein Versuch laeuft oder wurde unterbrochen (Stromausfall); `profile_zurueckspielen` stellt dann beim
+Start den Altstand her."""
 import contextlib
 import ipaddress
 import logging
 import os
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -55,6 +58,9 @@ ADRESSE_FRIST_S = 20.0  # Verbindung steht bis IPv4 an wlan0
 SCAN_WARTEN_S = 3.0  # nach dem Scan-Auftrag, bis iwd Ergebnisse hat
 HOSTAPD_SSID_MAX = 32
 PMK_HEX = 64
+SICHERUNG = ".sicherung"  # Ordner im iwd-Ordner; iwd laedt nur Profile direkt im Ordner, nie diesen
+SICHERUNG_BAU = ".sicherung.neu"  # waehrend des Kopierens; erst der fertige Ordner heisst SICHERUNG
+PROFIL_ENDUNGEN = (".psk", ".open", ".8021x")
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _NETZZEILE = re.compile(r"^\s*(?:>\s+)?(.+?)\s{2,}(?:open|psk|8021x|wep)\s+\S+\s*$")
@@ -62,6 +68,15 @@ _IW_SSID = re.compile(r"^\s*SSID:\s?(.*)$")
 _IW_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|(.)", re.DOTALL)
 _HEX = frozenset("0123456789abcdefABCDEF")
 _IWD_ROH = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- ")
+
+
+def _iwd_maskiert(passwort: str) -> str:
+    """Passphrase fuer eine iwd-Profildatei (ELL wertet Escapes aus): `\\` wird `\\\\`, fuehrende und nachgestellte
+    Leerzeichen werden `\\s` (sonst schneidet der Leser sie ab)."""
+    text = passwort.replace("\\", "\\\\")
+    vorn = len(text) - len(text.lstrip(" "))
+    hinten = 0 if vorn == len(text) else len(text) - len(text.rstrip(" "))
+    return "\\s" * vorn + text[vorn:len(text) - hinten] + "\\s" * hinten
 
 
 class Prozess(Protocol):
@@ -407,18 +422,25 @@ class FunkAnbindung:
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
         self._ergebnis = None
-        self._sichern()
         try:
+            self.profile_zurueckspielen()  # Rest eines frueheren Versuchs zuerst auf den Altstand
+            self._sichern()
             self._profil_schreiben(ssid, passwort)
             if self.hotspot_offen:
                 self.hotspot_schliessen()
             ergebnis = self._versuch(ssid)
         except Exception:
-            self._wiederherstellen(ssid)
+            with contextlib.suppress(OSError):  # bleibt der Ordner, spielt ihn der naechste Start oder Versuch zurueck
+                self.profile_zurueckspielen()
             log.error("Verbindungsversuch nicht moeglich")
             raise OSError("Verbindungsversuch nicht moeglich") from None
-        if ergebnis != wlan.VERSUCH_ERFOLG:
-            self._wiederherstellen(ssid)
+        try:
+            if ergebnis != wlan.VERSUCH_ERFOLG:
+                self.profile_zurueckspielen()
+            else:
+                self._sicherung_leeren()  # der Kandidat bleibt, die Altprofile sind bewusst ersetzt
+        except OSError:
+            log.error("Sicherung nicht aufgeloest")
         self._ergebnis = ergebnis
         log.info("Verbindungsversuch beendet: %s", ergebnis)
 
@@ -438,28 +460,92 @@ class FunkAnbindung:
         if len(passwort) == PMK_HEX:
             inhalt = f"[Security]\nPreSharedKey={passwort.lower()}\n"
         else:
-            inhalt = f"[Security]\nPassphrase={passwort}\n"
+            inhalt = f"[Security]\nPassphrase={_iwd_maskiert(passwort)}\n"
         dateien.schreiben_text(self._iwd / profil_dateiname(ssid), inhalt, modus=dateien.PRIVAT)
 
+    # --- Profilsicherung: `<iwd>/.sicherung` vorhanden = ein Versuch laeuft oder wurde unterbrochen ---
+
+    def _profile(self, ordner: Path) -> list[Path]:
+        return sorted(d for endung in PROFIL_ENDUNGEN for d in ordner.glob(f"*{endung}") if d.is_file())
+
+    def _sync(self, ordner: Path) -> None:
+        fd = os.open(ordner, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def _sicherung_leeren(self) -> None:
-        for datei in (self._arbeit / "alt").glob("*"):
-            datei.unlink(missing_ok=True)
+        """Entfernt Sicherung und Rest einer unvollstaendigen Sicherung (der Kandidat und die iwd-Profile bleiben)."""
+        for ordner in (self._iwd / SICHERUNG, self._iwd / SICHERUNG_BAU):
+            if ordner.exists():
+                shutil.rmtree(ordner)
+        if self._iwd.is_dir():
+            self._sync(self._iwd)
 
     def _sichern(self) -> None:
-        self._sicherung_leeren()
-        for datei in self._iwd.glob("*.psk"):
-            dateien.schreiben(self._arbeit / "alt" / datei.name, datei.read_bytes(), modus=dateien.PRIVAT)
-            datei.unlink()
+        """Alle Profile in den Ordner `.sicherung` kopieren (erst unter einem Baunamen, dann atomar umbenannt: der Ordner
+        ist nie unvollstaendig) und danach die Originale loeschen."""
+        bau = self._iwd / SICHERUNG_BAU
+        self._iwd.mkdir(parents=True, exist_ok=True)
+        if bau.exists():
+            shutil.rmtree(bau)
+        bau.mkdir(mode=0o700)
+        os.chmod(bau, 0o700)
+        alt = self._profile(self._iwd)
+        try:
+            for datei in alt:
+                dateien.schreiben(bau / datei.name, datei.read_bytes(), modus=dateien.PRIVAT)
+            self._sync(bau)
+            os.rename(bau, self._iwd / SICHERUNG)
+        except Exception:  # ein Abbruch von aussen (Stromausfall) raeumt nichts auf: der Start spielt zurueck
+            shutil.rmtree(bau, ignore_errors=True)
+            raise
+        self._sync(self._iwd)
+        self._alte_loeschen(alt)
 
-    def _wiederherstellen(self, ssid: str) -> None:
-        with contextlib.suppress(OSError):
-            (self._iwd / profil_dateiname(ssid)).unlink(missing_ok=True)
-        for datei in (self._arbeit / "alt").glob("*"):
+    def _alte_loeschen(self, alt: list[Path]) -> None:
+        for datei in alt:
+            datei.unlink()
+        self._sync(self._iwd)
+
+    def profile_zurueckspielen(self) -> None:
+        """Ist `.sicherung` da: alle Profile loeschen, die nicht in der Sicherung stehen (ein unverifizierter Kandidat),
+        die Sicherung mit Ueberschreiben zurueckspielen, den Ordner loeschen. Sonst tut es nichts. `OSError`, wenn ein
+        Rest bleibt (der Ordner bleibt dann fuer den naechsten Versuch)."""
+        bau = self._iwd / SICHERUNG_BAU
+        if bau.exists():
+            shutil.rmtree(bau)
+        sicherung = self._iwd / SICHERUNG
+        if not sicherung.is_dir():
+            return
+        gesichert = self._profile(sicherung)
+        namen = {d.name for d in gesichert}
+        fehler = False
+        for datei in self._profile(self._iwd):
+            if datei.name not in namen:
+                try:
+                    datei.unlink()
+                except OSError:
+                    fehler = True
+        for datei in gesichert:
             try:
                 dateien.schreiben(self._iwd / datei.name, datei.read_bytes(), modus=dateien.PRIVAT)
-                datei.unlink()
             except OSError:
-                log.error("Altprofil nicht wiederhergestellt")
+                fehler = True
+        if fehler:
+            log.error("Profile nicht vollstaendig zurueckgespielt")
+            raise OSError("Profile nicht zurueckgespielt")
+        self._sicherung_leeren()
+        log.info("Profile zurueckgespielt")
+
+    def hotspot_tabelle_da(self) -> bool:
+        """True, wenn die Firewall-Tabelle des Hotspots geladen ist; ein Fehler oder ein nicht laufendes `nft` heisst fehlt."""
+        try:
+            rc, _ = self._laeufer.ausfuehren(["nft", "list", "table", *NFT_HOTSPOT_TABELLE], BEFEHL_FRIST_S)
+        except OSError:
+            return False
+        return rc == 0
 
     def _versuch(self, ssid: str) -> str:
         if not self._auf_station_warten():

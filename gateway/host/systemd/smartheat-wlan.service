@@ -13,7 +13,7 @@ RestartSec=30
 # Der Uebergabe-Socket entsteht mit der Gruppe des Container-Benutzers (uid/gid 1000): kein chown noetig.
 Group=1000
 # /run/smartheat-wlan: nur der Uebergabe-Socket (in den Container eingehaengt); /run/smartheat-wlan-priv: Arbeitsordner
-# des Funks (Konfigurationen, Leases, Profilsicherungen; der Dienst setzt ihn beim Start auf 0700); /run/smartheat:
+# des Funks (Konfigurationen, Leases; die Profilsicherung liegt dauerhaft in /var/lib/iwd/.sicherung; der Dienst setzt ihn beim Start auf 0700); /run/smartheat:
 # LED-Datei fuer den LED-Dienst. Laufzeitordner sind trotz ProtectSystem=strict beschreibbar.
 RuntimeDirectory=smartheat-wlan smartheat-wlan-priv smartheat
 RuntimeDirectoryPreserve=yes
@@ -21,6 +21,14 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Bewusst nicht: ProtectKernelTunables, ProtectProc, MemoryDenyWriteExecute (hostapd und dnsmasq; erst im Labor pruefen).
 ReadWritePaths=-/run/systemd/network -/var/lib/iwd -@ROOT@/host/wlan
 # Netlink, Paket-Sockets und /dev/rfkill braucht der Funk: darum weder PrivateUsers noch RestrictAddressFamilies
 # noch PrivateDevices.

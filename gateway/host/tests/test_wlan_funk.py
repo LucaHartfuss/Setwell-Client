@@ -6,6 +6,7 @@ import stat
 import sys
 
 import pytest
+from smartheat_core import dateien
 
 from smartheat_host import wlan
 from smartheat_host.wlan_funk import (
@@ -509,15 +510,41 @@ def test_verbinden_schliesst_zuerst_den_offenen_hotspot(funk, laeufer, verlauf):
     assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
 
 
-def test_verbinden_sichert_altprofil_und_ersetzt_es_erst_nach_erfolg(funk, pfade):
+def sicherung(pfade):
+    return pfade["iwd_ordner"] / ".sicherung"
+
+
+def test_verbinden_sichert_altprofile_dauerhaft_im_iwd_ordner_waehrend_des_versuchs(funk, laeufer, pfade):
     pfade["iwd_ordner"].mkdir(parents=True)
     alt = pfade["iwd_ordner"] / "Altnetz.psk"
     alt.write_text("[Security]\nPassphrase=altaltalt\n")
+    (pfade["iwd_ordner"] / "Offen.open").write_text("")
+    beim_verbinden = {}
+
+    def verbinden(argv):
+        beim_verbinden["ordner"] = modus(sicherung(pfade))
+        beim_verbinden["dateien"] = {d.name: (modus(d), d.read_text()) for d in sicherung(pfade).iterdir()}
+        beim_verbinden["iwd"] = sorted(d.name for d in pfade["iwd_ordner"].iterdir() if d.is_file())
+        return 0, ""
+
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID)
+    laeufer.antworten[("iwctl", "station", "wlan0", "connect", SSID)] = verbinden
     funk.verbinden(SSID, PASSWORT)
-    assert (pfade["arbeitsordner"] / "alt" / "Altnetz.psk").exists()  # bis zur Bestaetigung gesichert
+    assert beim_verbinden["ordner"] == 0o700  # Ordner vorhanden = ein Versuch laeuft
+    assert beim_verbinden["dateien"] == {"Altnetz.psk": (0o600, "[Security]\nPassphrase=altaltalt\n"),
+                                         "Offen.open": (0o600, "")}
+    assert beim_verbinden["iwd"] == [profil_dateiname(SSID)]  # nur der Kandidat ist fuer iwd sichtbar
+    assert not list(pfade["arbeitsordner"].glob("alt*"))  # nicht mehr im fluechtigen Arbeitsordner
+
+
+def test_verbinden_erfolg_behaelt_den_kandidaten_und_loescht_die_sicherung(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    (pfade["iwd_ordner"] / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    funk.verbinden(SSID, PASSWORT)
+    assert not sicherung(pfade).exists()
+    assert not (pfade["iwd_ordner"] / "Altnetz.psk").exists()
     funk.profil_ersetzen(SSID, PASSWORT)
-    assert not alt.exists()
-    assert not list((pfade["arbeitsordner"] / "alt").glob("*"))
+    assert sorted(d.name for d in pfade["iwd_ordner"].iterdir()) == [profil_dateiname(SSID)]
     assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
     assert modus(profil(pfade)) == 0o600
 
@@ -532,7 +559,7 @@ def test_verbinden_misserfolg_stellt_das_altprofil_her(funk, laeufer, pfade):
     assert not profil(pfade).exists()
     assert alt.read_text() == "[Security]\nPassphrase=altaltalt\n"
     assert modus(alt) == 0o600
-    assert not list((pfade["arbeitsordner"] / "alt").glob("*"))
+    assert not sicherung(pfade).exists()
 
 
 def test_verbinden_misserfolg_ohne_altprofil_hinterlaesst_nichts(funk, laeufer, pfade):
@@ -578,6 +605,161 @@ def test_verbinden_wenn_der_laeufer_scheitert_wirft_oserror_und_stellt_her(funk,
         funk.verbinden(SSID, PASSWORT)
     assert alt.read_text() == "alt"
     assert not profil(pfade).exists()
+    assert not sicherung(pfade).exists()
+
+
+class Abbruch(BaseException):
+    """Stromausfall oder SIGKILL: kein `except Exception` faengt ihn, es laeuft keine Aufraeumarbeit."""
+
+
+def abbrechen(*_args, **_kwargs):
+    raise Abbruch
+
+
+def unterbrechen(monkeypatch, funk, stelle):
+    monkeypatch.setattr(funk, stelle, abbrechen)
+    with pytest.raises(Abbruch):
+        funk.verbinden(SSID, PASSWORT)
+
+
+def neu_starten(laeufer, pfade):
+    zeit = Zeit()
+    return FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, **pfade)
+
+
+@pytest.mark.parametrize("stelle", ["_alte_loeschen", "_profil_schreiben", "_versuch"],
+                         ids=["nach_kopieren", "nach_loeschen", "nach_kandidat"])
+def test_unterbrochener_versuch_wird_beim_start_zurueckgespielt(funk, laeufer, pfade, monkeypatch, stelle):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    alt = pfade["iwd_ordner"] / "Altnetz.psk"
+    alt.write_text("[Security]\nPassphrase=altaltalt\n")
+    # gleicher Name wie der Altnetz-Kandidat: das Zurueckspielen muss ueberschreiben, nicht nur loeschen
+    gleich = profil(pfade)
+    gleich.write_text("[Security]\nPassphrase=alteSsid1\n")
+    unterbrechen(monkeypatch, funk, stelle)
+    assert sicherung(pfade).is_dir()
+    neu = neu_starten(laeufer, pfade)
+    neu.profile_zurueckspielen()
+    assert alt.read_text() == "[Security]\nPassphrase=altaltalt\n"
+    assert gleich.read_text() == "[Security]\nPassphrase=alteSsid1\n"
+    assert sorted(d.name for d in pfade["iwd_ordner"].iterdir()) == sorted(["Altnetz.psk", gleich.name])
+    assert modus(alt) == 0o600
+
+
+def test_unterbrochenes_kopieren_laesst_die_altprofile_unberuehrt(funk, laeufer, pfade, monkeypatch):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    for name in ("A.psk", "B.psk"):
+        (pfade["iwd_ordner"] / name).write_text(f"alt {name}")
+    echt = dateien.schreiben
+    aufrufe = []
+
+    def zweite_kopie_stirbt(pfad, daten, *, modus):
+        aufrufe.append(pfad)
+        if len(aufrufe) == 2:
+            raise Abbruch
+        echt(pfad, daten, modus=modus)
+
+    monkeypatch.setattr(dateien, "schreiben", zweite_kopie_stirbt)
+    with pytest.raises(Abbruch):
+        funk.verbinden(SSID, PASSWORT)
+    monkeypatch.undo()
+    assert not sicherung(pfade).exists()  # unvollstaendige Sicherung ist nie "der Ordner"
+    neu_starten(laeufer, pfade).profile_zurueckspielen()
+    assert [(d.name, d.read_text()) for d in sorted(pfade["iwd_ordner"].glob("*.psk"))] == [("A.psk", "alt A.psk"),
+                                                                                              ("B.psk", "alt B.psk")]
+    assert not list(pfade["iwd_ordner"].glob(".sicherung*"))
+
+
+def test_fehler_beim_kopieren_laesst_die_altprofile_unberuehrt(funk, pfade, monkeypatch):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    alt = pfade["iwd_ordner"] / "Altnetz.psk"
+    alt.write_text("alt")
+
+    def voll(*_args, **_kwargs):
+        raise OSError("voll")
+
+    monkeypatch.setattr(dateien, "schreiben", voll)
+    with pytest.raises(OSError):
+        funk.verbinden(SSID, PASSWORT)
+    monkeypatch.undo()
+    assert alt.read_text() == "alt"
+    assert sorted(d.name for d in pfade["iwd_ordner"].iterdir()) == ["Altnetz.psk"]
+
+
+def test_zurueckspielen_ohne_sicherung_tut_nichts(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_text("[Security]\nPassphrase=bestaetigt\n")
+    funk.profile_zurueckspielen()
+    assert profil(pfade).read_text() == "[Security]\nPassphrase=bestaetigt\n"
+
+
+def test_zurueckspielen_entfernt_den_unverifizierten_kandidaten_ohne_altprofil(funk, laeufer, pfade, monkeypatch):
+    unterbrechen(monkeypatch, funk, "_versuch")
+    assert profil(pfade).exists()
+    neu_starten(laeufer, pfade).profile_zurueckspielen()
+    assert list(pfade["iwd_ordner"].glob("*")) == []
+
+
+def test_zurueckspielen_mit_restfehler_wirft_oserror_und_behaelt_die_sicherung(funk, laeufer, pfade, monkeypatch):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    (pfade["iwd_ordner"] / "Altnetz.psk").write_text("alt")
+    unterbrechen(monkeypatch, funk, "_versuch")
+    neu = neu_starten(laeufer, pfade)
+    echt = type(profil(pfade)).unlink
+
+    def kandidat_bleibt(self, *args, **kwargs):
+        if self.name == profil_dateiname(SSID):
+            raise PermissionError
+        return echt(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(profil(pfade)), "unlink", kandidat_bleibt)
+    with pytest.raises(OSError):
+        neu.profile_zurueckspielen()
+    assert sicherung(pfade).is_dir()  # der naechste Start versucht es erneut
+
+
+def test_neuer_versuch_nach_unterbrechung_geht_vom_zurueckgespielten_altstand_aus(funk, laeufer, pfade, monkeypatch):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    alt = pfade["iwd_ordner"] / "Altnetz.psk"
+    alt.write_text("alt")
+    unterbrechen(monkeypatch, funk, "_versuch")
+    neu = neu_starten(laeufer, pfade)
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Invalid network name\n")
+    neu.verbinden(SSID, PASSWORT)
+    assert alt.read_text() == "alt"
+    assert not profil(pfade).exists()
+    assert not sicherung(pfade).exists()
+
+
+# --- Hotspot-Tabelle ---
+
+
+def test_hotspot_tabelle_da_liest_die_tabelle(funk, laeufer, verlauf):
+    assert funk.hotspot_tabelle_da() is True
+    assert verlauf == [NFT_PRUEFEN]
+    laeufer.antwort_setzen(*NFT_PRUEFEN[1:], rc=1, ausgabe="Error: No such file or directory\n")
+    assert funk.hotspot_tabelle_da() is False
+
+
+def test_hotspot_tabelle_da_ist_false_wenn_nft_nicht_laeuft(funk, laeufer):
+    laeufer.ausnahme = FileNotFoundError("nft")
+    assert funk.hotspot_tabelle_da() is False
+
+
+# --- Passphrase im iwd-Profil: ELL-Escapes ---
+
+
+@pytest.mark.parametrize("passwort, erwartet", [
+    ("a\\bcdefgh", "a\\\\bcdefgh"),
+    (" xxxxxxx", "\\sxxxxxxx"),
+    ("xxxxxxx ", "xxxxxxx\\s"),
+    ("  x  yy  ", "\\s\\sx  yy\\s\\s"),
+    ("\\ \\ \\ \\ ", "\\\\ \\\\ \\\\ \\\\\\s"),
+    ("        ", "\\s\\s\\s\\s\\s\\s\\s\\s"),
+])
+def test_passphrase_wird_fuer_iwd_maskiert(funk, pfade, passwort, erwartet):
+    funk.verbinden(SSID, passwort)
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={erwartet}\n"
 
 
 # --- Passwort nie in Log und Ausnahme ---

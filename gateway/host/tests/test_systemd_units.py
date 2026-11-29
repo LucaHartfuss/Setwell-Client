@@ -152,6 +152,13 @@ def test_der_wlan_dienst_ist_gehaertet_und_schreibt_nur_funk_und_uebergabe():
     wlan = _eintraege("smartheat-wlan.service")
     assert wlan["ProtectSystem"] == ["strict"] and wlan["NoNewPrivileges"] == ["yes"]
     assert wlan["ProtectHome"] == ["yes"] and wlan["PrivateTmp"] == ["yes"]
+    for option in ("ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "ProtectClock",
+                   "RestrictSUIDSGID", "RestrictRealtime", "LockPersonality"):
+        assert wlan[option] == ["yes"], option
+    # Bewusst offen, bis das Labor zeigt, dass hostapd und dnsmasq (Kindprozesse des Dienstes) damit laufen:
+    # ProtectKernelTunables, ProtectProc, MemoryDenyWriteExecute.
+    for offen in ("ProtectKernelTunables", "ProtectProc", "MemoryDenyWriteExecute"):
+        assert offen not in wlan
     # host/wlan: nur die Wechseldatei (wlan_dienst.WECHSEL_DATEI), nie host/ selbst (werk.json, status.json)
     assert set(wlan["ReadWritePaths"]) == {"-/run/systemd/network", "-/var/lib/iwd", "-@ROOT@/host/wlan"}
     assert wlan_dienst.WECHSEL_DATEI.startswith("wlan/") and wlan_dienst.WECHSEL_DATEI.count("/") == 1
