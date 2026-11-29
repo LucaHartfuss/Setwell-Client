@@ -51,6 +51,7 @@ DNSMASQ_BEREIT = "started,"  # "dnsmasq: started, version ..." (LC_ALL=C)
 
 BEFEHL_FRIST_S = 20.0
 HOSTAPD_FRIST_S = 15.0  # bis hostapd "AP-ENABLED" meldet
+HOTSPOT_ADRESSE_FRIST_S = 10.0  # nach AP-ENABLED, bis networkd die Hotspot-Adresse an wlan0 gesetzt hat
 BEENDEN_FRIST_S = 5.0  # terminate -> kill
 IWD_BEREIT_FRIST_S = 10.0  # nach dem Start von iwd bis die Station antwortet
 VERBINDEN_FRIST_S = 30.0  # iwctl connect
@@ -282,6 +283,7 @@ class FunkAnbindung:
             self._befehl(["networkctl", "reload"])
             self._prozess = self._laeufer.starten(["hostapd", str(conf)])
             self._auf_bereit_warten(self._prozess, HOSTAPD_BEREIT)
+            self._auf_hotspot_adresse_warten()  # networkd setzt sie erst nach dem Carrier; vorher bindet dnsmasq nicht
             dns_conf = self._arbeit / "dnsmasq.conf"
             dateien.schreiben_text(dns_conf, self._dnsmasq_conf(), modus=dateien.LESBAR)
             self._dns = self._laeufer.starten(["dnsmasq", "--keep-in-foreground", f"--conf-file={dns_conf}"])
@@ -570,6 +572,19 @@ class FunkAnbindung:
             if self._uhr() >= ende:
                 return False
             self._schlafen(1.0)
+
+    def _auf_hotspot_adresse_warten(self) -> None:
+        """Wartet, bis die Hotspot-Adresse an wlan0 steht (Labor: rund 50 ms nach AP-ENABLED); sonst `OSError`."""
+        adresse = str(ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).ip)
+        argv = ["ip", "-4", "-o", "addr", "show", "dev", SCHNITTSTELLE, "to", adresse]
+        ende = self._uhr() + HOTSPOT_ADRESSE_FRIST_S
+        while True:
+            rc, ausgabe = self._laeufer.ausfuehren(argv, BEFEHL_FRIST_S)
+            if rc == 0 and f" inet {adresse}/" in ausgabe:
+                return
+            if self._uhr() >= ende:
+                raise OSError("Adresse des Hotspots fehlt an wlan0")
+            self._schlafen(0.2)
 
     def _auf_adresse_warten(self) -> bool:
         ende = self._uhr() + ADRESSE_FRIST_S

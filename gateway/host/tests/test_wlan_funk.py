@@ -26,6 +26,8 @@ NFT_PRUEFEN = ("ausfuehren", "nft", "list", "table", "inet", "smartheat_hotspot"
 NFT_LOESCHEN = ("ausfuehren", "nft", "delete", "table", "inet", "smartheat_hotspot")
 IWD_START = ("ausfuehren", "systemctl", "start", "iwd")
 GEHEIM = (PASSWORT, PMK)
+HOTSPOT_ADRESSE_ABFRAGE = ("ip", "-4", "-o", "addr", "show", "dev", "wlan0", "to", "10.213.47.1")
+HOTSPOT_ADRESSE_DA = "3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\n"
 
 
 class ProzessAttrappe:
@@ -113,6 +115,7 @@ def verlauf():
 def laeufer(verlauf):
     obj = LaeuferAttrappe(verlauf)
     obj.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="3: wlan0 inet 192.168.2.31/24 brd x\n")
+    obj.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe=HOTSPOT_ADRESSE_DA)
     return obj
 
 
@@ -182,6 +185,28 @@ def test_oeffnen_startet_dnsmasq_nach_adresse_und_hostapd(funk, verlauf):
     funk.hotspot_oeffnen(WERK_SSID, PMK)
     assert index(verlauf, "ausfuehren", "networkctl", "reload") < index(verlauf, "starten", "hostapd")
     assert index(verlauf, "starten", "hostapd") < index(verlauf, "starten", "dnsmasq")
+
+
+def test_oeffnen_wartet_vor_dnsmasq_auf_die_hotspot_adresse(funk, laeufer, verlauf):
+    # Labor 2026-11-29: networkd setzt die Adresse erst nach dem Carrier, dnsmasq band 4 ms danach und scheiterte.
+    antworten = iter([(0, ""), (0, ""), (0, ""), (0, HOTSPOT_ADRESSE_DA)])
+    laeufer.antworten[HOTSPOT_ADRESSE_ABFRAGE] = lambda argv: next(antworten)
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    abfragen = [i for i, e in enumerate(verlauf) if e[1:] == HOTSPOT_ADRESSE_ABFRAGE]
+    assert len(abfragen) == 4
+    assert index(verlauf, "starten", "hostapd") < abfragen[0]
+    assert abfragen[-1] < index(verlauf, "starten", "dnsmasq")
+    assert funk.hotspot_offen
+
+
+def test_oeffnen_ohne_hotspot_adresse_startet_kein_dnsmasq_und_nimmt_zurueck(funk, laeufer, verlauf, pfade):
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")
+    with pytest.raises(OSError):
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert ["dnsmasq"] not in [a[:1] for a in laeufer.gestartet]
+    assert "terminate" in laeufer.prozess.ereignisse
+    assert not funk.hotspot_offen and not pfade["networkd_datei"].exists()
+    assert verlauf[-1] == IWD_START
 
 
 def test_oeffnen_scheitert_wenn_dnsmasq_nicht_bereit_wird_und_nimmt_alles_zurueck(funk, laeufer, verlauf, pfade):
