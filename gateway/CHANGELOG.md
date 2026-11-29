@@ -6,6 +6,8 @@
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
   Im offenen Hotspot entfällt die zweite Anmeldung an der Geräteseite (der Beitritt verlangt das Etikett-Passwort schon);
   die Firewall verwirft dafür gefälschte Absender aus dem Hotspot-Netz an jeder anderen Schnittstelle.
+  Der Hotspot öffnet von selbst nach einem Zeitplan (nie mit Kabel, nie während eines Probestarts), der DNS-Dienst und die
+  Captive-Portal-Option des Hotspots führen Handys zur Geräteseite, und ein Fehler beim Verbinden öffnet ihn für 10 Minuten neu.
 
 - Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
   den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann
@@ -52,7 +54,7 @@
   Kreiszustand `in_betrieb` gilt als `testphase_ohne`; Kaelteschutz und Notfall-Boost loesen aus, schreiben aber nichts
   und melden je Ausloesung einmal `meldung.kaelteschutz_ohne_eingriff` (rot). Das `hello` traegt die Faehigkeit
   `nur_lesen` ohne `kaelteschutz` und `programm`, je Start geht einmal die Info `meldung.nur_lesen`. Die Rueckstellung
-  meldet `zurueckgesetzt: false`, der Werksreset `ursprungswerte: false`. Ein Test-Image ohne Sperre entsteht nur ueber
+  meldet `zurueckgesetzt: false`. Ein Test-Image ohne Sperre entsteht nur ueber
   ein Bau-Argument; die Pruefung vor dem Signieren verlangt die Sperre im fertigen Image.
 
 - Erstes Release mit der echten Release-Root im Schluesselbund (statt des Platzhalters): das Geraet nimmt Updates an,
@@ -82,7 +84,7 @@
   oeffentlichen Schluessel.
 
 - Der Uebernahme-Code hat 16 Zeichen (80 Bit) statt 12 und gilt am Gateway 1 Stunde; eine vorhandene Datei mit dem alten
-  Code wird beim Start durch einen neuen ersetzt. Das Code-Fenster nach dem Knopfdruck bleibt bei 15 Minuten.
+  Code wird beim Start durch einen neuen ersetzt. Das Code-Fenster nach „Code anzeigen“ bleibt bei 15 Minuten.
 
 - Die LAN-Seite zeigt bei uebernommenem Geraet die Zeile „uebernommen“ mit der maskierten Adresse des Kontos
   (`a***@e***.com`), sobald der Server sie kennt. Der LED-Zustand `wartet_auf_einrichtung` blinkt jetzt gleichmaessig
