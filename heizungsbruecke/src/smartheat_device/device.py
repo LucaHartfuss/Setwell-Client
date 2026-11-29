@@ -1162,6 +1162,13 @@ class Device:
                 return self._anhaengig
             return self.identity.claim_code if self._code_angenommen else None
 
+    @property
+    def code_angenommen(self) -> bool:
+        """Wahr nur, wenn der Server den Hash des Codes angenommen hat: ohne Fehlergrund, ohne anhaengigen Code (dessen
+        Hash der Server noch nicht kennt). Aus jedem Thread lesbar."""
+        with self._code_sperre:
+            return self._code_fehler_grund is None and self._anhaengig is None and self._code_angenommen
+
     def _new_claim_code(self, payload: dict) -> commands.Outcome:
         """Befehl new_claim_code (HA und Server): dieselbe Methode wie der Knopfdruck des Gateways."""
         ergebnis = self.neuer_uebernahme_code()

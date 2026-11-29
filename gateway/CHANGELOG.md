@@ -5,6 +5,10 @@
 - Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
 
+- Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (drei mittellange Pulse, dann Pause) erst, wenn
+  der Server den Code angenommen hat, und den Übernahme-Fehler (fünf schnelle Pulse, dann dunkel), wenn der Server ihn
+  abgelehnt hat oder die Frist abgelaufen ist.
+
 - Das Gateway-Image schaltet das WLAN nicht mehr ab, sondern richtet es fuer die Einrichtung ein: `iwd` (Heim-WLAN,
   aktiviert), `hostapd` und `dnsmasq-base` (Hotspot; ihre Units bleiben aus, der WLAN-Dienst startet sie selbst), `iw`,
   `wireless-regdb` und `firmware-brcm80211`, Land DE auf der Kernel-Kommandozeile; Profile liegen auf der

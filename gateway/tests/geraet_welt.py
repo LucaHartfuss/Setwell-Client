@@ -27,6 +27,7 @@ class FakeDevice:
         self.code_fehler_grund = None  # "abgelehnt" | "frist_abgelaufen" | None
         self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
         self.uebernahme_code = None  # wie der Geraetekern: kein Code, bis die Geraeteseite einen erzeugen laesst
+        self.code_angenommen = False  # der Server hat den Hash angenommen; ein neuer Code ist erst wieder anhaengig
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
 
@@ -55,6 +56,7 @@ class FakeDevice:
     def anhaengigen_code_erzeugen(self):
         self.code_aufrufe += 1
         self.code_fehler_grund = None
+        self.code_angenommen = False
         self.uebernahme_code = "ABCDEFGHIJKLMNOP" if self.code_aufrufe == 1 else f"CODE{self.code_aufrufe:012d}"
         self.identity.claim_code = self.uebernahme_code
         return self.uebernahme_code

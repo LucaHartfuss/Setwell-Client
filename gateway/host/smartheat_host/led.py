@@ -1,8 +1,10 @@
 """LED des Gateways: spielt je Zustand des Geraetekerns (wire.ZUSTAENDE) ein Muster
 auf der ACT-LED. Zustand aus data/agent_state.json (die Laufzeit schreibt mindestens alle 60 s; der Name stammt aus
 0.5.0); aelter als 5 min oder unlesbar = stoerung. Die Schluessel von PATTERNS sind genau die Zustaende des
-Geraetekerns. Dazu das Muster code_sichtbar (nur am Host), das Vorrang vor dem Zustand hat, solange agent_state.json
-code_fenster meldet."""
+Geraetekerns. Dazu Muster nur am Host, die Vorrang vor dem Zustand haben: code_sichtbar, solange agent_state.json
+code_fenster meldet; im Zustand nicht_uebernommen uebernahme_bereit (code_bereit: der Server hat den Hash des Codes
+angenommen) und uebernahme_fehler (code_fehler: abgelehnt oder Frist abgelaufen, geht vor bereit); hotspot_offen vor
+allen. Vorrang: hotspot_offen > uebernahme_fehler > uebernahme_bereit > code_sichtbar > Zustand."""
 import os
 import signal
 import time
@@ -32,7 +34,14 @@ CODE_SICHTBAR: tuple[tuple[bool, float], ...] = ((True, 0.2), (False, 0.8))
 # Hotspot der WLAN-Einrichtung offen: zwei Blitze, dann eine lange Pause. Es hat Vorrang vor jedem anderen Muster,
 # weil der Kunde dann das Heimnetz am Handy auswaehlen muss.
 HOTSPOT_OFFEN: tuple[tuple[bool, float], ...] = ((True, 0.3), (False, 0.3), (True, 0.3), (False, 1.1))
-MUSTER = {**PATTERNS, "code_sichtbar": CODE_SICHTBAR, "hotspot_offen": HOTSPOT_OFFEN}
+# Bereit zur Uebernahme (der Server hat den Hash des Codes angenommen): drei mittellange Pulse (0,4 s), dann Pause. Anders
+# als die drei kurzen Pulse (0,15 s) von stoerung; beide nur im Zustand nicht_uebernommen.
+UEBERNAHME_BEREIT: tuple[tuple[bool, float], ...] = ((True, 0.4), (False, 0.2)) * 2 + ((True, 0.4), (False, 1.4))
+# Uebernahme-Fehler (der Server hat den Code abgelehnt oder die Frist ist abgelaufen): fuenf schnelle Pulse (0,1 s), dann
+# etwa eine Sekunde dunkel; anders als das dauernde Flackern von startet und die drei Pulse von stoerung.
+UEBERNAHME_FEHLER: tuple[tuple[bool, float], ...] = ((True, 0.1), (False, 0.1)) * 4 + ((True, 0.1), (False, 1.1))
+MUSTER = {**PATTERNS, "code_sichtbar": CODE_SICHTBAR, "hotspot_offen": HOTSPOT_OFFEN,
+          "uebernahme_bereit": UEBERNAHME_BEREIT, "uebernahme_fehler": UEBERNAHME_FEHLER}
 # Der WLAN-Dienst schreibt `{"hotspot_offen": bool}` mindestens alle 20 s; eine Datei, die laenger als 60 s liegt, gilt nicht.
 WLAN_DATEI = Path("/run/smartheat/led_wlan.json")
 WLAN_STALE_SECONDS = 60
@@ -50,9 +59,10 @@ def hotspot_offen(path: Path, now: Callable[[], float] = time.time) -> bool:
 
 
 def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei: Path | None = None) -> str:
-    """Zustand des Geraetekerns; veraltete, unlesbare oder unbekannte Angaben zeigen stoerung. Meldet die frische Datei
-    `code_fenster: true`, zeigt die LED code_sichtbar (ein gueltiger Zustand vorausgesetzt). Meldet die frische
-    `wlan_datei` einen offenen Hotspot, zeigt sie hotspot_offen, vor allem anderen."""
+    """Zustand des Geraetekerns; veraltete, unlesbare oder unbekannte Angaben zeigen stoerung. Ein gueltiger, frischer
+    Zustand vorausgesetzt, gilt der Vorrang: hotspot_offen (frische `wlan_datei`, vor allem anderen, auch bei stoerung) >
+    uebernahme_fehler (`code_fehler: true`) > uebernahme_bereit (`code_bereit: true`), beide nur im Zustand
+    nicht_uebernommen > code_sichtbar (`code_fenster: true`) > Zustand."""
     if wlan_datei is not None and hotspot_offen(wlan_datei, now):
         return "hotspot_offen"
     try:
@@ -62,10 +72,16 @@ def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei
         inhalt = lesen.parse_json(data)
         zustand = inhalt.get("zustand")
         fenster = inhalt.get("code_fenster") is True
+        fehler = inhalt.get("code_fehler") is True
+        bereit = inhalt.get("code_bereit") is True
     except (OSError, ValueError, AttributeError):
         return "stoerung"
     if not (isinstance(zustand, str) and zustand in PATTERNS):
         return "stoerung"
+    if zustand == "nicht_uebernommen" and fehler:
+        return "uebernahme_fehler"
+    if zustand == "nicht_uebernommen" and bereit:
+        return "uebernahme_bereit"
     return "code_sichtbar" if fenster else zustand
 
 

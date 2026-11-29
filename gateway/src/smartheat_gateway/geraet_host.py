@@ -17,8 +17,8 @@ Der Uebernahme-Code entsteht nur auf Anforderung der Geraeteseite nach der Anmel
 Seiten-Thread und erzeugt ueber Device.anhaengigen_code_erzeugen einen Code, nie fuer ein uebernommenes oder gesperrtes
 Geraet; binnen 60 s nach der letzten Erzeugung liefert es denselben Code (Device.uebernahme_code). Jeder Aufruf oeffnet das
 Code-Fenster fuer 15 min neu. Fenster und Drossel stehen nur im Speicher (monotone Uhr). Die LED-Datei meldet das offene Fenster
-als code_fenster, dazu uebernommen, code_bereit (ein Code liegt vor, das Geraet ist nicht uebernommen) und code_fehler (der
-Geraetekern nennt einen Fehlergrund). Ein Wechsel auf einen Fehlergrund geht einmal an uebernahme_fehler_melden.
+als code_fenster, dazu uebernommen, code_bereit (der Server hat den Hash des Codes angenommen, das Geraet ist nicht
+uebernommen) und code_fehler (der Geraetekern nennt einen Fehlergrund). Ein Wechsel auf einen Fehlergrund geht einmal an uebernahme_fehler_melden.
 
 Einen Werksreset am Geraet gibt es nicht; die Ursprungswerte setzt nur die Abmeldung (sign_off) zurueck. Das hello traegt die
 Seriennummer aus host/werk.json."""
@@ -358,7 +358,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._code_fehler_melden()
         device = self.device
         uebernommen = self._uebernommen(anzeige)
-        code_bereit = device is not None and device.uebernahme_code is not None and not uebernommen
+        code_bereit = device is not None and device.code_angenommen and not uebernommen
         code_fehler = device is not None and device.code_fehler_grund is not None
         try:
             self._datei.update(anzeige.zustand, self.code_sichtbar(), uebernommen=uebernommen,

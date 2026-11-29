@@ -979,6 +979,45 @@ def test_ein_anhaengiger_code_ruft_das_netz_nicht_und_gilt_sofort(tmp_path):
     assert code != world.device.identity.claim_code
 
 
+def test_code_angenommen_ist_erst_wahr_wenn_der_server_den_hash_kennt(tmp_path):
+    """Anders als uebernahme_code (zeigt auch einen anhaengigen Code) wird code_angenommen erst nach der Annahme wahr
+    und mit einem Fehlergrund oder einem neuen anhaengigen Code wieder falsch."""
+    world = World(tmp_path)
+    assert world.device.code_angenommen is False
+    world.client.script["register"] = [_angenommen(world)]
+    world.device.anhaengigen_code_erzeugen()
+    assert world.device.uebernahme_code is not None and world.device.code_angenommen is False  # anhaengig
+    world.device.schritt()
+    assert world.device.code_angenommen is True
+    world.device.anhaengigen_code_erzeugen()
+    assert world.device.code_angenommen is False  # der neue Code ist wieder anhaengig
+
+
+def test_code_angenommen_ist_nach_einer_ablehnung_falsch(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [bootstrap.Rejected("register: HTTP 400")]
+    world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    assert world.device.code_fehler_grund == "abgelehnt" and world.device.code_angenommen is False
+
+
+def test_code_angenommen_ist_nach_abgelaufener_frist_falsch(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503")] * 100
+    world.device.anhaengigen_code_erzeugen()
+    world.clock.now += device.ANHAENGIG_SEKUNDEN
+    world.device.schritt()
+    assert world.device.code_fehler_grund == "frist_abgelaufen" and world.device.code_angenommen is False
+
+
+def test_code_angenommen_wird_nach_dem_start_mit_der_annahme_des_registrierten_hashs_wahr(tmp_path):
+    world = _welt_nach_neustart(tmp_path, state="nicht_uebernommen")
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    assert world.device.code_angenommen is False
+    world.device.schritt()
+    assert world.device.code_angenommen is True and world.device.uebernahme_code == world.device.identity.claim_code
+
+
 def test_der_anhaengige_code_geht_als_erster_schritt_und_genau_einmal_per_register_hinaus(tmp_path):
     world = World(tmp_path)
     vorher = []

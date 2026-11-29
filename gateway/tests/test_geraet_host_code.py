@@ -77,7 +77,10 @@ def test_der_erste_aufruf_erzeugt_den_code_und_oeffnet_das_fenster(welt):
     assert code == welt.device.uebernahme_code and welt.device.code_aufrufe == 1
     _takt(welt)
     assert welt.host.code_sichtbar() is True
-    assert _datei(welt)["code_fenster"] is True and _datei(welt)["code_bereit"] is True  # sofort, nicht im Minutentakt
+    assert _datei(welt)["code_fenster"] is True and _datei(welt)["code_bereit"] is False  # anhaengig: Server kennt ihn nicht
+    welt.device.code_angenommen = True
+    _takt(welt)
+    assert _datei(welt)["code_bereit"] is True  # sofort nach der Annahme, nicht im Minutentakt
     data = seite(welt.host, welt.device)
     assert data["code"] == welt.device.identity.claim_code and data["geraet"] == welt.device.identity.device_id
     assert "ABCDEFGHIJKLMNOP" in render_html(data)
@@ -218,6 +221,25 @@ def test_ein_scheiternder_rueckruf_stoert_die_anzeige_nicht(tmp_path, clock):
     assert _datei(welt)["code_fehler"] is True
 
 
+# --- code_bereit: erst nach der Annahme durch den Server ---
+
+def test_code_bereit_gilt_erst_nach_der_annahme_und_nicht_bei_einem_uebernommenen_geraet(welt):
+    welt.device.uebernahme_code = "ABCDEFGHIJKLMNOP"  # ein Code liegt vor, der Server kennt den Hash noch nicht
+    _takt(welt)
+    assert _datei(welt)["code_bereit"] is False
+    welt.device.code_angenommen = True
+    _takt(welt)
+    assert _datei(welt)["code_bereit"] is True and _datei(welt)["code_fehler"] is False
+    _takt(welt, _anzeige("regelt", device_state="uebernommen", eingerichtet=True))
+    assert _datei(welt)["code_bereit"] is False  # uebernommen
+
+
+def test_ein_fehlergrund_zeigt_code_fehler_und_nicht_code_bereit(welt):
+    welt.device.code_fehler_grund = "frist_abgelaufen"  # der Geraetekern nimmt dabei code_angenommen zurueck
+    _takt(welt)
+    assert _datei(welt)["code_bereit"] is False and _datei(welt)["code_fehler"] is True
+
+
 # --- Zustandsdatei ---
 
 def test_die_zustandsdatei_traegt_die_drei_felder(tmp_path):
@@ -300,9 +322,11 @@ def test_ein_code_ohne_netz_wird_nach_der_rueckkehr_des_netzes_registriert(data_
         assert code is not None and welt.device.uebernahme_code == code  # sofort gueltig, ohne Netz
         welt.advance(1.0)
         assert server.hashes == [] and welt.device.uebernahme_code == code
+        assert welt.device.code_angenommen is False  # anhaengig: die LED zeigt noch nicht "bereit"
         server.erreichbar = True  # Kabel oder Netz kommt
         welt.advance(bootstrap.RETRY_MAX_SECONDS)
         assert server.hashes == [code] and welt.device.identity.claim_code == code
+        assert welt.device.code_angenommen is True
         assert welt.device.code_fehler_grund is None
         welt.advance(bootstrap.RETRY_MAX_SECONDS)
         assert server.hashes == [code]  # genau einmal

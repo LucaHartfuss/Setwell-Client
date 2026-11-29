@@ -50,7 +50,8 @@ def test_all_patterns_are_pairwise_distinct():
         gleiche.setdefault(muster, set()).add(name)
     doppelt = [namen for namen in gleiche.values() if len(namen) > 1]
     assert doppelt == []
-    assert len(led.MUSTER) == len(led.PATTERNS) + 2  # code_sichtbar und hotspot_offen ueberschreiben keinen Zustand
+    # code_sichtbar, hotspot_offen, uebernahme_bereit und uebernahme_fehler ueberschreiben keinen Zustand
+    assert len(led.MUSTER) == len(led.PATTERNS) + 4
 
 
 def test_stale_unreadable_or_unknown_state_is_stoerung(tmp_path):
@@ -358,6 +359,64 @@ def test_eine_fehlende_oder_kaputte_wlan_datei_aendert_nichts(tmp_path):
     kaputt = tmp_path / "kaputt.json"
     kaputt.write_text("{")
     assert led.state_from_file(state, wlan_datei=kaputt) == "regelt"
+
+
+def _state_uebernahme(tmp_path, zustand="nicht_uebernommen", age=0, **felder):
+    path = tmp_path / "agent_state.json"
+    path.write_text(json.dumps({"zustand": zustand, "seit": "x", "ts": "x", **felder}))
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_die_uebernahme_muster_sind_nur_am_host_und_liegen_in_den_vorgegebenen_zeiten():
+    from smartheat_device import wire
+
+    assert "uebernahme_bereit" not in wire.ZUSTAENDE and "uebernahme_fehler" not in wire.ZUSTAENDE
+    # bereit: drei mittellange Pulse (0,4 s), dann Pause; fehler: fuenf schnelle Pulse (0,1 s), dann eine Sekunde dunkel.
+    assert led.MUSTER["uebernahme_bereit"] == ((True, 0.4), (False, 0.2)) * 2 + ((True, 0.4), (False, 1.4))
+    assert led.MUSTER["uebernahme_fehler"] == ((True, 0.1), (False, 0.1)) * 4 + ((True, 0.1), (False, 1.1))
+    for name in ("uebernahme_bereit", "uebernahme_fehler"):
+        assert sum(sekunden for _, sekunden in led.MUSTER[name]) == pytest.approx(
+            3.0 if name == "uebernahme_bereit" else 2.0)
+
+
+def test_bereit_zur_uebernahme_zeigt_sich_nur_im_zustand_nicht_uebernommen(tmp_path):
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_bereit=True)) == "uebernahme_bereit"
+    for zustand in ("regelt", "startet", "wartet_auf_einrichtung", "keine_verbindung", "gesperrt", "stoerung"):
+        assert led.state_from_file(_state_uebernahme(tmp_path, zustand, code_bereit=True)) == zustand
+
+
+def test_uebernahme_fehler_zeigt_sich_nur_im_zustand_nicht_uebernommen(tmp_path):
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_fehler=True)) == "uebernahme_fehler"
+    for zustand in ("regelt", "startet", "wartet_auf_einrichtung", "keine_verbindung", "gesperrt", "stoerung"):
+        assert led.state_from_file(_state_uebernahme(tmp_path, zustand, code_fehler=True)) == zustand
+
+
+def test_vorrang_hotspot_vor_fehler_vor_bereit_vor_code_sichtbar_vor_zustand(tmp_path):
+    felder = dict(code_fehler=True, code_bereit=True, code_fenster=True)
+    assert led.state_from_file(_state_uebernahme(tmp_path, **felder), wlan_datei=_wlan(tmp_path, True)) == "hotspot_offen"
+    assert led.state_from_file(_state_uebernahme(tmp_path, **felder), wlan_datei=_wlan(tmp_path, False)) \
+        == "uebernahme_fehler"
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_bereit=True, code_fenster=True)) == "uebernahme_bereit"
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_fenster=True)) == "code_sichtbar"
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_bereit=False, code_fehler=False)) == "nicht_uebernommen"
+
+
+@pytest.mark.parametrize("name", ["code_bereit", "code_fehler"])
+@pytest.mark.parametrize("wert", ["ja", 1, None, [True], "true"])
+def test_nur_ein_echtes_true_zeigt_ein_uebernahme_muster(tmp_path, name, wert):
+    assert led.state_from_file(_state_uebernahme(tmp_path, **{name: wert})) == "nicht_uebernommen"
+
+
+def test_ohne_die_felder_zeigt_nicht_uebernommen_wie_bisher(tmp_path):
+    assert led.state_from_file(_state_uebernahme(tmp_path)) == "nicht_uebernommen"
+
+
+@pytest.mark.parametrize("name", ["code_bereit", "code_fehler"])
+def test_eine_veraltete_datei_bleibt_stoerung_auch_mit_uebernahme_feld(tmp_path, name):
+    assert led.state_from_file(_state_uebernahme(tmp_path, age=301, **{name: True})) == "stoerung"
+    assert led.state_from_file(_state_uebernahme(tmp_path, "unbekannt", **{name: True})) == "stoerung"
 
 
 def test_main_liest_die_wlan_datei_unter_run_smartheat(tmp_path, monkeypatch):
