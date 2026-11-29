@@ -33,6 +33,7 @@ class FunkAttrappe:
         self.netze = netze if netze is not None else ["Eins", "Zwei"]
         self.aufrufe = []
         self.scan_fehler = False
+        self.verbinden_fehler = None
 
     def scan(self):
         self.aufrufe.append("scan")
@@ -42,6 +43,8 @@ class FunkAttrappe:
 
     def verbinden(self, ssid, passwort):
         self.aufrufe.append(("verbinden", ssid, passwort))
+        if self.verbinden_fehler is not None:
+            raise self.verbinden_fehler
 
     def profil_ersetzen(self, ssid, passwort):
         self.aufrufe.append(("profil_ersetzen", ssid, passwort))
@@ -214,6 +217,44 @@ def test_funk_fehler_beim_verbinden_erscheint_nicht_als_antwort_und_das_fenster_
     uebergabe.entscheidung_melden(entscheidung())  # der Dienst oeffnet den Hotspot neu
     assert anfrage(uebergabe, art="scan")["ok"] is True
     assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["ok"] is True
+
+
+def _scheitern_lassen(uebergabe, funk):
+    funk.verbinden_fehler = OSError("kein Funk")
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    assert anfrage(uebergabe, art="verbinden")["ok"] is True
+    assert uebergabe.versuch_steht_an is True
+    uebergabe.versuch_ausfuehren()
+    assert uebergabe.versuch_steht_an is False
+
+
+def test_funk_fehler_beim_versuch_erscheint_als_grund_im_zustand(uebergabe, funk):
+    _scheitern_lassen(uebergabe, funk)
+    uebergabe.entscheidung_melden(entscheidung())  # die Entscheidung kennt keinen Fehler: der Funk antwortete nicht
+    assert anfrage(uebergabe, art="scan")["zustand"]["verbindungsfehler"] == "funk_fehler"
+
+
+def test_ein_eigener_fehler_der_entscheidung_geht_dem_funk_fehler_vor(uebergabe, funk):
+    _scheitern_lassen(uebergabe, funk)
+    uebergabe.entscheidung_melden(entscheidung(fehler=wlan.VERSUCH_NETZ_FEHLT))
+    assert anfrage(uebergabe, art="scan")["zustand"]["verbindungsfehler"] == "netz_fehlt"
+
+
+def test_ein_neuer_versuch_loescht_den_funk_fehler(uebergabe, funk):
+    _scheitern_lassen(uebergabe, funk)
+    uebergabe.entscheidung_melden(entscheidung())
+    funk.verbinden_fehler = None
+    assert anfrage(uebergabe, art="verbinden")["zustand"]["verbindungsfehler"] is None
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="scan")["zustand"]["verbindungsfehler"] is None
+
+
+def test_ein_ersetztes_profil_loescht_den_funk_fehler(uebergabe, funk):
+    _scheitern_lassen(uebergabe, funk)
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT))
+    assert anfrage(uebergabe, art="scan")["zustand"]["verbindungsfehler"] is None
 
 
 def test_profil_wird_erst_nach_erfolg_ersetzt(uebergabe, funk):

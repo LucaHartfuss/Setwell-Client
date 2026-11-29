@@ -44,6 +44,10 @@ class FunkAttrappe:
         self.verbinden_aufrufe = 0
         self.profile = []
         self.wlan_adresse = False
+        self.tabelle = True
+        self.zurueckgespielt = 0
+        self.zurueckspielen_fehler = None
+        self.ereignisse = []
 
     @property
     def hotspot_offen(self):
@@ -60,9 +64,19 @@ class FunkAttrappe:
         self.oeffnen_aufrufe.append((ssid, pmk_hex))
         if self.oeffnen_fehler is not None:
             raise self.oeffnen_fehler
-        self.offen, self.lebt, self.iwd_laeuft = True, True, False
+        self.offen, self.lebt, self.iwd_laeuft, self.tabelle = True, True, False, True
+
+    def hotspot_tabelle_da(self):
+        return self.tabelle
+
+    def profile_zurueckspielen(self):
+        self.ereignisse.append("zurueckspielen")
+        self.zurueckgespielt += 1
+        if self.zurueckspielen_fehler is not None:
+            raise self.zurueckspielen_fehler
 
     def hotspot_schliessen_still(self):
+        self.ereignisse.append("schliessen")
         self.schliessen_aufrufe += 1
         if not self.schliessen_ok:
             self.offen = False  # die Prozesse sind weg, ein spaeterer Schritt scheiterte
@@ -113,6 +127,7 @@ class Welt:
         self.kabel = []
         self.wlan = []
         self.uebernommen = False
+        self.ausdruecklich = None  # None: wie `uebernommen`; sonst das ausdrueckliche `true` der frischen Datei
         self.probestart = False
         self.gespeichert = False
         self.werk = WERK
@@ -123,7 +138,9 @@ class Welt:
         self.uebergabe = Uebergabe(self.funk)
         self.dienst = Dienst(
             funk=self.funk, uebergabe=self.uebergabe, server=self.server, adressen=self._adressen,
-            uebernommen=lambda: self.uebernommen, probestart=lambda: self.probestart, werk=lambda: self.werk,
+            uebernommen=lambda: self.uebernommen,
+            uebernommen_ausdruecklich=lambda: self.uebernommen if self.ausdruecklich is None else self.ausdruecklich,
+            probestart=lambda: self.probestart, werk=lambda: self.werk,
             profil_gespeichert=lambda: self.gespeichert, led_datei=self.led, wechsel_datei=self.wechsel,
             uhr=lambda: self.t)
 
@@ -544,3 +561,74 @@ def test_ein_schreibfehler_der_wechseldatei_laesst_den_dienst_weiterlaufen(welt,
     assert "Wechseldatei nicht geschrieben: OSError" in caplog.text
     assert not any(geheim in caplog.text for geheim in GEHEIM)
     welt.weiter(1)  # der naechste Takt laeuft
+
+
+def test_ohne_ausdrueckliches_uebernommen_zaehlt_ein_wechsel_nicht(welt):
+    welt.uebernommen, welt.ausdruecklich, welt.gespeichert = True, False, True  # Zweifel an der Datei: im Zweifel uebernommen
+    welt.wlan_wechseln()
+    assert welt.funk.profile == [(SSID, PASSWORT)]
+    assert welt.wechsel_inhalt() is None
+
+
+def test_mit_ausdruecklichem_uebernommen_zaehlt_ein_wechsel(welt):
+    welt.uebernommen, welt.ausdruecklich, welt.gespeichert = True, True, True
+    welt.wlan_wechseln()
+    assert welt.wechsel_inhalt()["zaehler"] == 1
+
+
+# --- Start: Profile zurueckspielen ---
+
+def test_starten_spielt_die_profile_zurueck_bevor_aufgeraeumt_und_der_socket_geoeffnet_wird(welt):
+    welt.server.oeffnen = lambda: welt.funk.ereignisse.append("socket")
+    welt.dienst.starten()
+    assert welt.funk.ereignisse == ["zurueckspielen", "schliessen", "socket"]
+
+
+def test_starten_laeuft_nach_einem_fehler_beim_zurueckspielen_weiter_und_loggt_einen_festen_text(welt, caplog):
+    caplog.set_level(logging.WARNING)
+    welt.funk.zurueckspielen_fehler = OSError(f"kaputt {SSID}")
+    welt.dienst.starten()
+    assert welt.server.geoeffnet == 1 and welt.funk.schliessen_aufrufe == 1
+    assert "Profile nicht zurueckgespielt: OSError" in caplog.text
+    assert not any(geheim in caplog.text for geheim in GEHEIM)
+
+
+# --- Nftables-Tabelle des Hotspots weg ---
+
+def test_fehlt_die_tabelle_des_offenen_hotspots_schliesst_der_dienst_ihn_und_pausiert(welt, caplog):
+    caplog.set_level(logging.INFO)
+    hotspot_oeffnen(welt)
+    welt.funk.tabelle = False
+    welt.weiter(1)
+    assert not welt.funk.offen and welt.funk.schliessen_aufrufe == 1
+    assert "Hotspot ohne Tabelle geschlossen" in caplog.text
+    welt.weiter(OEFFNEN_PAUSE_S - 5)
+    assert len(welt.funk.oeffnen_aufrufe) == 1 and not welt.funk.offen
+    welt.weiter(10)
+    assert len(welt.funk.oeffnen_aufrufe) == 2 and welt.funk.offen
+
+
+def test_ein_geschlossener_hotspot_ohne_tabelle_ist_kein_anlass_zum_schliessen(welt):
+    welt.funk.tabelle = False
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 1  # oeffnen legt die Tabelle an
+
+
+# --- LED vor dem Versuch ---
+
+def test_led_zeigt_den_hotspot_schon_vor_dem_verbindungsversuch_als_zu(welt):
+    hotspot_oeffnen(welt)
+    assert welt.led_inhalt() == {"hotspot_offen": True}
+    gesehen = []
+    echt = welt.funk.verbinden
+
+    def verbinden(ssid, passwort):
+        gesehen.append(welt.led_inhalt())
+        echt(ssid, passwort)
+
+    welt.funk.verbinden = verbinden
+    welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)
+    assert welt.anfrage(art="verbinden")["ok"]
+    welt.weiter(1)
+    assert gesehen == [{"hotspot_offen": False}]

@@ -5,7 +5,7 @@ Passphrase, ein abgeleiteter Schluessel genuegt dort nicht).
 
 Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilenende), eine Zeile JSON als Antwort mit
 `ok`, bei `ok: false` dem `grund` und immer dem `zustand` fuer die Geraeteseite (`netze` aus dem letzten Scan, `funk`,
-`verbindungsfehler`, `kandidat`). Anfragen (`art`):
+`verbindungsfehler` (auch `funk_fehler`, wenn der Versuch am Funk nicht zustande kam), `kandidat`). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
 - `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
@@ -109,6 +109,7 @@ class Uebergabe:
         self._fenster = False
         self._ausstehend: tuple[str, str] | None = None  # "verbinden" angenommen, der Takt des Dienstes fuehrt es aus
         self._versuch_gestartet = False  # angenommen, aber der erste Takt danach hat noch nicht gemeldet
+        self._funk_fehler = False  # der letzte Versuch kam am Funk nicht zustande (kein eigener Grund der Entscheidung)
         self._speichern_zaehler = 0
         self._uebernahme_fehler: str | None = None
 
@@ -125,6 +126,8 @@ class Uebergabe:
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
         self._fenster = hotspot
         self._entscheidung = entscheidung
+        if entscheidung.profil_ersetzen:
+            self._funk_fehler = False
         if entscheidung.profil_ersetzen and self._versuch is not None:
             # Nur das Paar des Versuchs, der gerade gelungen ist, nie ein spaeter gespeicherter Kandidat.
             ssid, passwort = self._versuch
@@ -145,10 +148,18 @@ class Uebergabe:
         grund, self._uebernahme_fehler = self._uebernahme_fehler, None
         return grund
 
+    @property
+    def versuch_steht_an(self) -> bool:
+        """Ein angenommenes "verbinden" wartet auf `versuch_ausfuehren` (der Dienst stellt davor die LED um)."""
+        return self._ausstehend is not None
+
     def _zustand(self) -> dict:
         e = self._entscheidung
+        fehler = e.verbindungsfehler if e else None
+        if fehler is None and self._funk_fehler:
+            fehler = "funk_fehler"
         return {"netze": list(self._netze), "funk": e.funk if e else None,
-                "verbindungsfehler": e.verbindungsfehler if e else None, "kandidat": self._kandidat is not None}
+                "verbindungsfehler": fehler, "kandidat": self._kandidat is not None}
 
     def _antwort(self, ok: bool, grund: str | None = None) -> bytes:
         antwort: dict = {"ok": ok}
@@ -224,12 +235,13 @@ class Uebergabe:
         # Der Funk-Versuch dauert bis zu 90 s: nie im Socket-Handler, sonst laeuft die Frist des Containers ab. Der Takt des
         # Dienstes fuehrt ihn aus (`versuch_ausfuehren`); bis zu dessen Meldung bleibt das Fenster zu (kein zweiter Versuch).
         self._ausstehend = self._kandidat
-        self._fenster, self._versuch_gestartet = False, True
+        self._fenster, self._versuch_gestartet, self._funk_fehler = False, True, False
         return None
 
     def versuch_ausfuehren(self) -> None:
         """Fuehrt einen angenommenen Verbindungsversuch aus (Aufruf des Dienstes am Anfang des Takts, nicht im Socket-Handler).
-        Ein Funk-Fehler ist hier nur ein Log-Eintrag: die Meldung des Takts oeffnet das Fenster wieder."""
+        Ein Funk-Fehler ist hier ein Log-Eintrag und der Grund `funk_fehler` im Zustand: die Meldung des Takts oeffnet das
+        Fenster wieder."""
         if self._ausstehend is None:
             return
         paar, self._ausstehend = self._ausstehend, None
@@ -237,6 +249,7 @@ class Uebergabe:
             self._funk.verbinden(*paar)
         except (OSError, ValueError) as fehler:
             log.error("Verbindungsversuch nicht moeglich: %s", type(fehler).__name__)
+            self._funk_fehler = True
             return
         self._versuch = paar
 

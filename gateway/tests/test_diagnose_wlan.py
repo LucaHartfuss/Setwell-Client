@@ -158,6 +158,16 @@ def test_die_seite_zeigt_netze_formular_und_zustand_ohne_selbstaktualisierung(st
     assert t["wlan.funk.hotspot"] in text and t["wlan.verbindungsfehler.passwort_falsch"] in text
 
 
+def test_der_grund_funk_fehler_hat_einen_eigenen_text_in_beiden_sprachen(starten):
+    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(("Haus",), "hotspot", "funk_fehler")))
+    text = _anfrage(starten(wlan), "GET", "/wlan")[1]
+    en, de = lokale_texte.alle("en"), lokale_texte.alle("de")
+    assert en["wlan.verbindungsfehler.funk_fehler"] in text
+    assert de["wlan.verbindungsfehler.funk_fehler"] not in text
+    assert en["wlan.verbindungsfehler.funk_fehler"] != en["wlan.verbindungsfehler.unbekannt"]
+    assert de["wlan.verbindungsfehler.funk_fehler"] != de["wlan.verbindungsfehler.unbekannt"]
+
+
 def test_das_passwortfeld_ist_nie_vorbelegt(starten):
     port = starten(FakeWlan())
     text = _anfrage(port, "GET", "/wlan")[1]

@@ -44,7 +44,9 @@ class Funk(Protocol):
     def hotspot_offen(self) -> bool: ...
     def hotspot_lebt(self) -> bool: ...
     def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None: ...
+    def hotspot_tabelle_da(self) -> bool: ...
     def hotspot_schliessen_still(self) -> bool: ...
+    def profile_zurueckspielen(self) -> None: ...
     def ergebnis_abholen(self) -> str | None: ...
 
 
@@ -53,7 +55,8 @@ class Dienst:
     `werk()` die geprueften Werkdaten oder None. Nicht threadsicher; `anhalten` darf aus einem Signalhandler kommen."""
 
     def __init__(self, funk: Funk, uebergabe: Uebergabe, server: UebergabeServer, adressen: Callable[[], tuple[list[str], list[str]]],
-                 uebernommen: Callable[[], bool], probestart: Callable[[], bool], werk: Callable[[], dict | None],
+                 uebernommen: Callable[[], bool], uebernommen_ausdruecklich: Callable[[], bool],
+                 probestart: Callable[[], bool], werk: Callable[[], dict | None],
                  profil_gespeichert: Callable[[], bool], led_datei: str | Path = LED_DATEI,
                  wechsel_datei: str | Path | None = None, uhr: Callable[[], float] = time.monotonic):
         self._funk = funk
@@ -61,6 +64,7 @@ class Dienst:
         self._server = server
         self._adressen = adressen
         self._uebernommen = uebernommen
+        self._uebernommen_ausdruecklich = uebernommen_ausdruecklich
         self._probestart = probestart
         self._werk = werk
         self._profil_gespeichert = profil_gespeichert
@@ -79,9 +83,14 @@ class Dienst:
     # --- Ablauf ---
 
     def starten(self) -> None:
-        """Socket oeffnen (laut bei Fehler) und mit einem sauberen Funk beginnen: Reste eines frueheren Hotspots weg, iwd laeuft."""
-        self._server.oeffnen()
+        """Mit einem sauberen Funk beginnen und den Socket oeffnen (laut bei Fehler): ein unterbrochener Verbindungsversuch
+        wird zurueckgenommen (die Profile stehen wie vor dem Versuch), Reste eines frueheren Hotspots sind weg, iwd laeuft."""
+        try:
+            self._funk.profile_zurueckspielen()
+        except OSError as fehler:
+            log.warning("Profile nicht zurueckgespielt: %s", type(fehler).__name__)
         self._schliessen()
+        self._server.oeffnen()
 
     def lauf(self) -> None:
         """Takten und den Socket bedienen, bis `anhalten` gerufen wird; danach `beenden`."""
@@ -114,6 +123,8 @@ class Dienst:
         self._led_stand = None
 
     def takt(self) -> None:
+        if self._uebergabe.versuch_steht_an:
+            self._led_schreiben(offen=False)  # der Versuch schliesst den Hotspot und dauert bis zu 90 s: die LED nicht anlassen
         self._uebergabe.versuch_ausfuehren()  # ein angenommenes "verbinden": synchron, hier und nicht im Socket-Handler
         kabel, drahtlos = self._adressen()
         eingabe = wlan.Eingabe(
@@ -122,13 +133,19 @@ class Dienst:
             uebernahme_fehler=self._uebergabe.uebernahme_fehler_abholen() is not None,
             versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
         self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
-        if self._uebergabe.entscheidung_melden(entscheidung) and eingabe.uebernommen:
-            self._wechsel_schreiben()  # vor der Uebernahme geht nichts vom Geraetezustand an den Server (S-1)
+        if self._uebergabe.entscheidung_melden(entscheidung) and self._uebernommen_ausdruecklich():
+            self._wechsel_schreiben()  # nur bei ausdruecklicher Uebernahme, nie im Zweifel: vorher geht nichts an den Server (S-1)
         if (entscheidung.funk, entscheidung.grund) != self._letzter_grund:
             self._letzter_grund = (entscheidung.funk, entscheidung.grund)
             log.info("Funk-Soll %s: %s", entscheidung.funk, entscheidung.grund)
         if entscheidung.funk == wlan.FUNK_HOTSPOT:
-            self._oeffnen()
+            if self._funk.hotspot_offen and self._funk.hotspot_lebt() and not self._funk.hotspot_tabelle_da():
+                # Ohne die Tabelle fehlt die Sperre des Hotspot-Netzes: fail-safe zu, erst nach der Pause wieder oeffnen
+                log.warning("Hotspot ohne Tabelle geschlossen, naechster Versuch nach der Pause")
+                self._schliessen()
+                self._pause_bis = self._uhr() + OEFFNEN_PAUSE_S
+            else:
+                self._oeffnen()
         elif self._funk.hotspot_offen or self._schliessen_offen:
             self._schliessen()
         self._led_schreiben()
@@ -179,8 +196,9 @@ class Dienst:
         except OSError as fehler:
             log.warning("Wechseldatei nicht geschrieben: %s", type(fehler).__name__)
 
-    def _led_schreiben(self) -> None:
-        offen = self._funk.hotspot_offen and self._funk.hotspot_lebt()
+    def _led_schreiben(self, offen: bool | None = None) -> None:
+        if offen is None:
+            offen = self._funk.hotspot_offen and self._funk.hotspot_lebt()
         jetzt = self._uhr()
         if offen == self._led_stand and jetzt - self._led_zeit < LED_ERNEUERN_S:
             return
@@ -239,6 +257,7 @@ def main() -> None:  # pragma: no cover - systemd-Einstieg
         funk=funk, uebergabe=uebergabe, server=UebergabeServer(STANDARD_PFAD, uebergabe, CONTAINER_UID),
         adressen=lambda: adressen_beider(laeufer),
         uebernommen=lambda: wlan.uebernommen_lesen(root / "data" / "agent_state.json"),
+        uebernommen_ausdruecklich=lambda: wlan.uebernommen_ausdruecklich(root / "data" / "agent_state.json"),
         probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert,
         wechsel_datei=root / "host" / WECHSEL_DATEI)
     signal.signal(signal.SIGTERM, lambda *_: dienst.anhalten())
