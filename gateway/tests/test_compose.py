@@ -46,7 +46,8 @@ def test_networks_ports_and_mounts():
     assert runtime["networks"] == ["bus", "wan"] and runtime["ports"] == [PUBLISHED_PORT, HEALTH_PUBLISHED_PORT]
     assert "network_mode" not in runtime
     targets = [_container_target(v) for v in runtime["volumes"]]
-    assert targets == ["/data", "/host", "/run/shg-bus"]
+    assert targets == ["/data", "/host", "/run/shg-bus", "/run/smartheat-wlan"]
+    assert runtime["volumes"][3] == "/run/smartheat-wlan:/run/smartheat-wlan:ro"  # der Dienst am Host nimmt Entscheidungen an
     assert runtime["volumes"][1].endswith(":/host:ro")
     networks = yaml.safe_load((COMPOSE / "docker-compose.yml").read_text())["networks"]
     assert networks["bus"]["internal"] is True

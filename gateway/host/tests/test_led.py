@@ -50,7 +50,7 @@ def test_all_patterns_are_pairwise_distinct():
         gleiche.setdefault(muster, set()).add(name)
     doppelt = [namen for namen in gleiche.values() if len(namen) > 1]
     assert doppelt == []
-    assert len(led.MUSTER) == len(led.PATTERNS) + 1  # code_sichtbar ueberschreibt keinen Zustand
+    assert len(led.MUSTER) == len(led.PATTERNS) + 2  # code_sichtbar und hotspot_offen ueberschreiben keinen Zustand
 
 
 def test_stale_unreadable_or_unknown_state_is_stoerung(tmp_path):
@@ -308,3 +308,71 @@ def test_wartet_auf_einrichtung_blinkt_anders_als_nicht_uebernommen():
     """Wer das Gateway uebernommen hat, soll an der LED sehen, dass es nicht mehr auf einen Code wartet."""
     assert led.PATTERNS["wartet_auf_einrichtung"] != led.PATTERNS["nicht_uebernommen"]
     assert led.MUSTER["wartet_auf_einrichtung"] not in [m for n, m in led.MUSTER.items() if n != "wartet_auf_einrichtung"]
+
+
+def _wlan(tmp_path, offen, age=0, inhalt=None):
+    path = tmp_path / "led_wlan.json"
+    path.write_text(json.dumps({"hotspot_offen": offen} if inhalt is None else inhalt))
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_hotspot_offen_hat_ein_eigenes_muster():
+    assert led.MUSTER["hotspot_offen"] == ((True, 0.3), (False, 0.3), (True, 0.3), (False, 1.1))
+    assert "hotspot_offen" not in led.PATTERNS
+
+
+@pytest.mark.parametrize("zustand", ["regelt", "stoerung", "update_noetig"])
+def test_offener_hotspot_hat_vorrang_vor_dem_zustand_und_dem_code_fenster(tmp_path, zustand):
+    wlan = _wlan(tmp_path, True)
+    assert led.state_from_file(_state_mit_fenster(tmp_path, zustand, True), wlan_datei=wlan) == "hotspot_offen"
+
+
+def test_offener_hotspot_zeigt_sich_auch_bei_veraltetem_oder_fehlendem_zustand(tmp_path):
+    wlan = _wlan(tmp_path, True)
+    assert led.state_from_file(_state(tmp_path, "regelt", age=10_000), wlan_datei=wlan) == "hotspot_offen"
+    assert led.state_from_file(tmp_path / "fehlt.json", wlan_datei=wlan) == "hotspot_offen"
+
+
+def test_geschlossener_hotspot_aendert_nichts(tmp_path):
+    wlan = _wlan(tmp_path, False)
+    assert led.state_from_file(_state(tmp_path, "regelt"), wlan_datei=wlan) == "regelt"
+
+
+def test_eine_alte_wlan_datei_gilt_nicht(tmp_path):
+    state = _state(tmp_path, "regelt")
+    assert led.state_from_file(state, wlan_datei=_wlan(tmp_path, True, age=55)) == "hotspot_offen"
+    assert led.state_from_file(state, wlan_datei=_wlan(tmp_path, True, age=65)) == "regelt"
+
+
+@pytest.mark.parametrize("inhalt", [{"hotspot_offen": "ja"}, {"hotspot_offen": 1}, {}, [True], "x"])
+def test_nur_ein_echtes_true_in_der_wlan_datei_zaehlt(tmp_path, inhalt):
+    assert led.state_from_file(_state(tmp_path, "regelt"),
+                               wlan_datei=_wlan(tmp_path, True, inhalt=inhalt)) == "regelt"
+
+
+def test_eine_fehlende_oder_kaputte_wlan_datei_aendert_nichts(tmp_path):
+    state = _state(tmp_path, "regelt")
+    assert led.state_from_file(state, wlan_datei=tmp_path / "fehlt.json") == "regelt"
+    kaputt = tmp_path / "kaputt.json"
+    kaputt.write_text("{")
+    assert led.state_from_file(state, wlan_datei=kaputt) == "regelt"
+
+
+def test_main_liest_die_wlan_datei_unter_run_smartheat(tmp_path, monkeypatch):
+    led_dir = tmp_path / "ACT"
+    led_dir.mkdir()
+    (led_dir / "trigger").write_text("none [mmc0]\n")
+    monkeypatch.setattr(led, "find_led", lambda: led_dir)
+    monkeypatch.setenv("SHG_ROOT", str(tmp_path))
+    gesehen = []
+
+    def zustand(pfad, now=time.time, wlan_datei=None):
+        gesehen.append(wlan_datei)
+        return "regelt"
+
+    monkeypatch.setattr(led, "state_from_file", zustand)
+    monkeypatch.setattr(led, "play", lambda device, read_state, *args, **kwargs: read_state())
+    led.main()
+    assert gesehen == [led.Path("/run/smartheat/led_wlan.json")]

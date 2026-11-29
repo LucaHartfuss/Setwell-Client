@@ -16,7 +16,7 @@ SCRIPT = IMAGE / "rootfs_checks.sh"
 OWN_URL = IMAGE / "own_url.sh"
 WANTS = "etc/systemd/system/multi-user.target.wants"
 UNITS = ("smartheat-ablage", "smartheat-werk", "smartheat-firewall", "smartheat-hoststatus", "smartheat-led",
-         "smartheat-firstboot", "smartheat-updater", "smartheat-waechter", "docker")
+         "smartheat-wlan", "smartheat-firstboot", "smartheat-updater", "smartheat-waechter", "docker")
 TIMER = "etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer"
 ENV = "opt/smartheat/gateway.env"  # die einzige Quelle fuer Units und Compose (kein host/gateway.env unter SHG_ROOT)
 WERK = "opt/smartheat/werkseinstellung"

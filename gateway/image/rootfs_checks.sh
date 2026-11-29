@@ -100,7 +100,7 @@ if ! grep -qx "DEFAULT_HOSTNAME=$SHG_IMAGE_HOSTNAME" "$R/usr/lib/os-release" 2>/
 fi
 
 # Dienste
-for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-firstboot \
+for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan smartheat-firstboot \
             smartheat-updater smartheat-waechter docker; do
   [ -L "$WANTS/$unit.service" ] || fail "$unit nicht aktiviert"
 done

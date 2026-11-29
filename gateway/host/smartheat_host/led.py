@@ -29,12 +29,32 @@ PATTERNS: dict[str, tuple[tuple[bool, float], ...]] = {
 # Muster ausserhalb von wire.ZUSTAENDE (der Geraetekern kennt es nicht): Code sichtbar (Fenster der LAN-Seite offen).
 # Es ist von allen Zustandsmustern verschieden (test_led.py).
 CODE_SICHTBAR: tuple[tuple[bool, float], ...] = ((True, 0.2), (False, 0.8))
-MUSTER = {**PATTERNS, "code_sichtbar": CODE_SICHTBAR}
+# Hotspot der WLAN-Einrichtung offen: zwei Blitze, dann eine lange Pause. Es hat Vorrang vor jedem anderen Muster,
+# weil der Kunde dann das Heimnetz am Handy auswaehlen muss.
+HOTSPOT_OFFEN: tuple[tuple[bool, float], ...] = ((True, 0.3), (False, 0.3), (True, 0.3), (False, 1.1))
+MUSTER = {**PATTERNS, "code_sichtbar": CODE_SICHTBAR, "hotspot_offen": HOTSPOT_OFFEN}
+# Der WLAN-Dienst schreibt `{"hotspot_offen": bool}` mindestens alle 20 s; eine Datei, die laenger als 60 s liegt, gilt nicht.
+WLAN_DATEI = Path("/run/smartheat/led_wlan.json")
+WLAN_STALE_SECONDS = 60
 
 
-def state_from_file(path: Path, now: Callable[[], float] = time.time) -> str:
+def hotspot_offen(path: Path, now: Callable[[], float] = time.time) -> bool:
+    """True nur, wenn die frische Datei `hotspot_offen: true` meldet; fehlende, alte oder kaputte Dateien zaehlen nicht."""
+    try:
+        data, info = lesen.read_stat(path)
+        if now() - info.st_mtime > WLAN_STALE_SECONDS:
+            return False
+        return lesen.parse_json(data).get("hotspot_offen") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei: Path | None = None) -> str:
     """Zustand des Geraetekerns; veraltete, unlesbare oder unbekannte Angaben zeigen stoerung. Meldet die frische Datei
-    `code_fenster: true`, zeigt die LED code_sichtbar (ein gueltiger Zustand vorausgesetzt)."""
+    `code_fenster: true`, zeigt die LED code_sichtbar (ein gueltiger Zustand vorausgesetzt). Meldet die frische
+    `wlan_datei` einen offenen Hotspot, zeigt sie hotspot_offen, vor allem anderen."""
+    if wlan_datei is not None and hotspot_offen(wlan_datei, now):
+        return "hotspot_offen"
     try:
         data, info = lesen.read_stat(path)  # data/ ist fuer Container schreibbar: begrenzt, ohne Symlink, ohne FIFO
         if now() - info.st_mtime > STALE_SECONDS:
@@ -109,7 +129,7 @@ def main() -> None:  # systemd-Einstieg
     try:
         # take liegt im try: SIGTERM kann schon zwischen dem Schreiben von none und der Rueckkehr aus take eintreffen.
         led.take()
-        play(led, lambda: state_from_file(state_path), time.monotonic, time.sleep)
+        play(led, lambda: state_from_file(state_path, wlan_datei=WLAN_DATEI), time.monotonic, time.sleep)
     finally:
         led.restore()
 

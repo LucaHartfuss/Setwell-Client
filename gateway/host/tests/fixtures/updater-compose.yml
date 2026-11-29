@@ -114,6 +114,7 @@ services:
     - ${SHG_ROOT:-/var/lib/smartheat}/data:/data
     - ${SHG_ROOT:-/var/lib/smartheat}/host:/host:ro
     - ${SHG_ROOT:-/var/lib/smartheat}/bus/credentials/runtime:/run/shg-bus:ro
+    - /run/smartheat-wlan:/run/smartheat-wlan:ro
     - ${SHG_FAKE_PKI:?SHG_FAKE_PKI fehlt}/anker.pub:/anker/anker.pem:ro
     healthcheck:
       test:
