@@ -692,3 +692,32 @@ def test_hotspot_aktiv_fragt_die_quelle_bei_jeder_antwort_und_ist_ohne_quelle_fa
     aktiv[0] = False
     assert anfrage(u, art="zustand")["zustand"]["hotspot_aktiv"] is False
     assert anfrage(u, art="scan")["zustand"]["hotspot_aktiv"] is False
+
+
+def _haelt_passwort(uebergabe):
+    return any(PASSWORT in (w if isinstance(w, tuple) else (w,)) for w in vars(uebergabe).values())
+
+
+def test_nach_einem_fehlschlag_haelt_das_objekt_das_passwort_nicht_mehr(uebergabe, funk):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert _haelt_passwort(uebergabe)  # waehrend des Versuchs ist es gebraucht
+    uebergabe.entscheidung_melden(entscheidung(fehler=wlan.VERSUCH_PASSWORT_FALSCH))
+    assert not _haelt_passwort(uebergabe)
+
+
+def test_nach_erfolg_ohne_ersetzen_haelt_das_objekt_das_passwort_nicht_mehr(uebergabe, funk):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))  # Soll Client ohne Ersetzen
+    assert not _haelt_passwort(uebergabe)
+
+
+def test_nach_dem_ersetzen_haelt_das_objekt_das_passwort_nicht_mehr(uebergabe, funk):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
+    assert not _haelt_passwort(uebergabe)

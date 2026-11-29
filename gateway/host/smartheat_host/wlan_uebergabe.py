@@ -133,15 +133,18 @@ class Uebergabe:
         if hotspot and (vorher != wlan.FUNK_HOTSPOT or beendet):  # neues Fenster samt Zaehler
             self._speichern_zaehler = 0
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
+        versuch = self._versuch
+        if beendet:
+            self._versuch = None  # das Ergebnis liegt vor: nur `versuch` unten kann noch Profil werden
         self._fenster = hotspot
         if not hotspot or beendet:
             self._kandidat = None  # Fenster zu oder Versuch vorbei (auch gescheitert): das Passwort bleibt nicht im Speicher
         self._entscheidung = entscheidung
         if entscheidung.profil_ersetzen:
             self._funk_fehler = False
-        if entscheidung.profil_ersetzen and self._versuch is not None:
+        if entscheidung.profil_ersetzen and versuch is not None:
             # Nur das Paar des Versuchs, der gerade gelungen ist, nie ein spaeter gespeicherter Kandidat.
-            ssid, passwort = self._versuch
+            ssid, passwort = versuch
             self._versuch = None
             if self._kandidat == (ssid, passwort):
                 self._kandidat = None

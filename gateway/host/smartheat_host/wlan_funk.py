@@ -41,6 +41,10 @@ log = logging.getLogger(__name__)
 
 ARBEITSORDNER = "/run/smartheat-wlan-priv"  # nicht in den Container eingehaengt (dort liegt nur der Uebergabe-Socket)
 NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
+# Merker im Arbeitsordner: networkd kennt die Hotspot-Konfiguration noch und muss neu laden. Er steht vor der networkd-Datei
+# und faellt erst nach gelungenem `networkctl reload`; er ueberlebt den Dienst (Laufzeitordner bleibt) und verfaellt mit dem
+# Neustart des Geraets zusammen mit dem Zustand von networkd.
+NETWORKD_MERKER = "networkd-neu-laden-offen"
 IWD_ORDNER = "/var/lib/iwd"
 SCHNITTSTELLE = "wlan0"
 DHCP_VON = 10  # erste und letzte vergebene Adresse des Hotspots, gezaehlt ab der Netzadresse; die Geraeteseite im Container
@@ -233,6 +237,7 @@ class FunkAnbindung:
         self._arbeit.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self._arbeit, 0o700)
         self._netzdatei = Path(networkd_datei)
+        self._merker = self._arbeit / NETWORKD_MERKER
         self._iwd = Path(iwd_ordner)
         self._uhr = uhr
         self._schlafen = schlafen
@@ -288,6 +293,7 @@ class FunkAnbindung:
             self._befehl(["nft", "list", "table", *NFT_HOTSPOT_TABELLE])
             conf = self._arbeit / "hostapd.conf"
             dateien.schreiben_text(conf, self._hostapd_conf(ssid, pmk_hex), modus=dateien.PRIVAT)
+            dateien.schreiben_text(self._merker, "", modus=dateien.PRIVAT)  # vor der Datei: sie kann nie ohne Merker da sein
             dateien.schreiben_text(self._netzdatei, _netzdatei(), modus=dateien.LESBAR)
             self._befehl(["networkctl", "reload"])
             self._prozess = self._laeufer.starten(["hostapd", str(conf)])
@@ -351,9 +357,11 @@ class FunkAnbindung:
         """Wie `hotspot_schliessen`, aber ohne Ausnahme; True, wenn alle Schritte gelangen. Bleibt ein Prozess am Leben,
         wird er weiter gemerkt (`hotspot_offen`), und iwd wird nicht gestartet: dnsmasq darf nie neben einer Station laufen.
         Eine Verbindung im Client-Betrieb bleibt unberuehrt: networkd laedt nur neu, wenn eine Hotspot-Datei oder ein Prozess
-        da war, und von den Adressen faellt nur die des Hotspots (kein `flush`)."""
+        da war (Prozess, Datei oder Merker eines frueheren Laufs), und von den Adressen faellt nur die des Hotspots (kein `flush`).
+        Scheitert der reload, bleibt der Merker und das Schliessen gilt als nicht gelungen; das naechste holt den reload nach."""
         ok = True
-        altlast = self._prozess is not None or self._dns is not None or self._netzdatei.exists()
+        altlast = (self._prozess is not None or self._dns is not None or self._netzdatei.exists()
+                   or self._merker.exists())
         dns, self._dns = self._dns, None
         hostapd, self._prozess = self._prozess, None
         if dns is not None and not self._beenden(dns):
@@ -374,6 +382,7 @@ class FunkAnbindung:
         if altlast:
             try:
                 self._befehl(["networkctl", "reload"])
+                self._merker.unlink(missing_ok=True)
             except OSError:
                 ok = False
         if not self._hotspot_adresse_entfernen():

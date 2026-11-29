@@ -979,3 +979,67 @@ def test_kindprozess_liefert_zeilen_mit_frist_und_wird_beendet():
         prozess.terminate()
         prozess.wait(5)
     assert prozess.poll() is not None
+
+
+# --- Merker: networkd neu laden offen ---
+
+
+MERKER = "networkd-neu-laden-offen"
+
+
+def test_reload_scheitert_beim_ersten_schliessen_das_zweite_laedt_neu_und_meldet_dann_erfolg(funk, laeufer, verlauf, pfade):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen("networkctl", "reload", rc=1)
+    assert funk.hotspot_schliessen_still() is False
+    assert not pfade["networkd_datei"].exists()
+    assert (pfade["arbeitsordner"] / MERKER).exists()  # die Datei ist weg, networkd haelt die Konfiguration noch
+    laeufer.antwort_setzen("networkctl", "reload", rc=0)
+    verlauf.clear()
+    assert funk.hotspot_schliessen_still() is True
+    assert RELOAD in verlauf
+    assert not (pfade["arbeitsordner"] / MERKER).exists()
+    verlauf.clear()
+    assert funk.hotspot_schliessen_still() is True
+    assert RELOAD not in verlauf  # nach gelungenem reload ist nichts mehr offen
+
+
+def test_der_merker_steht_vor_der_networkd_datei(funk, pfade, monkeypatch):
+    ordner = pfade["arbeitsordner"]
+    orig = dateien.schreiben_text
+    gesehen = []
+
+    def schreiben(pfad, *args, **kwargs):
+        if pfad == pfade["networkd_datei"]:
+            gesehen.append((ordner / MERKER).exists())
+        return orig(pfad, *args, **kwargs)
+
+    monkeypatch.setattr(dateien, "schreiben_text", schreiben)
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert gesehen == [True]
+    assert (ordner / MERKER).exists()  # erst das Schliessen loescht ihn
+
+
+def test_merker_aus_frueherem_lauf_laedt_beim_start_neu(laeufer, verlauf, pfade):
+    pfade["arbeitsordner"].mkdir(parents=True)
+    (pfade["arbeitsordner"] / MERKER).write_text("")
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")
+    neuer = FunkAnbindung(laeufer, **pfade)
+    assert neuer.hotspot_schliessen_still() is True
+    assert RELOAD in verlauf
+    assert not (pfade["arbeitsordner"] / MERKER).exists()
+
+
+def test_merker_bleibt_wenn_der_reload_beim_start_scheitert(laeufer, pfade):
+    pfade["arbeitsordner"].mkdir(parents=True)
+    (pfade["arbeitsordner"] / MERKER).write_text("")
+    laeufer.antwort_setzen("networkctl", "reload", rc=1)
+    neuer = FunkAnbindung(laeufer, **pfade)
+    assert neuer.hotspot_schliessen_still() is False
+    assert (pfade["arbeitsordner"] / MERKER).exists()
+
+
+def test_ohne_merker_und_ohne_altlast_kein_reload(funk, verlauf, laeufer, pfade):
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")
+    assert funk.hotspot_schliessen_still() is True
+    assert RELOAD not in verlauf
+    assert not (pfade["arbeitsordner"] / MERKER).exists()
