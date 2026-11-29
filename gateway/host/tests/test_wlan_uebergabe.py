@@ -234,6 +234,26 @@ def test_profil_wird_erst_nach_erfolg_ersetzt(uebergabe, funk):
     assert sum(1 for a in funk.aufrufe if isinstance(a, tuple) and a[0] == "profil_ersetzen") == 1
 
 
+def test_die_meldung_der_entscheidung_sagt_ob_das_profil_ersetzt_wurde(uebergabe, funk):
+    assert uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT)) is False
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True)) is True
+    assert uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True)) is False  # nichts mehr zu ersetzen
+
+
+def test_ein_gescheitertes_ersetzen_ist_kein_wechsel(uebergabe, funk):
+    def kaputt(ssid, passwort):
+        raise OSError("Platte voll")
+
+    funk.profil_ersetzen = kaputt
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True)) is False
+
+
 def test_antwort_traegt_zustand_und_verbindungsgrund(uebergabe):
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT, fehler=wlan.VERSUCH_NETZ_FEHLT))
     zustand = anfrage(uebergabe, art="scan")["zustand"]

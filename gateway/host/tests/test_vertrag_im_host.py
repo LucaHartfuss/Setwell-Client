@@ -129,6 +129,21 @@ def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
     assert "import smartheat_host" not in quelle and "from smartheat_host" not in quelle
 
 
+def test_der_container_liest_die_wechseldatei_so_wie_der_wlan_dienst_sie_schreibt(tmp_path):
+    """Schreiber (Host-Dienst) und Leser (Geraete-Host im Container) von host/wlan_wechsel.json: Dateiname und Feld `zaehler`."""
+    from smartheat_gateway import geraet_host
+    from smartheat_host import wlan_dienst
+
+    assert geraet_host.WECHSEL_DATEI == wlan_dienst.WECHSEL_DATEI
+    dienst = wlan_dienst.Dienst.__new__(wlan_dienst.Dienst)
+    dienst._wechsel_datei = tmp_path / wlan_dienst.WECHSEL_DATEI
+    dienst._wechsel_schreiben()
+    dienst._wechsel_schreiben()
+    from smartheat_core import dateien
+    inhalt = dateien.lesen_json(tmp_path / geraet_host.WECHSEL_DATEI)
+    assert geraet_host.GatewayDeviceHost._zaehler(inhalt) == 2
+
+
 def test_die_adresse_des_hotspots_im_container_ist_die_des_hosts():
     """Die Geraeteseite im Container laesst die WLAN-Wahl nur aus dem Hotspot-Netz zu und kopiert dessen Adresse."""
     from smartheat_gateway import diagnose

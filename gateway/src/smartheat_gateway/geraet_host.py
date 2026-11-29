@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"}
 
 UHR_MAX_ALTER_SECONDS = 300
+WECHSEL_DATEI = "wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
 SOFTWARE_SECONDS = 10
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
 CODE_FENSTER_SEKUNDEN = 900.0  # der Code ist 15 min sichtbar (GPC21)
@@ -220,6 +221,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
         self._fehler_gemeldet: str | None = None  # Fehlergrund des Geraetekerns, der schon an den Rueckruf ging
+        self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
         self._nur_lesen_gemeldet = False  # die Info "nur lesen" ging in diesem Prozess schon an den Geraetekern
 
     def aufraeumen_pfad(self) -> Path:
@@ -352,6 +354,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.letzte_anzeige = anzeige
         self.update_noetig_melden(anzeige)
         self._nur_lesen_melden()
+        self._wlan_wechsel_melden(anzeige)
         self._code_fehler_melden()
         device = self.device
         uebernommen = self._uebernommen(anzeige)
@@ -391,6 +394,33 @@ class GatewayDeviceHost(GeraetHostBasis):
             return
         self._nur_lesen_gemeldet = True
         self.notify_sink.push("nur_lesen", meldungen.neu("meldung.nur_lesen"))
+
+    @staticmethod
+    def _zaehler(inhalt: object) -> int | None:
+        """`zaehler` einer Datei (ganze Zahl >= 0), sonst None."""
+        wert = inhalt.get("zaehler") if isinstance(inhalt, dict) else None
+        return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0 else None
+
+    def _wlan_wechsel_melden(self, anzeige: Anzeige) -> None:
+        """Hat der Host ein anderes WLAN des uebernommenen Geraets eingetragen (host/wlan_wechsel.json, Zaehler hoeher als
+        der gemeldete), geht die Meldung "WLAN geaendert" einmal als Ereignis an den Geraetekern, egal wie viele Wechsel
+        seit dem letzten Takt kamen. Erst wenn das Geraet uebernommen und der Geraetekern verbunden ist (sonst wird es
+        spaeter nachgeholt); der gemeldete Stand bleibt im Datenordner, damit ein Neustart nichts doppelt meldet."""
+        if self.device is None or anzeige.device_state != "uebernommen":
+            return
+        stand = self._zaehler(dateien.lesen_json(self._host_dir / WECHSEL_DATEI))
+        if stand is None:
+            return
+        if self._wlan_gesehen is None:
+            self._wlan_gesehen = self._zaehler(dateien.lesen_json(self.paths.wlan_gesehen)) or 0
+        if stand <= self._wlan_gesehen:
+            return
+        self._wlan_gesehen = stand
+        self.notify_sink.push("wlan_geaendert", meldungen.neu("meldung.wlan_geaendert"))
+        try:
+            dateien.schreiben_json(self.paths.wlan_gesehen, {"zaehler": stand}, modus=dateien.PRIVAT)
+        except OSError as error:
+            logger.warning("Stand der WLAN-Meldung nicht gespeichert (%s)", type(error).__name__)
 
     def _schutz_beobachten(self, event: dict) -> None:
         """Bei Sperre loest der Kaelteschutz (beide Ausloeser) und der Notfall-Boost weiter aus, schreiben aber nichts. Je

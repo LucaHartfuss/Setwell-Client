@@ -117,13 +117,15 @@ class Welt:
         self.gespeichert = False
         self.werk = WERK
         self.led = tmp_path / "run" / "led_wlan.json"
+        self.wechsel = tmp_path / "host" / "wlan_wechsel.json"
         self.funk = FunkAttrappe()
         self.server = ServerAttrappe()
         self.uebergabe = Uebergabe(self.funk)
         self.dienst = Dienst(
             funk=self.funk, uebergabe=self.uebergabe, server=self.server, adressen=self._adressen,
             uebernommen=lambda: self.uebernommen, probestart=lambda: self.probestart, werk=lambda: self.werk,
-            profil_gespeichert=lambda: self.gespeichert, led_datei=self.led, uhr=lambda: self.t)
+            profil_gespeichert=lambda: self.gespeichert, led_datei=self.led, wechsel_datei=self.wechsel,
+            uhr=lambda: self.t)
 
     def _adressen(self):
         return list(self.kabel), (["192.168.1.7/24"] if self.funk.wlan_adresse else list(self.wlan))
@@ -138,6 +140,19 @@ class Welt:
     def anfrage(self, **felder):
         antwort = json.loads(self.uebergabe.bearbeiten(json.dumps(felder).encode()))
         return antwort
+
+    def wlan_wechseln(self):
+        """Hotspot offen, Netz gewaehlt, Verbindung gelungen (der Takt danach ersetzt das Profil)."""
+        if not self.funk.offen:
+            self.dienst.takt()
+            self.weiter(wlan.PROFIL_WARTEN_S + 10 if self.gespeichert else FENSTER_NACH_S)
+        assert self.funk.offen
+        assert self.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)["ok"]
+        assert self.anfrage(art="verbinden")["ok"]
+        self.weiter(1)
+
+    def wechsel_inhalt(self):
+        return json.loads(self.wechsel.read_text()) if self.wechsel.exists() else None
 
 
 @pytest.fixture
@@ -458,3 +473,74 @@ def test_der_arbeitsordner_liegt_nicht_im_in_den_container_gemounteten_ordner():
     arbeit = Path(ARBEITSORDNER)
     for ordner in gemountet:
         assert ordner != arbeit and ordner not in arbeit.parents and arbeit not in ordner.parents
+
+
+# --- Wechsel des WLANs eines uebernommenen Geraets (Datei fuer den Container) ---
+
+def test_ein_wlan_wechsel_des_uebernommenen_geraets_schreibt_die_wechseldatei(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.wlan_wechseln()
+    assert welt.funk.profile == [(SSID, PASSWORT)]
+    inhalt = welt.wechsel_inhalt()
+    assert inhalt["zaehler"] == 1 and inhalt["ts"].endswith("+00:00")
+    assert oct(welt.wechsel.stat().st_mode & 0o777) == "0o644"
+    welt.weiter(60)
+    assert welt.wechsel_inhalt()["zaehler"] == 1  # je Wechsel einmal, nicht je Takt
+
+
+def test_jeder_weitere_wechsel_erhoeht_den_zaehler_vom_stand_der_datei_aus(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.wechsel.parent.mkdir(parents=True)
+    welt.wechsel.write_text(json.dumps({"zaehler": 7, "ts": "x"}))
+    welt.wlan_wechseln()
+    assert welt.wechsel_inhalt()["zaehler"] == 8
+
+
+def test_die_wechseldatei_nennt_weder_netz_noch_passwort(welt, caplog):
+    caplog.set_level(logging.DEBUG)
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.wlan_wechseln()
+    text = welt.wechsel.read_text() + caplog.text
+    assert not any(geheim in text for geheim in GEHEIM)
+
+
+def test_vor_der_uebernahme_entsteht_keine_wechseldatei(welt):
+    welt.uebernommen = False  # Ersteinrichtung ueber den Hotspot
+    welt.wlan_wechseln()
+    assert welt.funk.profile == [(SSID, PASSWORT)]
+    assert welt.wechsel_inhalt() is None
+
+
+def test_ein_fehlschlag_der_verbindung_schreibt_keine_wechseldatei(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.funk.verbinden_ergebnis = wlan.VERSUCH_PASSWORT_FALSCH
+    welt.wlan_wechseln()
+    assert welt.funk.profile == [] and welt.wechsel_inhalt() is None
+
+
+def test_eine_unlesbare_wechseldatei_zaehlt_als_null(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.wechsel.parent.mkdir(parents=True)
+    welt.wechsel.write_text("kaputt{")
+    welt.wlan_wechseln()
+    assert welt.wechsel_inhalt()["zaehler"] == 1
+
+
+def test_ein_schreibfehler_der_wechseldatei_laesst_den_dienst_weiterlaufen(welt, caplog, monkeypatch):
+    from smartheat_core import dateien
+
+    original = dateien.schreiben_json
+
+    def schreiben(pfad, *args, **kwargs):
+        if Path(pfad) == welt.wechsel:
+            raise OSError("Platte voll")
+        return original(pfad, *args, **kwargs)
+
+    welt.uebernommen, welt.gespeichert = True, True
+    monkeypatch.setattr(dateien, "schreiben_json", schreiben)
+    caplog.set_level(logging.WARNING)
+    welt.wlan_wechseln()
+    assert welt.funk.profile == [(SSID, PASSWORT)] and welt.wechsel_inhalt() is None
+    assert "Wechseldatei nicht geschrieben: OSError" in caplog.text
+    assert not any(geheim in caplog.text for geheim in GEHEIM)
+    welt.weiter(1)  # der naechste Takt laeuft

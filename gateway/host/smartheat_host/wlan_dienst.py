@@ -15,6 +15,7 @@ import os
 import signal
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -31,6 +32,7 @@ TAKT_S = 2.0  # so lange wartet der Dienst hoechstens auf eine Anfrage, bevor de
 OEFFNEN_PAUSE_S = 30.0  # nach einem gescheiterten Oeffnen
 LED_ERNEUERN_S = 20.0
 LED_DATEI = "/run/smartheat/led_wlan.json"
+WECHSEL_DATEI = "wlan_wechsel.json"  # unter SHG_ROOT/host, vom Container gelesen (im Container SHG_HOST_DIR)
 KABEL = "eth0"
 CONTAINER_UID = 1000  # uid der Container; nur sie darf den Socket benutzen
 
@@ -51,7 +53,7 @@ class Dienst:
     def __init__(self, funk: Funk, uebergabe: Uebergabe, server: UebergabeServer, adressen: Callable[[], tuple[list[str], list[str]]],
                  uebernommen: Callable[[], bool], probestart: Callable[[], bool], werk: Callable[[], dict | None],
                  profil_gespeichert: Callable[[], bool], led_datei: str | Path = LED_DATEI,
-                 uhr: Callable[[], float] = time.monotonic):
+                 wechsel_datei: str | Path | None = None, uhr: Callable[[], float] = time.monotonic):
         self._funk = funk
         self._uebergabe = uebergabe
         self._server = server
@@ -61,6 +63,7 @@ class Dienst:
         self._werk = werk
         self._profil_gespeichert = profil_gespeichert
         self._led_datei = Path(led_datei)
+        self._wechsel_datei = Path(wechsel_datei) if wechsel_datei is not None else None
         self._uhr = uhr
         self._start = uhr()
         self._zustand = wlan.Zustand()
@@ -117,7 +120,8 @@ class Dienst:
             uebernahme_fehler=self._uebergabe.uebernahme_fehler_abholen() is not None,
             versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
         self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
-        self._uebergabe.entscheidung_melden(entscheidung)
+        if self._uebergabe.entscheidung_melden(entscheidung) and eingabe.uebernommen:
+            self._wechsel_schreiben()  # vor der Uebernahme geht nichts vom Geraetezustand an den Server (S-1)
         if (entscheidung.funk, entscheidung.grund) != self._letzter_grund:
             self._letzter_grund = (entscheidung.funk, entscheidung.grund)
             log.info("Funk-Soll %s: %s", entscheidung.funk, entscheidung.grund)
@@ -158,6 +162,20 @@ class Dienst:
         if not ok:
             log.warning("Hotspot nicht sauber geschlossen, naechster Takt versucht es erneut")
         self._schliessen_offen = not ok
+
+    def _wechsel_schreiben(self) -> None:
+        """Ein WLAN-Wechsel des uebernommenen Geraets: `host/wlan_wechsel.json` (`zaehler`, `ts`) zaehlt hoch, der Container
+        meldet es als Ereignis. Ohne Netzname und Passwort; ein Schreibfehler ist nur ein Log-Eintrag."""
+        if self._wechsel_datei is None:
+            return
+        alt = dateien.lesen_json(self._wechsel_datei)
+        zaehler = alt.get("zaehler") if isinstance(alt, dict) else None
+        zaehler = zaehler if isinstance(zaehler, int) and not isinstance(zaehler, bool) and zaehler >= 0 else 0
+        try:
+            dateien.schreiben_json(self._wechsel_datei, {"zaehler": zaehler + 1, "ts": datetime.now(UTC).isoformat(timespec="seconds")},
+                                   modus=dateien.LESBAR)
+        except OSError as fehler:
+            log.warning("Wechseldatei nicht geschrieben: %s", type(fehler).__name__)
 
     def _led_schreiben(self) -> None:
         offen = self._funk.hotspot_offen and self._funk.hotspot_lebt()
@@ -219,7 +237,8 @@ def main() -> None:  # pragma: no cover - systemd-Einstieg
         funk=funk, uebergabe=uebergabe, server=UebergabeServer(STANDARD_PFAD, uebergabe, CONTAINER_UID),
         adressen=lambda: adressen_beider(laeufer),
         uebernommen=lambda: wlan.uebernommen_lesen(root / "data" / "agent_state.json"),
-        probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert)
+        probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert,
+        wechsel_datei=root / "host" / WECHSEL_DATEI)
     signal.signal(signal.SIGTERM, lambda *_: dienst.anhalten())
     dienst.starten()
     dienst.lauf()

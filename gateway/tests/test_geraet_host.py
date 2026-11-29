@@ -715,3 +715,104 @@ def test_das_gateway_hat_kein_ereignis_der_integration_und_meldet_nie_push_nicht
     assert not hasattr(gh.GatewayDeviceHost, "push_stand")
     quellen = Path(gh.__file__).parent
     assert not [p.name for p in quellen.rglob("*.py") if "push_nicht_zugestellt" in p.read_text()]
+
+
+# --- WLAN-Wechsel: der Host schreibt host/wlan_wechsel.json, der Container meldet jeden Wechsel einmal ---
+
+def _wechsel(welt, zaehler):
+    welt.host_dir.mkdir(parents=True, exist_ok=True)
+    dateien.schreiben_json(welt.host_dir / "wlan_wechsel.json", {"zaehler": zaehler, "ts": "2027-01-15T07:00:00+00:00"},
+                           modus=dateien.LESBAR)
+
+
+def _wlan_meldungen(welt):
+    return [eintrag for eintrag in welt.device.meldungen if eintrag[0] == "wlan_geaendert"]
+
+
+def _neuer_host(welt, clock):
+    """Neustart des Containers: neuer Geraete-Host auf demselben Datenordner und Host-Ordner."""
+    host = gh.GatewayDeviceHost(welt.paths, welt.mirror, host_dir=welt.host_dir, clock=clock,
+                                wall=lambda: welt.wall["t"], echt=lambda: welt.wall["t"])
+    host.verbinden(welt.device)
+    return host
+
+
+def test_ein_wlan_wechsel_wird_einmal_gemeldet_nicht_je_takt(welt):
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []  # keine Datei, kein Wechsel
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == [("wlan_geaendert", meldungen.neu("meldung.wlan_geaendert"), False)]
+    _wechsel(welt, 2)
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 2
+
+
+def test_mehrere_wechsel_zwischen_zwei_takten_sind_eine_meldung(welt):
+    _wechsel(welt, 4)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_ein_gesehener_wechsel_wird_nach_dem_neustart_nicht_erneut_gemeldet(welt, clock):
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige())
+    neu = _neuer_host(welt, clock)
+    neu.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+    _wechsel(welt, 2)
+    neu.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 2
+
+
+def test_vor_der_uebernahme_wird_kein_wlan_wechsel_gemeldet_und_spaeter_nachgeholt(welt):
+    _wechsel(welt, 1)
+    for stand in ("nicht_uebernommen", None):
+        welt.host.anzeigen(_anzeige("nicht_uebernommen", device_state=stand, eingerichtet=False))
+    assert _wlan_meldungen(welt) == []
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_ohne_verbindung_des_geraetekerns_wird_der_wlan_wechsel_nachgeholt(welt):
+    _wechsel(welt, 1)
+    geraet, welt.host.device = welt.host.device, None
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+    welt.host.verbinden(geraet)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_bei_sperre_wird_der_wlan_wechsel_trotzdem_gemeldet(welt, monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige("gesperrt"))
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+@pytest.mark.parametrize("inhalt", ['{"zaehler": -1}', '{"zaehler": "3"}', '{"zaehler": 2.5}', '{"zaehler": true}',
+                                    '{"zaehler": null}', '{"ts": "x"}', "[1]", "kaputt{", ""])
+def test_ein_ungueltiger_inhalt_der_wechseldatei_wird_ignoriert(welt, inhalt):
+    welt.host_dir.mkdir(parents=True, exist_ok=True)
+    (welt.host_dir / "wlan_wechsel.json").write_text(inhalt)
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+
+
+def test_ein_kleinerer_zaehler_als_gesehen_meldet_nichts(welt):
+    _wechsel(welt, 5)
+    welt.host.anzeigen(_anzeige())
+    _wechsel(welt, 3)  # etwa nach dem Zuruecksetzen der Host-Datei
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_ein_unlesbarer_gesehen_stand_zaehlt_als_null(welt):
+    welt.paths.wlan_gesehen.parent.mkdir(parents=True, exist_ok=True)
+    welt.paths.wlan_gesehen.write_text("kaputt{")
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1

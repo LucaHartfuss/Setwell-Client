@@ -112,9 +112,9 @@ class Uebergabe:
         self._speichern_zaehler = 0
         self._uebernahme_fehler: str | None = None
 
-    def entscheidung_melden(self, entscheidung: wlan.Entscheidung) -> None:
+    def entscheidung_melden(self, entscheidung: wlan.Entscheidung) -> bool:
         """Der Dienst meldet je Takt die Entscheidung der Zeitsteuerung: Zustand fuer die Seite, Zaehler je Fenster und
-        das Ersetzen des Profils nach Erfolg."""
+        das Ersetzen des Profils nach Erfolg. True, wenn das Profil in diesem Takt ersetzt wurde (ein WLAN-Wechsel)."""
         hotspot = entscheidung.funk == wlan.FUNK_HOTSPOT
         vorher = self._entscheidung.funk if self._entscheidung is not None else None
         # Der Dienst fuehrt den Versuch (`versuch_ausfuehren`) im selben Takt vor dieser Meldung aus: der erste Takt nach
@@ -137,6 +137,8 @@ class Uebergabe:
                 log.error("Profil konnte nicht ersetzt werden")
             else:
                 log.info("Profil nach erfolgreicher Verbindung ersetzt")
+                return True
+        return False
 
     def uebernahme_fehler_abholen(self) -> str | None:
         """Der gemeldete Grund eines Uebernahme-Fehlers (einmal), sonst None."""
