@@ -31,7 +31,8 @@
 # rootfs_checks.sh prueft alle drei.
 # WLAN: iwd verbindet mit dem Heim-WLAN (rechnet Adresse und DHCP selbst, /etc/iwd/main.conf), hostapd baut den Hotspot
 # (die Unit bleibt aus, der WLAN-Dienst des Gateways startet hostapd selbst), iw und wireless-regdb (Land DE) fuer die
-# Steuerung, firmware-brcm80211 fuer den Chip. Profile liegen auf der Datenpartition (slot-shared.d), nie im Image.
+# Steuerung, firmware-brcm80211 fuer den Chip, dnsmasq-base (nur die Programmdatei, keine Unit) fuer den DHCP- und
+# DNS-Dienst des Hotspots.Profile liegen auf der Datenpartition (slot-shared.d), nie im Image.
 mmdebstrap:
   architectures:
     - arm64
@@ -59,6 +60,7 @@ mmdebstrap:
     - iw
     - firmware-brcm80211
     - wireless-regdb
+    - dnsmasq-base
   customize-hooks:
     # Vor customize.sh (dessen rootfs_checks-Lauf prueft die Regel) und vor update-initramfs (runner customize).
     - bash "$SRCROOT/locale_default.sh" "$1"

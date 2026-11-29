@@ -40,7 +40,8 @@ GOOD_SHARED = (
     "Path=/var/lib/systemd/timesync\nPath=/var/lib/iwd\n"
 )
 GOOD_IWD_MAIN_CONF = "# iwd rechnet selbst DHCP/Adresse\n[General]\nEnableNetworkConfiguration=true\n"
-WLAN_PACKAGES = {"iwd": "3.8-2", "hostapd": "2:2.10-24", "firmware-brcm80211": "1:20241210-2", "wireless-regdb": "2025.02-1"}
+WLAN_PACKAGES = {"iwd": "3.8-2", "hostapd": "2:2.10-24", "firmware-brcm80211": "1:20241210-2", "wireless-regdb": "2025.02-1",
+                "dnsmasq-base": "2.91-1"}
 GOOD_WERK_MOUNT = (
     "[Unit]\nDescription=Werk\n\n[Mount]\nWhat=/dev/disk/by-partlabel/werk\nWhere=/werk\nType=ext4\n"
     "Options=ro,nodev,nosuid,noexec,noatime,nofail\n\n[Install]\nWantedBy=multi-user.target\n"
@@ -563,6 +564,10 @@ IWD = "etc/systemd/system/iwd.service"
      "Paket firmware-brcm80211 fehlt"),
     (lambda r: _replace(r / DPKG_STATUS, "Package: wireless-regdb\n", "Package: regdb-fremd\n"),
      "Paket wireless-regdb fehlt"),
+    (lambda r: _replace(r / DPKG_STATUS, "Package: dnsmasq-base\n", "Package: dnsmasq-fremd\n"),
+     "Paket dnsmasq-base fehlt"),
+    (lambda r: (r / WANTS / "dnsmasq.service").symlink_to("/usr/lib/systemd/system/dnsmasq.service"),
+     "dnsmasq aktiviert"),
     (lambda r: (r / IWD_MAIN_CONF).unlink(), "iwd main.conf"),
     (lambda r: (r / IWD_MAIN_CONF).write_text("[General]\nEnableNetworkConfiguration=false\n"), "iwd main.conf"),
     (lambda r: (r / IWD_MAIN_CONF).write_text("[Network]\nEnableNetworkConfiguration=true\n"), "iwd main.conf"),
@@ -577,7 +582,8 @@ IWD = "etc/systemd/system/iwd.service"
      "WLAN"),
     (lambda r: (r / "etc/systemd/network/02-wlan0.network").write_text(""), "WLAN"),
 ], ids=["iwd-not-enabled", "iwd-masked", "hostapd-enabled", "hostapd-enabled-other-target", "no-iwd-package",
-        "no-hostapd-package", "no-firmware", "no-regdb", "no-main-conf", "network-config-off", "main-conf-wrong-section",
+        "no-hostapd-package", "no-firmware", "no-regdb", "no-dnsmasq-base", "dnsmasq-enabled",
+        "no-main-conf", "network-config-off", "main-conf-wrong-section",
         "client-profile", "ap-profile", "rfkill-blocked", "wlan0-network", "wlan-glob", "empty-wlan0-network"])
 def test_wlan_is_set_up_for_iwd_and_hostapd(tmp_path, breakit, problem):
     """Heim-WLAN per iwd, Hotspot per hostapd (der WLAN-Dienst startet es selbst): jede Abweichung allein laesst die
@@ -595,7 +601,8 @@ def test_wlan_is_set_up_for_iwd_and_hostapd(tmp_path, breakit, problem):
     lambda r: (r / "var/lib/iwd").mkdir(parents=True),  # der leere Mountpunkt der Datenpartition
     lambda r: (r / RFKILL_STATE).parent.mkdir(parents=True) or (r / RFKILL_STATE).write_text("0\n"),
     lambda r: (r / "etc/systemd/system/hostapd.service").symlink_to("/dev/null"),  # maskiert: bleibt aus
-], ids=["other-ethernet", "empty-iwd-mountpoint", "rfkill-not-blocked", "hostapd-masked"])
+    lambda r: (r / "etc/systemd/system/dnsmasq.service").symlink_to("/dev/null"),
+], ids=["other-ethernet", "empty-iwd-mountpoint", "rfkill-not-blocked", "hostapd-masked", "dnsmasq-masked"])
 def test_wlan_variants_that_are_fine(tmp_path, fixit):
     root = _good(tmp_path)
     fixit(root)
@@ -921,7 +928,8 @@ def test_docker_packages_must_match_docker_apt_version(tmp_path, package):
     root = _good(tmp_path)
     versions = _docker_versions_without_fingerprint()
     versions[package] = "5:28.5.2-1~debian.13~trixie"
-    (root / DPKG_STATUS).write_text(_dpkg_status({**versions, "rauc": "1.14-1", "rauc-service": "1.14-1"}))
+    (root / DPKG_STATUS).write_text(_dpkg_status({**versions, "rauc": "1.14-1", "rauc-service": "1.14-1",
+                                                  **WLAN_PACKAGES}))
     fails = _fail_lines(_run(root))
     assert len(fails) == 1 and f"Paket {package}: 5:28.5.2-1~debian.13~trixie statt {_docker_versions()[package]}" in fails[0]
 
@@ -931,7 +939,8 @@ def test_missing_docker_package_fails(tmp_path, package):
     root = _good(tmp_path)
     versions = _docker_versions_without_fingerprint()
     del versions[package]
-    (root / DPKG_STATUS).write_text(_dpkg_status({**versions, "rauc": "1.14-1", "rauc-service": "1.14-1"}))
+    (root / DPKG_STATUS).write_text(_dpkg_status({**versions, "rauc": "1.14-1", "rauc-service": "1.14-1",
+                                                  **WLAN_PACKAGES}))
     fails = _fail_lines(_run(root))
     assert len(fails) == 1 and f"Paket {package}: nicht installiert" in fails[0]
 
@@ -940,7 +949,7 @@ def test_docker_versions_are_not_checked_in_the_customize_run(tmp_path):
     """In der Stage (customize.sh) liegt docker-apt/ nicht neben dem Skript; der volle Lauf im postbuild-Hook prueft
     die Versionen."""
     root = _good(tmp_path)
-    (root / DPKG_STATUS).write_text(_dpkg_status({"rauc": "1.14-1"}))
+    (root / DPKG_STATUS).write_text(_dpkg_status({"rauc": "1.14-1", **WLAN_PACKAGES}))
     assert _run(root, "--customize").returncode == 0
     assert _fail_lines(_run(root))  # voller Lauf: alle vier Docker-Pakete fehlen
 

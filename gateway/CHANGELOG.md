@@ -5,6 +5,12 @@
 - Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
 
+- Das Gateway-Image schaltet das WLAN nicht mehr ab, sondern richtet es fuer die Einrichtung ein: `iwd` (Heim-WLAN,
+  aktiviert), `hostapd` und `dnsmasq-base` (Hotspot; ihre Units bleiben aus, der WLAN-Dienst startet sie selbst), `iw`,
+  `wireless-regdb` und `firmware-brcm80211`, Land DE auf der Kernel-Kommandozeile; Profile liegen auf der
+  Datenpartition (`/var/lib/iwd`), nie im Image. Nur Bluetooth bleibt per Overlay aus. Die Image-Pruefungen verlangen
+  das und weisen ein abgeschaltetes WLAN, ein Profil im Image oder aktive hostapd-/dnsmasq-Units ab.
+
 - „Code anzeigen“ auf der Geraeteseite ersetzt den Knopf fuer den Uebernahme-Code; der Code erscheint erst auf diese
   Anforderung.
 

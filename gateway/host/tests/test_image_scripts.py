@@ -963,7 +963,7 @@ def test_layer_runs_the_wlan_hook_before_customize():
 
 def test_layer_installs_iwd_hostapd_iw_and_the_wlan_firmware():
     layer = (IMAGE / "layer" / "smartheat-gateway.yaml").read_text()
-    for package in ("iwd", "hostapd", "iw", "firmware-brcm80211", "wireless-regdb"):
+    for package in ("iwd", "hostapd", "iw", "firmware-brcm80211", "wireless-regdb", "dnsmasq-base"):
         assert f"    - {package}\n" in layer, package
     assert not (IMAGE / "wlan_off.sh").exists()
 
