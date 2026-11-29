@@ -1,0 +1,446 @@
+"""WLAN-Einrichtung am Gateway, Schicht Funk-Anbindung: Hotspot (hostapd als Kindprozess, DHCP ueber systemd-networkd)
+und Heim-WLAN (iwd-Station mit gespeicherter Passphrase). Je Zustand laeuft nur einer von beiden: der Hotspot oeffnet,
+indem `iwd` gestoppt und `hostapd` gestartet wird, und schliesst umgekehrt.
+
+Alle Prozessaufrufe laufen ueber einen `Laeufer` (Liste als Argumente, nie eine Shell, `stdin` leer); im Test eine
+Attrappe. Dateien liegen unter einem Arbeitsordner (`/run/smartheat-wlan`), der networkd-Datei und dem iwd-Ordner.
+
+Geheimnisse: die Passphrase des Heim-WLANs steht nur im iwd-Profil (0600), der PMK des Hotspots nur in `hostapd.conf`
+(0600). Beides erscheint nie in Argumenten, Log oder Ausnahmetexten; Ausnahmen haben feste Texte, das Log nennt weder
+SSID noch Passwort.
+
+Ablauf von `verbinden`: gespeicherte Profile sichern, Kandidat schreiben, Hotspot schliessen (falls offen), mit `iwctl`
+verbinden, auf eine IPv4-Adresse an `wlan0` warten. Misserfolg: Kandidat weg, Altprofile zurueck; das Ergebnis liefert
+`ergebnis_abholen` (`wlan.VERSUCH_*`) fuer die Zeitsteuerung. Erst `profil_ersetzen` (nach bestaetigtem Erfolg) gibt die
+Sicherung auf."""
+import contextlib
+import ipaddress
+import logging
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
+
+from smartheat_core import dateien
+from smartheat_host import wlan
+from smartheat_host.wlan_uebergabe import passwort_pruefen, ssid_pruefen
+
+log = logging.getLogger(__name__)
+
+ARBEITSORDNER = "/run/smartheat-wlan"
+NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
+IWD_ORDNER = "/var/lib/iwd"
+SCHNITTSTELLE = "wlan0"
+HOSTAPD_BEREIT = "AP-ENABLED"
+
+BEFEHL_FRIST_S = 20.0
+HOSTAPD_FRIST_S = 15.0  # bis hostapd "AP-ENABLED" meldet
+BEENDEN_FRIST_S = 5.0  # terminate -> kill
+IWD_BEREIT_FRIST_S = 10.0  # nach dem Start von iwd bis die Station antwortet
+VERBINDEN_FRIST_S = 30.0  # iwctl connect
+ADRESSE_FRIST_S = 20.0  # Verbindung steht bis IPv4 an wlan0
+SCAN_WARTEN_S = 3.0  # nach dem Scan-Auftrag, bis iwd Ergebnisse hat
+HOSTAPD_SSID_MAX = 32
+PMK_HEX = 64
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_NETZZEILE = re.compile(r"^\s*(?:>\s+)?(.+?)\s{2,}(?:open|psk|8021x|wep)\s+\S+\s*$")
+_IW_SSID = re.compile(r"^\s*SSID:\s?(.*)$")
+_IW_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|(.)", re.DOTALL)
+_HEX = frozenset("0123456789abcdefABCDEF")
+_IWD_ROH = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- ")
+
+
+class Prozess(Protocol):
+    """Ein gestarteter Kindprozess (`Kindprozess`; im Test eine Attrappe)."""
+
+    def poll(self) -> int | None: ...
+    def zeile(self, frist_s: float) -> str | None:
+        """Naechste Ausgabezeile, None nach Ablauf der Frist oder am Ende des Stroms."""
+        ...
+    def verwerfen(self) -> None:
+        """Ab jetzt wird die Ausgabe gelesen und verworfen (der Strom darf nie volllaufen)."""
+        ...
+    def terminate(self) -> None: ...
+    def kill(self) -> None: ...
+    def wait(self, frist_s: float) -> None:
+        """Wartet auf das Ende; wirft `TimeoutError` nach der Frist."""
+        ...
+
+
+class Laeufer(Protocol):
+    def ausfuehren(self, argv: list[str], frist_s: float) -> tuple[int, str]:
+        """Rueckgabecode und Ausgabe (stdout und stderr). `OSError` (auch `TimeoutError`), wenn der Befehl nicht laeuft."""
+        ...
+
+    def starten(self, argv: list[str]) -> Prozess: ...
+
+
+class Kindprozess:
+    """`subprocess.Popen` mit einem Leser-Thread, der die Ausgabe zeilenweise bereitstellt."""
+
+    def __init__(self, argv: list[str]):
+        self._popen = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       bufsize=0, env={**os.environ, "LC_ALL": "C"})
+        self._zeilen: queue.Queue[str | None] = queue.Queue()
+        self._verwerfen = threading.Event()
+        threading.Thread(target=self._lesen, daemon=True).start()
+
+    def _lesen(self) -> None:
+        assert self._popen.stdout is not None
+        with contextlib.suppress(OSError, ValueError):
+            for roh in iter(self._popen.stdout.readline, b""):
+                if not self._verwerfen.is_set():
+                    self._zeilen.put(roh.decode("utf-8", "replace").rstrip("\r\n"))
+        self._zeilen.put(None)  # Ende des Stroms
+
+    def poll(self) -> int | None:
+        return self._popen.poll()
+
+    def zeile(self, frist_s: float) -> str | None:
+        try:
+            zeile = self._zeilen.get(timeout=max(frist_s, 0.0))
+        except queue.Empty:
+            return None
+        if zeile is None:
+            self._zeilen.put(None)  # das Ende bleibt fuer weitere Aufrufe sichtbar
+        return zeile
+
+    def verwerfen(self) -> None:
+        self._verwerfen.set()
+
+    def terminate(self) -> None:
+        self._popen.terminate()
+
+    def kill(self) -> None:
+        self._popen.kill()
+
+    def wait(self, frist_s: float) -> None:
+        try:
+            self._popen.wait(timeout=frist_s)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("Prozess beendet sich nicht") from None
+
+
+class SystemLaeufer:
+    """Der echte Laeufer: Argumentliste, nie eine Shell, `stdin` leer (iwctl fragt sonst nach der Passphrase)."""
+
+    def ausfuehren(self, argv: list[str], frist_s: float) -> tuple[int, str]:
+        try:
+            fertig = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    timeout=frist_s, check=False, text=True, errors="replace",
+                                    env={**os.environ, "LC_ALL": "C"})
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("Befehl nicht rechtzeitig fertig") from None
+        return fertig.returncode, fertig.stdout or ""
+
+    def starten(self, argv: list[str]) -> Prozess:
+        return Kindprozess(argv)
+
+
+def profil_dateiname(ssid: str) -> str:
+    """Dateiname des iwd-Profils: die SSID selbst bei Buchstaben, Ziffern, `_`, `-` und Leerzeichen, sonst `=` und die SSID
+    in Hex (so findet iwd das Profil wieder); nie ein Pfadbestandteil aus der SSID."""
+    if ssid and all(z in _IWD_ROH for z in ssid):
+        return f"{ssid}.psk"
+    return f"={ssid.encode('utf-8').hex()}.psk"
+
+
+def _ssid_ascii(ssid: str) -> bool:
+    return 1 <= len(ssid) <= HOSTAPD_SSID_MAX and all(0x20 <= ord(z) <= 0x7E for z in ssid)
+
+
+def _netzdatei() -> str:
+    schnittstelle = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE)
+    erste = int(schnittstelle.ip) - int(schnittstelle.network.network_address) + 9  # .10 wie im Zielbild
+    return ("[Match]\n"
+            f"Name={SCHNITTSTELLE}\n\n"
+            "[Network]\n"
+            f"Address={wlan.HOTSPOT_ADRESSE}\n"
+            "DHCPServer=yes\n\n"
+            "[DHCPServer]\n"
+            f"PoolOffset={erste}\n"
+            "PoolSize=41\n"
+            "EmitDNS=no\n"
+            "EmitRouter=no\n")
+
+
+def _ssids_aus_iw(ausgabe: str) -> list[str]:
+    netze: list[str] = []
+    for zeile in ausgabe.splitlines():
+        treffer = _IW_SSID.match(zeile)
+        if treffer is None:
+            continue
+        roh = bytearray()
+        for hexwert, zeichen in _IW_ESCAPE.findall(treffer.group(1)):
+            roh += bytes([int(hexwert, 16)]) if hexwert else zeichen.encode("utf-8")
+        ssid = roh.decode("utf-8", "replace")
+        if ssid and not any(ord(z) < 0x20 for z in ssid) and ssid not in netze:
+            netze.append(ssid)
+    return netze
+
+
+def _ssids_aus_iwctl(ausgabe: str) -> list[str]:
+    netze: list[str] = []
+    for zeile in _ANSI.sub("", ausgabe).splitlines():
+        treffer = _NETZZEILE.match(zeile)
+        if treffer is not None and treffer.group(1) not in netze:
+            netze.append(treffer.group(1))
+    return netze
+
+
+class FunkAnbindung:
+    """Hotspot und Heim-WLAN hinter der Schnittstelle der Uebergabe (`scan`, `verbinden`, `profil_ersetzen`) plus
+    `hotspot_oeffnen`/`hotspot_schliessen` fuer die Zeitsteuerung. Nicht threadsicher."""
+
+    def __init__(self, laeufer: Laeufer, arbeitsordner: str | Path = ARBEITSORDNER,
+                 networkd_datei: str | Path = NETWORKD_DATEI, iwd_ordner: str | Path = IWD_ORDNER,
+                 uhr: Callable[[], float] = time.monotonic, schlafen: Callable[[float], None] = time.sleep):
+        self._laeufer = laeufer
+        self._arbeit = Path(arbeitsordner)
+        self._netzdatei = Path(networkd_datei)
+        self._iwd = Path(iwd_ordner)
+        self._uhr = uhr
+        self._schlafen = schlafen
+        self._prozess: Prozess | None = None
+        self._zuletzt: list[str] = []  # zuletzt gescannte Netze (fuer den Hotspot-Zustand)
+        self._ergebnis: str | None = None
+
+    # --- Hilfen ---
+
+    def _befehl(self, argv: list[str], frist_s: float = BEFEHL_FRIST_S) -> str:
+        rc, ausgabe = self._laeufer.ausfuehren(argv, frist_s)
+        if rc != 0:
+            raise OSError(f"Befehl {argv[0]} fehlgeschlagen")
+        return ausgabe
+
+    @property
+    def hotspot_offen(self) -> bool:
+        return self._prozess is not None
+
+    def hotspot_lebt(self) -> bool:
+        """hostapd laeuft noch (False, wenn kein Hotspot offen ist oder der Prozess sich beendet hat)."""
+        return self._prozess is not None and self._prozess.poll() is None
+
+    def ergebnis_abholen(self) -> str | None:
+        """Ergebnis des letzten Verbindungsversuchs (`wlan.VERSUCH_ERFOLG`, `VERSUCH_PASSWORT_FALSCH`, `VERSUCH_NETZ_FEHLT`),
+        einmal; sonst None."""
+        ergebnis, self._ergebnis = self._ergebnis, None
+        return ergebnis
+
+    # --- Hotspot ---
+
+    def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None:
+        """Stoppt iwd, schreibt Konfiguration und networkd-Datei, startet hostapd und wartet auf die Bereitschaft. Scheitert
+        es, ist alles zurueckgenommen (iwd laeuft wieder) und `OSError` geworfen."""
+        if not _ssid_ascii(ssid) or len(pmk_hex) != PMK_HEX or any(z not in _HEX for z in pmk_hex):
+            raise ValueError("SSID oder PMK des Hotspots ungueltig")
+        if self._prozess is not None:
+            if self.hotspot_lebt():
+                return
+            self.hotspot_schliessen_still()
+        with contextlib.suppress(OSError):
+            self._station_scan()  # die Liste fuer den Hotspot-Zustand, solange iwd noch laeuft
+        try:
+            self._befehl(["systemctl", "stop", "iwd"])
+            conf = self._arbeit / "hostapd.conf"
+            dateien.schreiben_text(conf, self._hostapd_conf(ssid, pmk_hex), modus=dateien.PRIVAT)
+            dateien.schreiben_text(self._netzdatei, _netzdatei(), modus=dateien.LESBAR)
+            self._befehl(["networkctl", "reload"])
+            self._prozess = self._laeufer.starten(["hostapd", str(conf)])
+            self._auf_bereit_warten(self._prozess)
+        except Exception:
+            self.hotspot_schliessen_still()
+            log.error("Hotspot konnte nicht geoeffnet werden")
+            raise OSError("Hotspot konnte nicht geoeffnet werden") from None
+        self._prozess.verwerfen()
+        log.info("Hotspot offen")
+
+    def _hostapd_conf(self, ssid: str, pmk_hex: str) -> str:
+        return "\n".join([
+            f"interface={SCHNITTSTELLE}", "driver=nl80211", f"ssid={ssid}", "country_code=DE", "hw_mode=g", "channel=1",
+            "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={pmk_hex}",
+            f"ctrl_interface={self._arbeit}/hostapd", ""])
+
+    def _auf_bereit_warten(self, prozess: Prozess) -> None:
+        ende = self._uhr() + HOSTAPD_FRIST_S
+        while self._uhr() < ende:
+            zeile = prozess.zeile(min(1.0, max(ende - self._uhr(), 0.0)))
+            if zeile is not None and HOSTAPD_BEREIT in zeile:
+                return
+            if prozess.poll() is not None:
+                raise OSError("hostapd beendet")
+            if zeile is None:
+                self._schlafen(0.2)  # Frist verstrichen oder Strom zu: nicht im Kreis laufen
+        raise OSError("hostapd nicht rechtzeitig bereit")
+
+    def hotspot_schliessen(self) -> None:
+        """Beendet hostapd, raeumt die Dateien auf und startet iwd. Alle Schritte laufen, auch wenn einer scheitert; der
+        erste Fehler wird als `OSError` gemeldet. Ohne offenen Hotspot geschieht nichts."""
+        if self._prozess is None:
+            return
+        if not self.hotspot_schliessen_still():
+            raise OSError("Hotspot nicht sauber geschlossen")
+        log.info("Hotspot geschlossen")
+
+    def hotspot_schliessen_still(self) -> bool:
+        """Wie `hotspot_schliessen`, aber ohne Ausnahme; True, wenn alle Schritte gelangen."""
+        ok = True
+        prozess, self._prozess = self._prozess, None
+        if prozess is not None:
+            ok = self._beenden(prozess)
+        for datei in (self._arbeit / "hostapd.conf", self._netzdatei):
+            try:
+                datei.unlink(missing_ok=True)
+            except OSError:
+                ok = False
+        for argv in (["networkctl", "reload"], ["ip", "addr", "flush", "dev", SCHNITTSTELLE],
+                     ["systemctl", "start", "iwd"]):
+            try:
+                self._befehl(argv)
+            except OSError:
+                ok = False
+        return ok
+
+    def _beenden(self, prozess: Prozess) -> bool:
+        try:
+            prozess.terminate()
+            prozess.wait(BEENDEN_FRIST_S)
+            return True
+        except TimeoutError:
+            pass
+        except OSError:
+            return False
+        try:
+            prozess.kill()
+            prozess.wait(BEENDEN_FRIST_S)
+        except OSError:
+            return False
+        return True
+
+    # --- Scan ---
+
+    def scan(self) -> list[str]:
+        """Sichtbare Netze. Im Hotspot `iw ... scan ap-force`, bei Misserfolg die zuletzt vor dem Oeffnen gescannte Liste;
+        sonst `iwctl` (`OSError`, wenn der Funk nicht antwortet)."""
+        if self._prozess is None:
+            return self._station_scan()
+        try:
+            rc, ausgabe = self._laeufer.ausfuehren(["iw", "dev", SCHNITTSTELLE, "scan", "ap-force"], BEFEHL_FRIST_S)
+        except OSError:
+            return list(self._zuletzt)
+        if rc != 0:
+            return list(self._zuletzt)
+        netze = _ssids_aus_iw(ausgabe)
+        if netze:
+            self._zuletzt = netze
+        return list(netze)
+
+    def _station_scan(self) -> list[str]:
+        with contextlib.suppress(OSError):  # laeuft schon ein Scan, liefert get-networks trotzdem die bekannte Liste
+            self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "scan"], BEFEHL_FRIST_S)
+        self._schlafen(SCAN_WARTEN_S)
+        netze = _ssids_aus_iwctl(self._befehl(["iwctl", "station", SCHNITTSTELLE, "get-networks"]))
+        self._zuletzt = netze
+        return list(netze)
+
+    # --- Heim-WLAN ---
+
+    def verbinden(self, ssid: str, passwort: str) -> None:
+        """Siehe Modul. Wirft `ValueError` bei ungueltigen Werten (vor jeder Aenderung) und `OSError`, wenn der Funk nicht
+        arbeitet (Altprofile sind dann zurueck); Misserfolg der Verbindung ist ein Ergebnis, keine Ausnahme."""
+        if ssid_pruefen(ssid) or passwort_pruefen(passwort):
+            raise ValueError("SSID oder Passwort ungueltig")
+        self._ergebnis = None
+        self._sichern()
+        try:
+            self._profil_schreiben(ssid, passwort)
+            if self._prozess is not None:
+                self.hotspot_schliessen()
+            ergebnis = self._versuch(ssid)
+        except Exception:
+            self._wiederherstellen(ssid)
+            log.error("Verbindungsversuch nicht moeglich")
+            raise OSError("Verbindungsversuch nicht moeglich") from None
+        if ergebnis != wlan.VERSUCH_ERFOLG:
+            self._wiederherstellen(ssid)
+        self._ergebnis = ergebnis
+        log.info("Verbindungsversuch beendet: %s", ergebnis)
+
+    def profil_ersetzen(self, ssid: str, passwort: str) -> None:
+        """Nach bestaetigtem Erfolg: das Profil steht, andere Profile und die Sicherung entfallen."""
+        if ssid_pruefen(ssid) or passwort_pruefen(passwort):
+            raise ValueError("SSID oder Passwort ungueltig")
+        self._profil_schreiben(ssid, passwort)
+        neu = profil_dateiname(ssid)
+        for datei in self._iwd.glob("*.psk"):
+            if datei.name != neu:
+                datei.unlink(missing_ok=True)
+        self._sicherung_leeren()
+        log.info("Profil ersetzt")
+
+    def _profil_schreiben(self, ssid: str, passwort: str) -> None:
+        if len(passwort) == PMK_HEX:
+            inhalt = f"[Security]\nPreSharedKey={passwort.lower()}\n"
+        else:
+            inhalt = f"[Security]\nPassphrase={passwort}\n"
+        dateien.schreiben_text(self._iwd / profil_dateiname(ssid), inhalt, modus=dateien.PRIVAT)
+
+    def _sicherung_leeren(self) -> None:
+        for datei in (self._arbeit / "alt").glob("*"):
+            datei.unlink(missing_ok=True)
+
+    def _sichern(self) -> None:
+        self._sicherung_leeren()
+        for datei in self._iwd.glob("*.psk"):
+            dateien.schreiben(self._arbeit / "alt" / datei.name, datei.read_bytes(), modus=dateien.PRIVAT)
+            datei.unlink()
+
+    def _wiederherstellen(self, ssid: str) -> None:
+        with contextlib.suppress(OSError):
+            (self._iwd / profil_dateiname(ssid)).unlink(missing_ok=True)
+        for datei in (self._arbeit / "alt").glob("*"):
+            try:
+                dateien.schreiben(self._iwd / datei.name, datei.read_bytes(), modus=dateien.PRIVAT)
+                datei.unlink()
+            except OSError:
+                log.error("Altprofil nicht wiederhergestellt")
+
+    def _versuch(self, ssid: str) -> str:
+        if not self._auf_station_warten():
+            return wlan.VERSUCH_NETZ_FEHLT
+        rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
+        if rc == 0:
+            return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
+        if "operation failed" in ausgabe.lower():
+            try:
+                sichtbar = ssid in self._station_scan()
+            except OSError:
+                sichtbar = False
+            return wlan.VERSUCH_PASSWORT_FALSCH if sichtbar else wlan.VERSUCH_NETZ_FEHLT
+        return wlan.VERSUCH_NETZ_FEHLT  # "Invalid network name" und alles Unbekannte
+
+    def _auf_station_warten(self) -> bool:
+        ende = self._uhr() + IWD_BEREIT_FRIST_S
+        while True:
+            rc, _ = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "show"], BEFEHL_FRIST_S)
+            if rc == 0:
+                return True
+            if self._uhr() >= ende:
+                return False
+            self._schlafen(1.0)
+
+    def _auf_adresse_warten(self) -> bool:
+        ende = self._uhr() + ADRESSE_FRIST_S
+        while True:
+            rc, ausgabe = self._laeufer.ausfuehren(["ip", "-4", "-o", "addr", "show", "dev", SCHNITTSTELLE], BEFEHL_FRIST_S)
+            if rc == 0 and " inet " in ausgabe:
+                return True
+            if self._uhr() >= ende:
+                return False
+            self._schlafen(1.0)

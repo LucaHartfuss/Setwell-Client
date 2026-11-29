@@ -1,4 +1,4 @@
-"""Uebergabe der WLAN-Einrichtung vom Container an den Host: Eingabepruefung, PMK, Protokoll, Grenze je Fenster und der
+"""Uebergabe der WLAN-Einrichtung vom Container an den Host: Eingabepruefung, Protokoll, Grenze je Fenster und der
 Unix-Socket (echter Socket in einem kurzen Verzeichnis unter TMPDIR, Pfadlaenge von AF_UNIX).
 
 Der Container gilt als nicht vertrauenswuerdig: jede Eingabe wird im Host geprueft, nie ein Wert im Log."""
@@ -21,7 +21,6 @@ from smartheat_host.wlan_uebergabe import (
     UebergabeFehler,
     UebergabeServer,
     passwort_pruefen,
-    pmk_berechnen,
     ssid_pruefen,
 )
 
@@ -41,11 +40,11 @@ class FunkAttrappe:
             raise OSError("kein Funk")
         return list(self.netze)
 
-    def verbinden(self, ssid, pmk):
-        self.aufrufe.append(("verbinden", ssid, pmk))
+    def verbinden(self, ssid, passwort):
+        self.aufrufe.append(("verbinden", ssid, passwort))
 
-    def profil_ersetzen(self, ssid, pmk):
-        self.aufrufe.append(("profil_ersetzen", ssid, pmk))
+    def profil_ersetzen(self, ssid, passwort):
+        self.aufrufe.append(("profil_ersetzen", ssid, passwort))
 
 
 def entscheidung(funk=wlan.FUNK_HOTSPOT, fehler=None, ersetzen=False):
@@ -125,21 +124,6 @@ def test_passwort_muss_text_sein():
     assert passwort_pruefen(12345678) == "passwort_ungueltig"
 
 
-def test_pmk_testvektor_ieee_80211i():
-    assert pmk_berechnen("IEEE", "password") == "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
-
-
-def test_pmk_testvektor_zweiter_aus_80211i():
-    ssid = "ThisIsASSID"
-    passwort = "ThisIsAPassword"
-    assert pmk_berechnen(ssid, passwort) == "0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af"
-
-
-def test_pmk_bei_64_hex_ist_das_passwort_selbst():
-    pmk = "0123456789ABCDEF" * 4
-    assert pmk_berechnen("egal", pmk) == pmk.lower()
-
-
 # --- Protokoll ohne Socket ---
 
 
@@ -195,8 +179,7 @@ def test_antwort_nennt_nie_den_wert(uebergabe):
     roh = uebergabe.bearbeiten(json.dumps({"art": "speichern", "ssid": SSID, "passwort": "zu kurz"}).encode()).decode()
     assert SSID not in roh and "zu kurz" not in roh
     roh = uebergabe.bearbeiten(json.dumps({"art": "speichern", "ssid": SSID, "passwort": PASSWORT}).encode()).decode()
-    assert PASSWORT not in roh and SSID not in roh and pmk_berechnen(SSID, PASSWORT) not in roh
-
+    assert PASSWORT not in roh and SSID not in roh
 
 def test_speichern_merkt_kandidat_nur_im_speicher(uebergabe, funk):
     antwort = anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
@@ -210,21 +193,14 @@ def test_verbinden_ohne_kandidat(uebergabe, funk):
     assert funk.aufrufe == []
 
 
-def test_verbinden_reicht_ssid_und_pmk_an_den_funk(uebergabe, funk):
+def test_verbinden_reicht_ssid_und_passwort_an_den_funk(uebergabe, funk):
     anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
     assert anfrage(uebergabe, art="verbinden")["ok"] is True
-    assert funk.aufrufe == [("verbinden", SSID, pmk_berechnen(SSID, PASSWORT))]
-
-
-def test_passwort_wird_nicht_aufbewahrt(uebergabe):
-    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
-    inhalt = repr(vars(uebergabe))
-    assert PASSWORT not in inhalt
-    assert pmk_berechnen(SSID, PASSWORT) in inhalt
+    assert funk.aufrufe == [("verbinden", SSID, PASSWORT)]
 
 
 def test_funk_fehler_beim_verbinden(uebergabe, funk):
-    def kaputt(ssid, pmk):
+    def kaputt(ssid, passwort):
         raise OSError("kein Funk")
 
     funk.verbinden = kaputt
@@ -236,7 +212,6 @@ def test_funk_fehler_beim_verbinden(uebergabe, funk):
 def test_profil_wird_erst_nach_erfolg_ersetzt(uebergabe, funk):
     anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
     anfrage(uebergabe, art="verbinden")
-    pmk = pmk_berechnen(SSID, PASSWORT)
     # Versuch laeuft, dann Fehlschlag: kein Ersetzen, Kandidat bleibt fuer einen neuen Versuch
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT, fehler=wlan.VERSUCH_PASSWORT_FALSCH))
@@ -244,7 +219,7 @@ def test_profil_wird_erst_nach_erfolg_ersetzt(uebergabe, funk):
     # Neuer Versuch mit demselben Kandidaten, Erfolg: jetzt wird das Profil ersetzt, der Kandidat ist danach weg
     assert anfrage(uebergabe, art="verbinden")["ok"] is True
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
-    assert funk.aufrufe[-1] == ("profil_ersetzen", SSID, pmk)
+    assert funk.aufrufe[-1] == ("profil_ersetzen", SSID, PASSWORT)
     assert anfrage(uebergabe, art="scan")["zustand"]["kandidat"] is False
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))  # ein zweites Mal: nichts mehr
     assert sum(1 for a in funk.aufrufe if isinstance(a, tuple) and a[0] == "profil_ersetzen") == 1
@@ -343,7 +318,6 @@ def test_uebernahme_fehler_mit_unbekanntem_grund(funk, grund):
 
 def test_kein_geheimnis_im_log(uebergabe, caplog):
     caplog.set_level(logging.DEBUG)
-    pmk = pmk_berechnen(SSID, PASSWORT)
     anfrage(uebergabe, art="scan")
     anfrage(uebergabe, art="speichern", ssid=SSID, passwort="zu kurz")
     anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
@@ -353,7 +327,7 @@ def test_kein_geheimnis_im_log(uebergabe, caplog):
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
     text = caplog.text
     assert text  # es wird protokolliert
-    for geheim in (SSID, PASSWORT, "zu kurz", pmk, "Eins"):
+    for geheim in (SSID, PASSWORT, "zu kurz", "Eins"):
         assert geheim not in text
 
 
@@ -426,7 +400,7 @@ def test_socket_ablauf_speichern_verbinden(server, funk):
     zeile = json.dumps({"art": "speichern", "ssid": SSID, "passwort": PASSWORT}).encode() + b"\n"
     assert json.loads(austausch(server, zeile))["zustand"]["kandidat"] is True
     assert json.loads(austausch(server, b'{"art": "verbinden"}\n'))["ok"] is True
-    assert funk.aufrufe == [("verbinden", SSID, pmk_berechnen(SSID, PASSWORT))]
+    assert funk.aufrufe == [("verbinden", SSID, PASSWORT)]
 
 
 def test_socket_unbekannte_art_und_kaputtes_json(server):
@@ -561,10 +535,9 @@ def test_schliessen_entfernt_nur_den_eigenen_socket(verzeichnis, uebergabe):
 
 def test_socket_kein_geheimnis_im_log(server, caplog):
     caplog.set_level(logging.DEBUG)
-    pmk = pmk_berechnen(SSID, PASSWORT)
     austausch(server, json.dumps({"art": "speichern", "ssid": SSID, "passwort": PASSWORT}).encode() + b"\n")
     austausch(server, json.dumps({"art": "speichern", "ssid": SSID, "passwort": "kurz"}).encode() + b"\n")
     austausch(server, b'{"art": "verbinden"}\n')
     austausch(server, ("{" + SSID + PASSWORT + "\n").encode())
-    for geheim in (SSID, PASSWORT, pmk):
+    for geheim in (SSID, PASSWORT):
         assert geheim not in caplog.text

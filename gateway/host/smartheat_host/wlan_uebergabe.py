@@ -1,12 +1,13 @@
 """WLAN-Einrichtung am Gateway, Schicht Uebergabe: der Container schickt seine Anfragen ueber einen Unix-Socket an den Host.
-Der Container gilt als nicht vertrauenswuerdig: der Host prueft jede Eingabe selbst, rechnet den PMK selbst und gibt nie
-einen Wert zurueck oder ins Log. Das Passwort wird nach der Berechnung des PMK nicht aufbewahrt.
+Der Container gilt als nicht vertrauenswuerdig: der Host prueft jede Eingabe selbst und gibt nie einen Wert zurueck oder
+ins Log. Das Passwort bleibt nur im Speicher, bis die Funk-Anbindung es als iwd-Profil schreibt (WPA3 braucht die
+Passphrase, ein abgeleiteter Schluessel genuegt dort nicht).
 
 Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilenende), eine Zeile JSON als Antwort mit
 `ok`, bei `ok: false` dem `grund` und immer dem `zustand` fuer die Geraeteseite (`netze` aus dem letzten Scan, `funk`,
 `verbindungsfehler`, `kandidat`). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
-- `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und PMK) nur im Speicher merken; hoechstens
+- `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
 - `verbinden`: den Kandidaten verwenden (Funk-Anbindung startet den Versuch). Das gespeicherte Profil ersetzt der Host erst
   nach Erfolg des Versuchs (`Entscheidung.profil_ersetzen`), sonst bleibt das alte.
@@ -17,7 +18,6 @@ Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilen
 
 Nicht threadsicher: Dienstschleife und Socket laufen im selben Thread (`UebergabeServer.bedienen` je Takt).
 Die Funk-Anbindung (`Funk`) ist eine schmale Schnittstelle; der Dienst setzt sie ein."""
-import hashlib
 import json
 import logging
 import os
@@ -64,11 +64,11 @@ class Funk(Protocol):
         """Sichtbare Netze (SSIDs). Wirft `OSError`, wenn der Funk nicht antwortet."""
         ...
 
-    def verbinden(self, ssid: str, pmk: str) -> None:
-        """Startet den Verbindungsversuch mit dem PMK (hex); das Ergebnis meldet die Anbindung als `Eingabe.versuch`."""
+    def verbinden(self, ssid: str, passwort: str) -> None:
+        """Startet den Verbindungsversuch mit der Passphrase; das Ergebnis meldet die Anbindung als `Eingabe.versuch`."""
         ...
 
-    def profil_ersetzen(self, ssid: str, pmk: str) -> None:
+    def profil_ersetzen(self, ssid: str, passwort: str) -> None:
         """Ersetzt das gespeicherte Profil durch dieses (erst nach erfolgreicher Verbindung)."""
         ...
 
@@ -97,20 +97,13 @@ def passwort_pruefen(passwort: object) -> str | None:
     return "passwort_ungueltig"
 
 
-def pmk_berechnen(ssid: str, passwort: str) -> str:
-    """PMK (hex) nach IEEE 802.11i: PBKDF2-HMAC-SHA1, 4096 Runden, 32 Byte. 64 Hex-Zeichen sind schon der PMK."""
-    if len(passwort) == PMK_HEX:
-        return passwort.lower()
-    return hashlib.pbkdf2_hmac("sha1", passwort.encode("ascii"), ssid.encode("utf-8"), 4096, 32).hex()
-
-
 class Uebergabe:
     """Zustand und Protokoll der Uebergabe, ohne Socket: `bearbeiten` macht aus einer Anfragezeile die Antwortzeile."""
 
     def __init__(self, funk: Funk):
         self._funk = funk
         self._netze: list[str] = []
-        self._kandidat: tuple[str, str] | None = None  # (SSID, PMK hex), nur im Speicher
+        self._kandidat: tuple[str, str] | None = None  # (SSID, Passwort), nur im Speicher
         self._versuch: tuple[str, str] | None = None  # das Paar des laufenden Versuchs; nur es wird Profil
         self._entscheidung: wlan.Entscheidung | None = None
         self._fenster = False
@@ -134,12 +127,12 @@ class Uebergabe:
         self._entscheidung = entscheidung
         if entscheidung.profil_ersetzen and self._versuch is not None:
             # Nur das Paar des Versuchs, der gerade gelungen ist, nie ein spaeter gespeicherter Kandidat.
-            ssid, pmk = self._versuch
+            ssid, passwort = self._versuch
             self._versuch = None
-            if self._kandidat == (ssid, pmk):
+            if self._kandidat == (ssid, passwort):
                 self._kandidat = None
             try:
-                self._funk.profil_ersetzen(ssid, pmk)
+                self._funk.profil_ersetzen(ssid, passwort)
             except OSError:
                 log.error("Profil konnte nicht ersetzt werden")
             else:
@@ -218,7 +211,7 @@ class Uebergabe:
         grund = ssid_pruefen(ssid) or passwort_pruefen(passwort)
         if grund is not None or not isinstance(ssid, str) or not isinstance(passwort, str):
             return grund or "ssid_ungueltig"
-        self._kandidat = (ssid, pmk_berechnen(ssid, passwort))
+        self._kandidat = (ssid, passwort)
         return None
 
     def _verbinden(self, _anfrage: dict) -> str | None:

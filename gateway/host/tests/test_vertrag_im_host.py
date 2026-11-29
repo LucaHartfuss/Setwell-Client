@@ -140,10 +140,10 @@ def test_der_wlan_client_spricht_mit_dem_echten_host_server():
         def scan(self):
             return ["Eins", "Zwei"]
 
-        def verbinden(self, ssid, pmk):
-            self.aufrufe.append(("verbinden", ssid, len(pmk)))
+        def verbinden(self, ssid, passwort):
+            self.aufrufe.append(("verbinden", ssid, len(passwort)))
 
-        def profil_ersetzen(self, ssid, pmk):
+        def profil_ersetzen(self, ssid, passwort):
             raise AssertionError("kein Profil vor dem Erfolg")
 
     funk = Funk()
@@ -167,7 +167,7 @@ def test_der_wlan_client_spricht_mit_dem_echten_host_server():
         assert client.verbinden().grund == "kein_kandidat"  # eine Ablehnung des Hosts kommt mit ihrem Grund an
         speichern = client.speichern("Heimnetz", "geheimes-passwort-123")
         assert speichern.ok and speichern.zustand.kandidat is True
-        assert client.verbinden().ok and funk.aufrufe == [("verbinden", "Heimnetz", 64)]
+        assert client.verbinden().ok and funk.aufrufe == [("verbinden", "Heimnetz", 21)]  # Laenge der Passphrase, nicht eines abgeleiteten Schluessels
         assert client.uebernahme_fehler("abgelehnt").ok
     finally:
         ende.set()
