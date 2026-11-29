@@ -1,13 +1,13 @@
 #!/bin/bash
-# Updater-Integrationstest: drei signierte Test-Bundles mit je einem eigenen Image als OCI-Archiv (0.9.1 gesund, 0.9.2
-# gesund, 0.9.3: die Laufzeit wirft im laufenden Prozess, make_test_bundles.py; die Archive entstehen wie im Release aus
+# Updater-Integrationstest: drei signierte Test-Bundles mit je einem eigenen Image als OCI-Archiv (90.0.1 gesund, 90.0.2
+# gesund, 90.0.3: die Laufzeit wirft im laufenden Prozess, make_test_bundles.py; die Archive entstehen wie im Release aus
 # einem Index per skopeo, eine lokale Registry ist nur ihre Quelle), ein Dateiserver als Release-Host und der
 # Fake-Bootstrap fuer den Bootstrap des Geraetekerns, der Fake-Broker als Weg der Soll-Version (Konfigurationsdokument mit
 # software, gesendet in der Rolle des Dienstes; die Laufzeit schreibt es nach data/software_soll.json) und der echte
 # Updater (host/tests/updater_testlauf.py: smartheat_host.updater.main --once mit eigenen Einstellungen) in einem
 # Debian-13-Container, der docker compose ueber den
-# Docker-Socket des Hosts steuert. Geprueft: 0.9.1 -> 0.9.2 gelingt (Archiv geladen und geloescht, Start ohne Pull,
-# `compose pull` ueberspringt das Image mit pull_policy: never), 0.9.3 wird zurueckgerollt (der Rueckweg startet das
+# Docker-Socket des Hosts steuert. Geprueft: 90.0.1 -> 90.0.2 gelingt (Archiv geladen und geloescht, Start ohne Pull,
+# `compose pull` ueberspringt das Image mit pull_policy: never), 90.0.3 wird zurueckgerollt (der Rueckweg startet das
 # Image der vorigen Version, das noch da ist), ein manipuliertes
 # Manifest (Signatur einer anderen Version) wird abgelehnt, ohne Container anzufassen. Der Docker braucht den
 # containerd-Speicher wie das Geraet (docker-daemon.json): nur er loest name@<Index-Digest> aus einem geladenen Archiv auf. Die
@@ -27,7 +27,7 @@ RESULTS="shg-upd-results" # Mitschnitt von up/result am Fake-Broker
 API_URL="http://127.0.0.1:18092"
 REGISTRY="shg-upd-registry"
 FILES="shg-upd-files"     # Release-Host: Manifeste, Bundle-Dateien und Archive (Name wie im manifest_url)
-VERSIONS=(0.9.1 0.9.2 0.9.3)
+VERSIONS=(90.0.1 90.0.2 90.0.3)  # weit ueber jeder echten Version: der Updater lehnt <= GATEWAY_VERSION ab
 # Multi-Arch-Index-Digests (docker buildx imagetools inspect <image>, 2026-10-06).
 REGISTRY_IMAGE="registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 DEBIAN_IMAGE="debian:trixie@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5"
@@ -67,7 +67,7 @@ cleanup() {
   for id in $(project_containers); do
     volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$id")"
   done
-  [ -f "$DATA/bundles/0.9.1/docker-compose.yml" ] && compose_bundle 0.9.1 down -v --remove-orphans >/dev/null 2>&1
+  [ -f "$DATA/bundles/90.0.1/docker-compose.yml" ] && compose_bundle 90.0.1 down -v --remove-orphans >/dev/null 2>&1
   ids="$(project_containers)"
   # shellcheck disable=SC2086  # IDs und Volumes bewusst einzeln
   [ -n "$ids" ] && docker rm -f -v $ids >/dev/null 2>&1
@@ -85,7 +85,7 @@ trap cleanup EXIT
 # Abbruch einer Stufe mit Logs (die folgenden Stufen bauen aufeinander auf).
 die() {
   echo "FAIL: $1"
-  [ -f "$DATA/bundles/0.9.1/docker-compose.yml" ] && compose_bundle 0.9.1 logs --no-color 2>/dev/null | tail -n 80
+  [ -f "$DATA/bundles/90.0.1/docker-compose.yml" ] && compose_bundle 90.0.1 logs --no-color 2>/dev/null | tail -n 80
   exit 1
 }
 stage_done() { [ "$FAIL" = 0 ] || die "$1"; }
@@ -155,7 +155,7 @@ json.dump({"format": "smartheat-werk-1", "seriennummer": "SHG-0001", "hostname":
 find "$DATA" -path "$PKI" -prune -o -path "$DATA/archives" -prune -o -exec chmod 777 {} +
 
 # 5. Test-Bundles (Wegwerf-Root und -Release-Zertifikat) bauen und von einem Dateiserver ausliefern; dazu ein manipuliertes
-# Manifest 0.9.4 (make_test_bundles.py: Manifest von 0.9.2 mit geaenderter Version, andere Bytes als die Signatur von 0.9.2).
+# Manifest 90.0.4 (make_test_bundles.py: Manifest von 90.0.2 mit geaenderter Version, andere Bytes als die Signatur von 90.0.2).
 run_in_image -v "$REPO/gateway:/gw:ro" -v "$DATA:$DATA" "$BUILDER_IMAGE" sh -c \
   'pip install --quiet --disable-pip-version-check --root-user-action=ignore pyyaml==6.0.3 cryptography==50.0.2 >&2 \
    && python /gw/host/tests/fixtures/make_test_bundles.py "$@"' \
@@ -167,22 +167,22 @@ docker run -d --name "$FILES" --network "$NET" --security-opt label=disable -v "
 ok=0
 for _ in $(seq 1 30); do
   docker run --rm --network "$NET" "$BUILDER_IMAGE" python -c \
-    "import urllib.request; urllib.request.urlopen('http://$FILES:8000/0.9.2/manifest.json', timeout=3)" >/dev/null 2>&1 \
+    "import urllib.request; urllib.request.urlopen('http://$FILES:8000/90.0.2/manifest.json', timeout=3)" >/dev/null 2>&1 \
     && { ok=1; break; }
   sleep 1
 done
 [ "$ok" = 1 ] || die "Dateiserver antwortet nicht"
 
 # 6. Erstes Bundle wie install.sh --bundle und der Erststart (firstboot.py): das Archiv laden (kein Pull), Start per Compose
-docker load -i "$DATA/release/0.9.1/gateway-image.oci.tar" >/dev/null || die "docker load des Archivs 0.9.1"
-image_known() { docker image inspect "smartheat-gateway@${REFS[$1]}" >/dev/null 2>&1; }  # $1 = 0 (0.9.1), 1 (0.9.2), 2 (0.9.3)
-image_known 0 || die "Image von 0.9.1 nach dem Laden nicht als smartheat-gateway@<Index-Digest> bekannt"
-mkdir -p "$DATA/bundles/0.9.1"
+docker load -i "$DATA/release/90.0.1/gateway-image.oci.tar" >/dev/null || die "docker load des Archivs 90.0.1"
+image_known() { docker image inspect "smartheat-gateway@${REFS[$1]}" >/dev/null 2>&1; }  # $1 = 0 (90.0.1), 1 (90.0.2), 2 (90.0.3)
+image_known 0 || die "Image von 90.0.1 nach dem Laden nicht als smartheat-gateway@<Index-Digest> bekannt"
+mkdir -p "$DATA/bundles/90.0.1"
 for name in docker-compose.yml mosquitto.conf manifest.json manifest.json.sig; do
-  cp "$DATA/release/0.9.1/$name" "$DATA/bundles/0.9.1/"
+  cp "$DATA/release/90.0.1/$name" "$DATA/bundles/90.0.1/"
 done
-printf '{"current": "0.9.1", "previous": null, "rejected": [], "in_progress": null}' >"$DATA/updater/state.json"
-compose_bundle 0.9.1 up -d >/dev/null 2>&1 || die "compose up 0.9.1"
+printf '{"current": "90.0.1", "previous": null, "rejected": [], "in_progress": null}' >"$DATA/updater/state.json"
+compose_bundle 90.0.1 up -d >/dev/null 2>&1 || die "compose up 90.0.1"
 ok=0
 for _ in $(seq 1 45); do
   curl -fsS "$API_URL/_e2e/state" 2>/dev/null | grep -q '"registrations": [1-9]' && { ok=1; break; }; sleep 2
@@ -196,7 +196,7 @@ docker run -d --name "$RESULTS" --network "$NET" --security-opt label=disable --
   "$MOSQ_IMAGE" \
   mosquitto_sub -h "$BROKER" -p 8883 --cafile /pki/ca.pem --cert /pki/dienst.pem --key /pki/dienst.key -q 1 \
   -t "smartheat/$DEVICE_ID/up/result" >/dev/null || die "Mitschnitt startet nicht"
-echo "PASS: Archive, Bundles, Start mit 0.9.1 (Archiv geladen, kein Pull)"
+echo "PASS: Archive, Bundles, Start mit 90.0.1 (Archiv geladen, kein Pull)"
 
 # 7. Aufruf des Updaters im Werkzeug-Image (Schritt 1: Docker-Client und Compose-Plugin aus Debian 13, wie auf dem Geraet)
 # Vom Kern nur, was install.sh auf das Geraet kopiert (SHIPPED_CORE: smartheat_core/__init__.py und dateien.py).
@@ -281,48 +281,48 @@ created_times() {
   for id in $(project_containers); do docker inspect -f '{{.Name}} {{.Id}} {{.Created}}' "$id"; done | sort
 }
 
-# 8. 0.9.1 -> 0.9.2: ohne synchrone Uhr passiert nichts (kein Abruf, keine Ablehnung), mit Uhr: aktualisiert
-set_desired 0.9.2
-UHR=aus expect_word wartet_auf_zeit 0.9.2
-state_is 's["current"] == "0.9.1" and s["rejected"] == [] and s["in_progress"] is None and s.get("pending_reports", []) == []' \
+# 8. 90.0.1 -> 90.0.2: ohne synchrone Uhr passiert nichts (kein Abruf, keine Ablehnung), mit Uhr: aktualisiert
+set_desired 90.0.2
+UHR=aus expect_word wartet_auf_zeit 90.0.2
+state_is 's["current"] == "90.0.1" and s["rejected"] == [] and s["in_progress"] is None and s.get("pending_reports", []) == []' \
   || fail "state.json ohne Uhr: $(cat "$DATA/updater/state.json")"
-[ -e "$DATA/bundles/0.9.2" ] && fail "ohne synchrone Uhr wurde ein Bundle abgelegt"
+[ -e "$DATA/bundles/90.0.2" ] && fail "ohne synchrone Uhr wurde ein Bundle abgelegt"
 image_known 1 && fail "ohne synchrone Uhr wurde ein Image geladen"
 [ ! -e "$DATA/archive" ] || fail "ohne synchrone Uhr wurde ein Archiv abgerufen"
 stage_done "Update ohne Uhr"
 start=$SECONDS
-expect_word aktualisiert 0.9.2
-echo "    0.9.2: $((SECONDS - start)) s"
-state_is 's["current"] == "0.9.2" and s["previous"] == "0.9.1" and s["in_progress"] is None and s["pending_reports"] == [] and s["zertifikat_untergrenze"] is not None' \
-  || fail "state.json nach 0.9.2: $(cat "$DATA/updater/state.json")"
-reported 0.9.2 ok "" || fail "update_result ok fuer 0.9.2 fehlt"
+expect_word aktualisiert 90.0.2
+echo "    90.0.2: $((SECONDS - start)) s"
+state_is 's["current"] == "90.0.2" and s["previous"] == "90.0.1" and s["in_progress"] is None and s["pending_reports"] == [] and s["zertifikat_untergrenze"] is not None' \
+  || fail "state.json nach 90.0.2: $(cat "$DATA/updater/state.json")"
+reported 90.0.2 ok "" || fail "update_result ok fuer 90.0.2 fehlt"
 for name in docker-compose.yml mosquitto.conf manifest.json manifest.json.sig; do
-  cmp -s "$DATA/release/0.9.2/$name" "$DATA/bundles/0.9.2/$name" || fail "Bundle 0.9.2: $name fehlt oder weicht ab"
+  cmp -s "$DATA/release/90.0.2/$name" "$DATA/bundles/90.0.2/$name" || fail "Bundle 90.0.2: $name fehlt oder weicht ab"
 done
 # Eigenes Image aus dem Archiv: geladen, vom Dienst benutzt, Archiv geloescht, das Image der vorigen Version bleibt (Rueckweg),
 # und `compose pull` fragt keine Registry nach dem Image mit pull_policy: never.
-image_known 1 || fail "Image von 0.9.2 nach dem Update nicht bekannt"
-image_known 0 || fail "Image von 0.9.1 (vorige Version) ist weg: der Rueckweg haette kein Image"
+image_known 1 || fail "Image von 90.0.2 nach dem Update nicht bekannt"
+image_known 0 || fail "Image von 90.0.1 (vorige Version) ist weg: der Rueckweg haette kein Image"
 [ -z "$(ls -A "$DATA/archive" 2>/dev/null)" ] || fail "Archiv nach dem Laden nicht geloescht: $(ls -A "$DATA/archive")"
 [ "$(docker inspect -f '{{.Config.Image}}' "$(service_container runtime)" 2>/dev/null)" = "smartheat-gateway@${REFS[1]}" ] \
-  || fail "runtime laeuft nicht mit dem Image aus dem Archiv von 0.9.2"
-compose_bundle 0.9.2 pull runtime >/dev/null 2>&1 || fail "compose pull ueberspringt das Image mit pull_policy: never nicht"
-stage_done "Update auf 0.9.2"
-echo "PASS: Update 0.9.1 -> 0.9.2 (Archiv geladen, Start ohne Pull)"
+  || fail "runtime laeuft nicht mit dem Image aus dem Archiv von 90.0.2"
+compose_bundle 90.0.2 pull runtime >/dev/null 2>&1 || fail "compose pull ueberspringt das Image mit pull_policy: never nicht"
+stage_done "Update auf 90.0.2"
+echo "PASS: Update 90.0.1 -> 90.0.2 (Archiv geladen, Start ohne Pull)"
 
-# 9. 0.9.3 (Regel-Worker wirft 10 s nach dem Start, danach 60 s Pause im Prozess): Rueckweg auf 0.9.2. Die Pause
+# 9. 90.0.3 (Regel-Worker wirft 10 s nach dem Start, danach 60 s Pause im Prozess): Rueckweg auf 90.0.2. Die Pause
 # darf dem Updater kein gesundes Gateway zeigen.
-set_desired 0.9.3
+set_desired 90.0.3
 start=$SECONDS
-expect_word zurueckgerollt 0.9.3
-echo "    0.9.3: $((SECONDS - start)) s, Laufzeitfehler: $(wc -l <"$DATA/data/testfehler" 2>/dev/null || echo 0)"
-[ -s "$DATA/data/testfehler" ] || fail "0.9.3: die Laufzeit hat nicht im laufenden Prozess geworfen"
-state_is 's["current"] == "0.9.2" and s["previous"] == "0.9.1" and any(r.startswith("0.9.3@") for r in s["rejected"]) and s["in_progress"] is None' \
+expect_word zurueckgerollt 90.0.3
+echo "    90.0.3: $((SECONDS - start)) s, Laufzeitfehler: $(wc -l <"$DATA/data/testfehler" 2>/dev/null || echo 0)"
+[ -s "$DATA/data/testfehler" ] || fail "90.0.3: die Laufzeit hat nicht im laufenden Prozess geworfen"
+state_is 's["current"] == "90.0.2" and s["previous"] == "90.0.1" and any(r.startswith("90.0.3@") for r in s["rejected"]) and s["in_progress"] is None' \
   || fail "state.json nach dem Rueckweg: $(cat "$DATA/updater/state.json")"
-reported 0.9.3 rollback ungesund || fail "update_result rollback/ungesund fuer 0.9.3 fehlt"
+reported 90.0.3 rollback ungesund || fail "update_result rollback/ungesund fuer 90.0.3 fehlt"
 runtime_id="$(service_container runtime)"
 docker inspect -f '{{json .Config.Cmd}}' "$runtime_id" 2>/dev/null | grep -q runtime_main \
-  || fail "Laufzeit nach dem Rueckweg nicht mit dem Befehl von 0.9.2"
+  || fail "Laufzeit nach dem Rueckweg nicht mit dem Befehl von 90.0.2"
 ok=0
 for _ in $(seq 1 40); do  # Healthcheck der Laufzeit: interval 30 s, spaetestens nach 3 min gesund
   [ "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$runtime_id" 2>/dev/null)" = "running healthy" ] \
@@ -330,26 +330,26 @@ for _ in $(seq 1 40); do  # Healthcheck der Laufzeit: interval 30 s, spaetestens
   sleep 5
 done
 [ "$ok" = 1 ] || fail "Laufzeit nach dem Rueckweg nicht gesund"
-compose_bundle 0.9.2 ps runtime 2>/dev/null | grep -q "(healthy)" || fail "compose ps zeigt die Laufzeit nicht gesund"
-image_known 2 || fail "Image von 0.9.3 wurde nicht geladen (das Update lief gar nicht erst an)"
+compose_bundle 90.0.2 ps runtime 2>/dev/null | grep -q "(healthy)" || fail "compose ps zeigt die Laufzeit nicht gesund"
+image_known 2 || fail "Image von 90.0.3 wurde nicht geladen (das Update lief gar nicht erst an)"
 [ "$(docker inspect -f '{{.Config.Image}}' "$runtime_id" 2>/dev/null)" = "smartheat-gateway@${REFS[1]}" ] \
   || fail "Rueckweg: runtime laeuft nicht mit dem Image der vorigen Version"
-[ -z "$(ls -A "$DATA/archive" 2>/dev/null)" ] || fail "Archiv von 0.9.3 nicht geloescht"
-stage_done "Rueckweg von 0.9.3"
-echo "PASS: Rueckweg von 0.9.3 (mit dem Image der vorigen Version)"
+[ -z "$(ls -A "$DATA/archive" 2>/dev/null)" ] || fail "Archiv von 90.0.3 nicht geloescht"
+stage_done "Rueckweg von 90.0.3"
+echo "PASS: Rueckweg von 90.0.3 (mit dem Image der vorigen Version)"
 
-# 10. Manipuliertes Manifest 0.9.4 (Signatur von 0.9.2): abgelehnt, kein Container neu erstellt
+# 10. Manipuliertes Manifest 90.0.4 (Signatur von 90.0.2): abgelehnt, kein Container neu erstellt
 before="$(created_times)"
-set_desired 0.9.4
-expect_word abgelehnt 0.9.4
+set_desired 90.0.4
+expect_word abgelehnt 90.0.4
 after="$(created_times)"
 if [ -z "$before" ] || [ "$before" != "$after" ]; then
   fail "Container nach der Ablehnung veraendert: $before / $after"
 fi
 printf '%s\n' "$before" | grep -q "${PROJECT}-runtime-1 " || fail "Container runtime nicht im Vergleich"
-state_is 's["current"] == "0.9.2" and any(r.startswith("0.9.4@") for r in s["rejected"]) and s["in_progress"] is None' \
+state_is 's["current"] == "90.0.2" and any(r.startswith("90.0.4@") for r in s["rejected"]) and s["in_progress"] is None' \
   || fail "state.json nach der Ablehnung: $(cat "$DATA/updater/state.json")"
-reported 0.9.4 rollback signatur_ungueltig || fail "update_result signatur_ungueltig fuer 0.9.4 fehlt"
-[ -e "$DATA/bundles/0.9.4" ] && fail "manipuliertes Bundle abgelegt"
+reported 90.0.4 rollback signatur_ungueltig || fail "update_result signatur_ungueltig fuer 90.0.4 fehlt"
+[ -e "$DATA/bundles/90.0.4" ] && fail "manipuliertes Bundle abgelegt"
 stage_done "Manipulation"
 echo "PASS: Updater v1 -> v2, Rueckweg von v3, Manipulation abgelehnt"
