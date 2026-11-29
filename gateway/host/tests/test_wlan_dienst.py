@@ -661,6 +661,21 @@ def test_hotspot_aktiv_ist_falsch_wenn_das_oeffnen_scheitert_obwohl_das_soll_hot
     assert zustand["funk"] == wlan.FUNK_HOTSPOT and zustand["hotspot_aktiv"] is False
 
 
+def test_hotspot_aktiv_ist_falsch_wenn_nach_dem_oeffnen_die_tabelle_fehlt(welt):
+    oeffnen = welt.funk.hotspot_oeffnen
+
+    def ohne_tabelle(ssid, pmk_hex):
+        oeffnen(ssid, pmk_hex)
+        welt.funk.tabelle = False  # Prozesse laufen, die Absender-Sperre fehlt: das Ist folgt der Tabelle selbst
+
+    welt.funk.hotspot_oeffnen = ohne_tabelle
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)  # genau der Takt, der oeffnet
+    assert welt.funk.offen and welt.funk.hotspot_lebt()
+    zustand = welt.anfrage(art="zustand")["zustand"]
+    assert zustand["funk"] == wlan.FUNK_HOTSPOT and zustand["hotspot_aktiv"] is False
+
+
 def test_hotspot_aktiv_ist_falsch_ohne_werkdaten(welt):
     welt.werk = None
     welt.dienst.takt()

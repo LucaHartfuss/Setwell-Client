@@ -157,8 +157,10 @@ class Dienst:
                     self._pause_bis = self._uhr() + OEFFNEN_PAUSE_S
             else:
                 self._oeffnen()
-                # `hotspot_oeffnen` laedt die Tabelle und prueft sie, sonst wirft es: ein offener Hotspot nach dem Oeffnen hat sie
-                self._tabelle_ok = self._funk.hotspot_offen and self._funk.hotspot_lebt()
+                # `hotspot_oeffnen` laedt und prueft die Tabelle schon; das Ist prueft sie trotzdem selbst, damit es nicht an
+                # einer Annahme ueber das Oeffnen und Schliessen haengt (ein nft-Aufruf je Oeffnen)
+                self._tabelle_ok = (self._funk.hotspot_offen and self._funk.hotspot_lebt()
+                                    and self._funk.hotspot_tabelle_da())
         elif self._funk.hotspot_offen or self._schliessen_offen:
             self._schliessen()
         self._led_schreiben()
