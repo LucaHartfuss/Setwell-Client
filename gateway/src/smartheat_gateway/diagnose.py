@@ -39,7 +39,7 @@ from typing import Protocol
 import segno
 
 from smartheat_gateway import lokale_texte
-from smartheat_gateway.anmeldung import Zugang
+from smartheat_gateway.anmeldung import Sitzungen, Zugang
 from smartheat_gateway.wlan_uebergabe import Ergebnis
 
 logger = logging.getLogger(__name__)
@@ -131,16 +131,28 @@ def client_allowed(address: str) -> bool:
     return ip.is_loopback or ip.is_link_local or (ip.is_private and not ip.is_global)
 
 
-def im_hotspot_netz(address: str) -> bool:
-    """Kommt der Client aus dem eigenen WLAN (Hotspot) des Geraets? Nur dort ist die WLAN-Wahl erreichbar: im Hausnetz
-    bliebe das Passwort des Hauses auf dem Weg ueber dessen Netz."""
+def _client_ip(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Die Adresse des Clients (ohne Zonenkennung, IPv4-mapped als IPv4), None bei unlesbarer Eingabe."""
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
-        return False
+        return None
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return ip in HOTSPOT_NETZ
+    return ip
+
+
+def im_hotspot_netz(address: str) -> bool:
+    """Kommt der Client aus dem eigenen WLAN (Hotspot) des Geraets? Nur dort ist die WLAN-Wahl erreichbar: im Hausnetz
+    bliebe das Passwort des Hauses auf dem Weg ueber dessen Netz."""
+    ip = _client_ip(address)
+    return ip is not None and ip in HOTSPOT_NETZ
+
+
+def im_hotspot_dhcp_bereich(address: str) -> bool:
+    """Liegt der Client im Bereich, den der Hotspot per DHCP vergibt (nicht die Adresse des Geraets, nicht ausserhalb)?"""
+    ip = _client_ip(address)
+    return isinstance(ip, ipaddress.IPv4Address) and int(HOTSPOT_DHCP_VON) <= int(ip) <= int(HOTSPOT_DHCP_BIS)
 
 
 def _row(label: str, value, t: dict[str, str]) -> str:
@@ -435,6 +447,7 @@ def start_server(
         timeout = frist  # je Leseoperation; die Uhr in setup/finish begrenzt die ganze Verbindung
         server_version = ""  # kein Server-Banner (S-13)
         sys_version = ""
+        _hotspot_frei: bool | None = None
 
         def setup(self):
             super().setup()
@@ -544,22 +557,72 @@ def start_server(
                 return False
             return True
 
-        def _sitzung(self) -> str | None:
-            """Das Token der gueltigen Sitzung aus dem Cookie, sonst None."""
+        def handle_one_request(self):
+            self._hotspot_frei = None  # die Antwort des Hosts gilt fuer eine Anfrage, nie fuer die naechste derselben Verbindung
+            super().handle_one_request()
+
+        def _hotspot_ohne_passwort(self) -> bool:
+            """Ist diese Anfrage aus dem offenen Hotspot, in dem der Beitritt das Passwort vom Etikett schon verlangt hat?
+            Nur wenn der Client im DHCP-Bereich des Hotspots liegt (zuerst geprueft: ein LAN-Client loest keinen Aufruf
+            an den Host aus) und der Host bei dieser Anfrage den Hotspot-Funk meldet; sonst (Host nicht erreichbar, nicht ok,
+            anderer Funk, Ausnahme) braucht es das Passwort. Je Anfrage einmal gefragt."""
+            if self._hotspot_frei is None:
+                self._hotspot_frei = False
+                if zugang is not None and wlan is not None and not nur_health \
+                        and im_hotspot_dhcp_bereich(self.client_address[0]):
+                    try:
+                        ergebnis = wlan.zustand()
+                        self._hotspot_frei = ergebnis.ok and ergebnis.zustand.funk == "hotspot"
+                    except Exception:  # der Host darf die Seite nie aufmachen; nur nicht erreichbar zaehlt
+                        logger.warning("Funk des Hosts nicht lesbar")
+            return self._hotspot_frei
+
+        def _adresse(self) -> str:
+            """Die Adresse des Clients in der Form, an die eine Hotspot-Sitzung gebunden wird."""
+            ip = _client_ip(self.client_address[0])
+            return str(ip) if ip is not None else self.client_address[0]
+
+        def _sitzung_treffer(self) -> tuple[str, Sitzungen] | None:
+            """Token und Topf der gueltigen Sitzung aus dem Cookie, sonst None: eine Passwort-Sitzung (jede Adresse) oder
+            eine Hotspot-Sitzung dieser Adresse, solange `_hotspot_ohne_passwort` jetzt gilt."""
             if zugang is None:
                 return None
             for kopf in self.headers.get_all("Cookie", []):
                 for teil in kopf.split(";"):
                     name, _, wert = teil.strip().partition("=")
-                    if name == SITZUNG_COOKIE and zugang.sitzungen.gueltig(wert):
-                        return wert
+                    if name != SITZUNG_COOKIE:
+                        continue
+                    if zugang.sitzungen.gueltig(wert):
+                        return wert, zugang.sitzungen
+                    if zugang.hotspot_sitzungen.gueltig(wert, self._adresse()) and self._hotspot_ohne_passwort():
+                        return wert, zugang.hotspot_sitzungen
             return None
+
+        def _sitzung(self) -> str | None:
+            """Das Token der gueltigen Sitzung aus dem Cookie, sonst None."""
+            treffer = self._sitzung_treffer()
+            return treffer[0] if treffer is not None else None
+
+        def _csrf(self) -> str | None:
+            """Das CSRF-Token der gueltigen Sitzung dieser Anfrage."""
+            treffer = self._sitzung_treffer()
+            return treffer[1].csrf(treffer[0], self._adresse()) if treffer is not None else None
 
         def _angemeldet(self) -> bool:
             return zugang is None or self._sitzung() is not None  # ohne Zugang: Gesundheitsserver, nur Loopback des Hosts
 
+        def _sitzung_ausgeben(self, sitzungen: Sitzungen, ziel: str, adresse: str | None = None) -> None:
+            """Neue Sitzung im Topf `sitzungen`: 303 auf `ziel` mit dem Sitzungs-Cookie."""
+            token = sitzungen.neu(adresse)
+            self._answer(303, extra=(("Location", ziel), ("Set-Cookie", f"{SITZUNG_COOKIE}={token}; {SITZUNG_ATTRIBUTE}")))
+
         def do_GET(self):
             if not self._zugelassen():
+                return
+            if (zugang is not None and self.path in ("/", "/wlan", "/anmelden") and not nur_health
+                    and self._sitzung() is None and not self._fremder_ursprung() and self._hotspot_ohne_passwort()):
+                self._sitzung_ausgeben(zugang.hotspot_sitzungen, "/" if self.path == "/anmelden" else self.path,
+                                       self._adresse())
                 return
             if self.path == "/anmelden" and not nur_health:
                 self._seite(200, render_anmeldung(None, self._sprache()))
@@ -570,7 +633,7 @@ def start_server(
                 elif not self._wlan_erreichbar():
                     self._answer(404)
                 else:
-                    self._wlan_seite(zugang)
+                    self._wlan_seite()
                 return
             if self.path not in (("/healthz",) if nur_health else ("/", "/healthz")):
                 if nur_health or self._angemeldet():
@@ -593,7 +656,7 @@ def start_server(
             werk = zugang.werk() if zugang is not None else None
             data = {**data, "seriennummer": werk["seriennummer"] if werk is not None else None,
                     "anmelde_url": self._anmelde_url(), "wlan_link": self._wlan_erreichbar(),
-                    "csrf": zugang.sitzungen.csrf(self._sitzung()) if zugang is not None and code_anfordern else None}
+                    "csrf": self._csrf() if zugang is not None and code_anfordern else None}
             self._seite(200, render_html(data, self._sprache()))
 
         def do_POST(self):
@@ -605,14 +668,14 @@ def start_server(
             if self.path == "/anmelden":
                 self._anmelden(zugang)
                 return
-            sitzung = self._sitzung()
-            if sitzung is None:
+            treffer = self._sitzung_treffer()
+            if treffer is None:
                 self._answer(401)
             elif self.path == "/code" and code_anfordern is not None:
-                self._code(zugang, sitzung, code_anfordern)
+                self._code(treffer, code_anfordern)
             elif self.path == "/wlan":
                 if self._wlan_erreichbar():
-                    self._wlan_wahl(zugang, sitzung)
+                    self._wlan_wahl(treffer)
                 else:
                     self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
                     self._answer(404)
@@ -640,7 +703,7 @@ def start_server(
                 self._answer(400)
                 return None
 
-        def _geschuetzt(self, zugang: Zugang, sitzung: str, max_felder: int,
+        def _geschuetzt(self, treffer: tuple[str, Sitzungen], max_felder: int,
                         max_bytes: int = ANMELDUNG_MAX_BYTES) -> dict[str, list[str]] | None:
             """Der Koerper eines Formulars hinter der Anmeldung (Sitzung schon geprueft): Origin ist Pflicht (genau einer,
             kein fremder Ursprung), dann der Koerper, dann das CSRF-Token der Sitzung (genau ein Feld `csrf`). Bei jedem
@@ -653,15 +716,16 @@ def start_server(
             if felder is None:
                 return None
             eingabe = felder.get("csrf", [])
-            if len(eingabe) != 1 or not zugang.sitzungen.csrf_gueltig(sitzung, eingabe[0]):
+            sitzung, sitzungen = treffer
+            if len(eingabe) != 1 or not sitzungen.csrf_gueltig(sitzung, eingabe[0], self._adresse()):
                 self._answer(403)
                 return None
             return felder
 
-        def _code(self, zugang: Zugang, sitzung: str, anfordern: Callable[[], str | None]) -> None:
+        def _code(self, treffer: tuple[str, Sitzungen], anfordern: Callable[[], str | None]) -> None:
             """Der Knopf "Code anzeigen": Sitzung (schon geprueft), Origin und CSRF-Token der Sitzung; dann fordert das
             Geraet den Code an, solange es nicht uebernommen ist (die Seite zeigt ihn oder den Hinweis)."""
-            if self._geschuetzt(zugang, sitzung, max_felder=2) is None:
+            if self._geschuetzt(treffer, max_felder=2) is None:
                 return
             if snapshot_fn().get("device_state") in (None, "nicht_uebernommen"):
                 anfordern()
@@ -671,19 +735,19 @@ def start_server(
             """Gibt es die WLAN-Wahl fuer diesen Client? Nur mit Anschluss und nur aus dem Hotspot-Netz des Geraets."""
             return wlan is not None and not nur_health and im_hotspot_netz(self.client_address[0])
 
-        def _wlan_seite(self, zugang: Zugang) -> None:
+        def _wlan_seite(self) -> None:
             """GET /wlan (Sitzung schon geprueft): Netze und Zustand vom Host; ohne Selbstaktualisierung."""
             if wlan is None:
                 self._answer(404)
                 return
             self._arbeitsfrist()
             ergebnis = wlan.scan()
-            self._seite(200, render_wlan(ergebnis, zugang.sitzungen.csrf(self._sitzung()) or "", self._sprache()))
+            self._seite(200, render_wlan(ergebnis, self._csrf() or "", self._sprache()))
 
-        def _wlan_wahl(self, zugang: Zugang, sitzung: str) -> None:
+        def _wlan_wahl(self, treffer: tuple[str, Sitzungen]) -> None:
             """POST /wlan (Sitzung und Hotspot-Netz schon geprueft): Netz und Passwort an den Host, bei Annahme der
             Verbindungsversuch. Das Passwort geht nur dorthin, nie in Antwort oder Log."""
-            felder = self._geschuetzt(zugang, sitzung, max_felder=3, max_bytes=WLAN_MAX_BYTES)
+            felder = self._geschuetzt(treffer, max_felder=3, max_bytes=WLAN_MAX_BYTES)
             if felder is None or wlan is None:
                 return
             ssid, passwort = felder.get("ssid", []), felder.get("passwort", [])
@@ -712,9 +776,7 @@ def start_server(
                 return
             ergebnis = zugang.pruefstelle.anmelden(passwort[0])
             if ergebnis == "ok":
-                token = zugang.sitzungen.neu()
-                self._answer(303, extra=(("Location", "/"),
-                                         ("Set-Cookie", f"{SITZUNG_COOKIE}={token}; {SITZUNG_ATTRIBUTE}")))
+                self._sitzung_ausgeben(zugang.sitzungen, "/")
                 return
             if ergebnis == "falsch":
                 logger.warning("Anmeldung fehlgeschlagen von %s", self.client_address[0])  # nie die Eingabe
