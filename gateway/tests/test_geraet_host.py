@@ -751,12 +751,14 @@ def test_ein_wlan_wechsel_wird_einmal_gemeldet_nicht_je_takt(welt):
 
 
 def test_mehrere_wechsel_zwischen_zwei_takten_sind_eine_meldung(welt):
+    welt.host.anzeigen(_anzeige())  # Stand 0 ist gesehen
     _wechsel(welt, 4)
     welt.host.anzeigen(_anzeige())
     assert len(_wlan_meldungen(welt)) == 1
 
 
 def test_ein_gesehener_wechsel_wird_nach_dem_neustart_nicht_erneut_gemeldet(welt, clock):
+    welt.host.anzeigen(_anzeige())
     _wechsel(welt, 1)
     welt.host.anzeigen(_anzeige())
     neu = _neuer_host(welt, clock)
@@ -767,16 +769,22 @@ def test_ein_gesehener_wechsel_wird_nach_dem_neustart_nicht_erneut_gemeldet(welt
     assert len(_wlan_meldungen(welt)) == 2
 
 
-def test_vor_der_uebernahme_wird_kein_wlan_wechsel_gemeldet_und_spaeter_nachgeholt(welt):
+def test_ein_wechsel_vor_der_uebernahme_wird_nie_gemeldet(welt):
+    """Die Einrichtung des WLANs vor der Uebernahme (oder vor einem Besitzerwechsel) ist kein "WLAN geaendert": der Stand
+    gilt bei der Uebernahme als gesehen; erst der naechste Wechsel danach wird gemeldet."""
     _wechsel(welt, 1)
     for stand in ("nicht_uebernommen", None):
         welt.host.anzeigen(_anzeige("nicht_uebernommen", device_state=stand, eingerichtet=False))
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
     assert _wlan_meldungen(welt) == []
+    _wechsel(welt, 2)
     welt.host.anzeigen(_anzeige())
     assert len(_wlan_meldungen(welt)) == 1
 
 
 def test_ohne_verbindung_des_geraetekerns_wird_der_wlan_wechsel_nachgeholt(welt):
+    welt.host.anzeigen(_anzeige())  # Stand 0 ist gesehen
     _wechsel(welt, 1)
     geraet, welt.host.device = welt.host.device, None
     welt.host.anzeigen(_anzeige())
@@ -788,6 +796,7 @@ def test_ohne_verbindung_des_geraetekerns_wird_der_wlan_wechsel_nachgeholt(welt)
 
 def test_bei_sperre_wird_der_wlan_wechsel_trotzdem_gemeldet(welt, monkeypatch):
     monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    welt.host.anzeigen(_anzeige("gesperrt"))
     _wechsel(welt, 1)
     welt.host.anzeigen(_anzeige("gesperrt"))
     assert len(_wlan_meldungen(welt)) == 1
@@ -802,17 +811,35 @@ def test_ein_ungueltiger_inhalt_der_wechseldatei_wird_ignoriert(welt, inhalt):
     assert _wlan_meldungen(welt) == []
 
 
-def test_ein_kleinerer_zaehler_als_gesehen_meldet_nichts(welt):
+def test_ein_anderer_zaehler_als_gesehen_wird_gemeldet_auch_ein_kleinerer(welt):
+    """Verliert der Host die Datei, beginnt sein Zaehler wieder bei 0: jede Abweichung ist ein Wechsel."""
+    welt.host.anzeigen(_anzeige())
     _wechsel(welt, 5)
     welt.host.anzeigen(_anzeige())
-    _wechsel(welt, 3)  # etwa nach dem Zuruecksetzen der Host-Datei
+    _wechsel(welt, 1)  # Host-Datei verloren, der naechste Wechsel zaehlt wieder ab 1
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 2
+
+
+@pytest.mark.parametrize("inhalt", [None, "kaputt{", '{"zaehler": -1}'])
+def test_ein_fehlender_oder_unlesbarer_gesehen_stand_uebernimmt_den_aktuellen_ohne_meldung(welt, inhalt):
+    welt.paths.wlan_gesehen.parent.mkdir(parents=True, exist_ok=True)
+    if inhalt is not None:
+        welt.paths.wlan_gesehen.write_text(inhalt)
+    _wechsel(welt, 7)
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+    assert dateien.lesen_json(welt.paths.wlan_gesehen) == {"zaehler": 7}
+    _wechsel(welt, 8)
     welt.host.anzeigen(_anzeige())
     assert len(_wlan_meldungen(welt)) == 1
 
 
-def test_ein_unlesbarer_gesehen_stand_zaehlt_als_null(welt):
-    welt.paths.wlan_gesehen.parent.mkdir(parents=True, exist_ok=True)
-    welt.paths.wlan_gesehen.write_text("kaputt{")
-    _wechsel(welt, 1)
+def test_ohne_wechseldatei_und_ohne_gesehen_stand_gilt_null_als_gesehen(welt, clock):
     welt.host.anzeigen(_anzeige())
+    assert dateien.lesen_json(welt.paths.wlan_gesehen) == {"zaehler": 0}
+    neu = _neuer_host(welt, clock)
+    _wechsel(welt, 1)  # nach dem Neustart: der Stand 0 blieb auf der Platte, der erste Wechsel wird gemeldet
+    neu.anzeigen(_anzeige())
     assert len(_wlan_meldungen(welt)) == 1

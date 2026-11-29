@@ -188,6 +188,9 @@ class Device:
         # Anhaengiger Code: eine Seite (fremder Thread) erzeugt ihn, der Geraete-Thread meldet ihn; nur im Speicher.
         self._code_sperre = threading.Lock()  # schuetzt alles Folgende sowie identity und _code_angenommen beim Schreiben
         self._anhaengig: str | None = None
+        # Der Code der Identitaet wurde einer Seite gezeigt (anhaengigen_code_erzeugen); jeder andere neue Hash (Start,
+        # erste Anmeldung, neuer_uebernahme_code, Identitaetswechsel) setzt das zurueck: ein ungesehener Code ist nicht "bereit".
+        self._code_gezeigt = False
         self._anhaengig_ab = 0.0  # Takt-Uhr bei der Erzeugung
         self._anhaengig_in_identitaet = False  # die erste Anmeldung traegt ihn schon als claim_code der Identitaet
         self._anhaengig_frei_ab = 0.0  # fruehestens dann meldet der Takt den Code wieder (Takt-Uhr)
@@ -609,6 +612,7 @@ class Device:
         with self._code_sperre:
             self.identity = identity.load_or_create(self._dir)
             self._code_angenommen, self._code_fehler, self._code_frei_ab = False, 0, 0.0
+            self._code_gezeigt = False
             # Ein anhaengiger Code gehoert zum alten Geraet (der Hash enthaelt die Geraete-ID).
             self._anhaengig, self._anhaengig_in_identitaet, self._code_fehler_grund = None, False, None
         self._rettung = False
@@ -684,6 +688,7 @@ class Device:
         code = identity.new_claim_code()
         with self._code_sperre:
             self._anhaengig, self._anhaengig_ab = code, self._clock()
+            self._code_gezeigt = True
             self._anhaengig_in_identitaet = False
             self._anhaengig_frei_ab, self._anhaengig_fehler = 0.0, 0
             self._code_fehler_grund = None
@@ -759,7 +764,7 @@ class Device:
             if self._anhaengig_in_identitaet:
                 self.identity = replace(self.identity, claim_code=identity.new_claim_code())
             self._anhaengig, self._anhaengig_in_identitaet = None, False
-            self._code_fehler_grund = grund
+            self._code_fehler_grund, self._code_gezeigt = grund, False
 
     def _code_erneuern(self) -> None:
         """Nach jedem Start kennt der Server nur den Hash des Codes vom letzten Start; ein registriertes, nicht
@@ -1148,6 +1153,7 @@ class Device:
             self._code_angenommen = True
             # Der Server kennt nur den neuesten Hash: ein anhaengiger Code (und sein Fehlergrund) ist damit erledigt.
             self._anhaengig, self._anhaengig_in_identitaet, self._code_fehler_grund = None, False, None
+            self._code_gezeigt = False  # dieser Code wurde keiner Seite gezeigt
         return "neu"
 
     @property
@@ -1168,6 +1174,15 @@ class Device:
         Hash der Server noch nicht kennt). Aus jedem Thread lesbar."""
         with self._code_sperre:
             return self._code_fehler_grund is None and self._anhaengig is None and self._code_angenommen
+
+    @property
+    def code_status(self) -> tuple[bool, str | None]:
+        """(bereit, fehler_grund) in einem Zug unter der Sperre. bereit = der Server hat den Hash angenommen, der Code wurde
+        einer Seite gezeigt (anhaengigen_code_erzeugen), kein Fehlergrund und kein anhaengiger Code; ein Code, den nach
+        Start, erster Anmeldung oder neuer_uebernahme_code niemand gesehen hat, ist nie bereit."""
+        with self._code_sperre:
+            grund = self._code_fehler_grund
+            return (grund is None and self._anhaengig is None and self._code_angenommen and self._code_gezeigt), grund
 
     def _new_claim_code(self, payload: dict) -> commands.Outcome:
         """Befehl new_claim_code (HA und Server): dieselbe Methode wie der Knopfdruck des Gateways."""

@@ -1018,6 +1018,41 @@ def test_code_angenommen_wird_nach_dem_start_mit_der_annahme_des_registrierten_h
     assert world.device.code_angenommen is True and world.device.uebernahme_code == world.device.identity.claim_code
 
 
+def test_code_bereit_gilt_nicht_fuer_einen_code_nach_dem_start_den_niemand_gesehen_hat(tmp_path):
+    world = _welt_nach_neustart(tmp_path, state="nicht_uebernommen")
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    world.device.schritt()
+    assert world.device.code_angenommen is True  # der Server kennt den Hash
+    assert world.device.code_status == (False, None)  # aber kein Kunde hat den Code gesehen
+
+
+def test_code_bereit_gilt_nicht_nach_der_ersten_registrierung_ohne_angezeigten_code(tmp_path):
+    world = World(tmp_path, access=False)
+    world.client.script["register"] = [_angenommen(world)]
+    world.device.schritt()
+    assert world.device.code_angenommen is True
+    assert world.device.code_status == (False, None)
+
+
+def test_code_bereit_gilt_nach_angezeigtem_und_angenommenem_code_und_nicht_fuer_den_naechsten_ungezeigten(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [_angenommen(world), _angenommen(world)]
+    world.device.anhaengigen_code_erzeugen()
+    assert world.device.code_status == (False, None)  # anhaengig: der Server kennt den Hash noch nicht
+    world.device.schritt()
+    assert world.device.code_status == (True, None)
+    assert world.device.neuer_uebernahme_code() == "neu"  # neuer Hash ohne Anzeige (Neustart, Befehl)
+    assert world.device.code_angenommen is True and world.device.code_status == (False, None)
+
+
+def test_code_status_liefert_bereit_und_fehlergrund_unter_einer_sperre(tmp_path):
+    world = World(tmp_path)
+    world.client.script["register"] = [bootstrap.Rejected("register: HTTP 400")]
+    world.device.anhaengigen_code_erzeugen()
+    world.device.schritt()
+    assert world.device.code_status == (False, "abgelehnt")
+
+
 def test_der_anhaengige_code_geht_als_erster_schritt_und_genau_einmal_per_register_hinaus(tmp_path):
     world = World(tmp_path)
     vorher = []

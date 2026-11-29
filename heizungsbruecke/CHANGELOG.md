@@ -5,6 +5,9 @@ Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Re
 
 ## 2.1.0
 
+- Der Gerätekern meldet „Code bereit zur Übernahme“ (`code_status`) nur für einen Code, den die Geräteseite gezeigt hat;
+  ein Code, den nach Start oder erster Anmeldung niemand gesehen hat, ist nie bereit.
+
 - Das Gerät kann auf Anforderung des Betreibers sein Zertifikat wechseln (Befehl `zertifikat_erneuern`): neuer
   Schlüssel, neues Zertifikat neben dem alten, Anmeldung am Broker damit; erst danach ersetzt es das alte Paar und meldet
   den Fingerabdruck. Scheitert die Anmeldung oder startet das Gerät mitten im Wechsel neu, gilt das alte Paar weiter.

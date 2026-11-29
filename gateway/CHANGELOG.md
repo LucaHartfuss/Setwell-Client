@@ -5,9 +5,10 @@
 - Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
 
-- Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (drei mittellange Pulse, dann Pause) erst, wenn
-  der Server den Code angenommen hat, und den Übernahme-Fehler (fünf schnelle Pulse, dann dunkel), wenn der Server ihn
-  abgelehnt hat oder die Frist abgelaufen ist.
+- Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
+  den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann
+  dunkel), wenn der Server ihn abgelehnt hat oder die Frist abgelaufen ist. Der offene Hotspot blinkt kurz-lang. Die
+  Meldung „WLAN geändert“ kommt nicht für eine Einrichtung vor der Übernahme.
 
 - Das Gateway-Image schaltet das WLAN nicht mehr ab, sondern richtet es fuer die Einrichtung ein: `iwd` (Heim-WLAN,
   aktiviert), `hostapd` und `dnsmasq-base` (Hotspot; ihre Units bleiben aus, der WLAN-Dienst startet sie selbst), `iw`,

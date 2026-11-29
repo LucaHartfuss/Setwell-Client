@@ -240,6 +240,14 @@ def test_ein_fehlergrund_zeigt_code_fehler_und_nicht_code_bereit(welt):
     assert _datei(welt)["code_bereit"] is False and _datei(welt)["code_fehler"] is True
 
 
+def test_bereit_und_fehler_der_led_datei_kommen_aus_einer_einzigen_abfrage_des_geraetekerns(welt, monkeypatch):
+    """code_bereit und code_fehler stammen aus code_status (eine Sperre), nicht aus zwei getrennten Lesungen."""
+    monkeypatch.setattr(type(welt.device), "code_status", property(lambda self: (True, None)))
+    welt.device.code_angenommen, welt.device.code_fehler_grund = False, "abgelehnt"  # die Einzelwerte zaehlen nicht
+    _takt(welt)
+    assert _datei(welt)["code_bereit"] is True and _datei(welt)["code_fehler"] is False
+
+
 # --- Zustandsdatei ---
 
 def test_die_zustandsdatei_traegt_die_drei_felder(tmp_path):

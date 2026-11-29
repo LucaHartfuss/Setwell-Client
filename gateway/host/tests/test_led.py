@@ -54,6 +54,28 @@ def test_all_patterns_are_pairwise_distinct():
     assert len(led.MUSTER) == len(led.PATTERNS) + 4
 
 
+def _signatur(muster):
+    """Folge der Pulsklassen der An-Phasen: k (kurz, hoechstens 0,2 s), m (mittel), l (lang, mindestens 0,6 s)."""
+    return "".join("k" if dauer <= 0.2 else "l" if dauer >= 0.6 else "m" for an, dauer in muster if an)
+
+
+def test_die_muster_der_uebernahme_und_des_hotspots_haben_eine_eigene_signatur():
+    """Der Kunde sieht Pulsklassen und Zahl der Pulse, nicht Zehntelsekunden: hotspot_offen (kurz, lang),
+    uebernahme_bereit (dreimal lang) und uebernahme_fehler (fuenfmal kurz) kommen in keinem anderen Muster vor."""
+    eigene = {"hotspot_offen": "kl", "uebernahme_bereit": "lll", "uebernahme_fehler": "kkkkk"}
+    for name, signatur in eigene.items():
+        assert _signatur(led.MUSTER[name]) == signatur, name
+        andere = {n for n, m in led.MUSTER.items() if n != name and _signatur(m) == signatur}
+        assert andere == set(), (name, andere)
+
+
+def test_uebernahme_bereit_hat_nach_dem_dritten_puls_eine_lange_pause():
+    muster = led.UEBERNAHME_BEREIT
+    assert muster[-1] == (False, 1.6) and [on for on, _ in muster].count(True) == 3
+    assert round(sum(d for _, d in muster), 1) == 4.8
+    assert round(sum(d for _, d in led.HOTSPOT_OFFEN), 1) == 3.0
+
+
 def test_stale_unreadable_or_unknown_state_is_stoerung(tmp_path):
     assert led.state_from_file(_state(tmp_path, "regelt", age=301)) == "stoerung"
     assert led.state_from_file(tmp_path / "fehlt.json") == "stoerung"
@@ -320,7 +342,7 @@ def _wlan(tmp_path, offen, age=0, inhalt=None):
 
 
 def test_hotspot_offen_hat_ein_eigenes_muster():
-    assert led.MUSTER["hotspot_offen"] == ((True, 0.3), (False, 0.3), (True, 0.3), (False, 1.1))
+    assert led.MUSTER["hotspot_offen"] == ((True, 0.2), (False, 0.4), (True, 1.2), (False, 1.2))
     assert "hotspot_offen" not in led.PATTERNS
 
 
@@ -373,12 +395,12 @@ def test_die_uebernahme_muster_sind_nur_am_host_und_liegen_in_den_vorgegebenen_z
     from smartheat_device import wire
 
     assert "uebernahme_bereit" not in wire.ZUSTAENDE and "uebernahme_fehler" not in wire.ZUSTAENDE
-    # bereit: drei mittellange Pulse (0,4 s), dann Pause; fehler: fuenf schnelle Pulse (0,1 s), dann eine Sekunde dunkel.
-    assert led.MUSTER["uebernahme_bereit"] == ((True, 0.4), (False, 0.2)) * 2 + ((True, 0.4), (False, 1.4))
+    # bereit: dreimal lang (0,8 s), dann 1,6 s dunkel; fehler: fuenf schnelle Pulse (0,1 s), dann eine Sekunde dunkel.
+    assert led.MUSTER["uebernahme_bereit"] == ((True, 0.8), (False, 0.4)) * 2 + ((True, 0.8), (False, 1.6))
     assert led.MUSTER["uebernahme_fehler"] == ((True, 0.1), (False, 0.1)) * 4 + ((True, 0.1), (False, 1.1))
     for name in ("uebernahme_bereit", "uebernahme_fehler"):
         assert sum(sekunden for _, sekunden in led.MUSTER[name]) == pytest.approx(
-            3.0 if name == "uebernahme_bereit" else 2.0)
+            4.8 if name == "uebernahme_bereit" else 2.0)
 
 
 def test_bereit_zur_uebernahme_zeigt_sich_nur_im_zustand_nicht_uebernommen(tmp_path):

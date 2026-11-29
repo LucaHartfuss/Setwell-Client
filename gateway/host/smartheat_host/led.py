@@ -4,7 +4,9 @@ auf der ACT-LED. Zustand aus data/agent_state.json (die Laufzeit schreibt mindes
 Geraetekerns. Dazu Muster nur am Host, die Vorrang vor dem Zustand haben: code_sichtbar, solange agent_state.json
 code_fenster meldet; im Zustand nicht_uebernommen uebernahme_bereit (code_bereit: der Server hat den Hash des Codes
 angenommen) und uebernahme_fehler (code_fehler: abgelehnt oder Frist abgelaufen, geht vor bereit); hotspot_offen vor
-allen. Vorrang: hotspot_offen > uebernahme_fehler > uebernahme_bereit > code_sichtbar > Zustand."""
+allen. Vorrang: hotspot_offen > uebernahme_fehler > uebernahme_bereit > code_sichtbar > Zustand. Die drei Muster
+hotspot_offen (kurz, lang), uebernahme_bereit (dreimal lang) und uebernahme_fehler (fuenfmal kurz) sind nach Zahl und
+Klasse der Pulse von allen anderen unterscheidbar."""
 import os
 import signal
 import time
@@ -31,12 +33,14 @@ PATTERNS: dict[str, tuple[tuple[bool, float], ...]] = {
 # Muster ausserhalb von wire.ZUSTAENDE (der Geraetekern kennt es nicht): Code sichtbar (Fenster der LAN-Seite offen).
 # Es ist von allen Zustandsmustern verschieden (test_led.py).
 CODE_SICHTBAR: tuple[tuple[bool, float], ...] = ((True, 0.2), (False, 0.8))
-# Hotspot der WLAN-Einrichtung offen: zwei Blitze, dann eine lange Pause. Es hat Vorrang vor jedem anderen Muster,
+# Pulsklassen (test_led.py): kurz hoechstens 0,2 s, lang mindestens 0,6 s. Die Signatur eines Musters ist die Folge der
+# Klassen seiner An-Phasen; hotspot_offen, uebernahme_bereit und uebernahme_fehler teilen sie mit keinem anderen Muster.
+# Hotspot der WLAN-Einrichtung offen: kurz, lang, dann Pause (3,0 s). Es hat Vorrang vor jedem anderen Muster,
 # weil der Kunde dann das Heimnetz am Handy auswaehlen muss.
-HOTSPOT_OFFEN: tuple[tuple[bool, float], ...] = ((True, 0.3), (False, 0.3), (True, 0.3), (False, 1.1))
-# Bereit zur Uebernahme (der Server hat den Hash des Codes angenommen): drei mittellange Pulse (0,4 s), dann Pause. Anders
-# als die drei kurzen Pulse (0,15 s) von stoerung; beide nur im Zustand nicht_uebernommen.
-UEBERNAHME_BEREIT: tuple[tuple[bool, float], ...] = ((True, 0.4), (False, 0.2)) * 2 + ((True, 0.4), (False, 1.4))
+HOTSPOT_OFFEN: tuple[tuple[bool, float], ...] = ((True, 0.2), (False, 0.4), (True, 1.2), (False, 1.2))
+# Bereit zur Uebernahme (der Server hat den Hash des Codes angenommen): dreimal lang (0,8 s), dann 1,6 s dunkel (4,8 s).
+# Anders als die drei kurzen Pulse (0,15 s) von stoerung; beide nur im Zustand nicht_uebernommen.
+UEBERNAHME_BEREIT: tuple[tuple[bool, float], ...] = ((True, 0.8), (False, 0.4)) * 2 + ((True, 0.8), (False, 1.6))
 # Uebernahme-Fehler (der Server hat den Code abgelehnt oder die Frist ist abgelaufen): fuenf schnelle Pulse (0,1 s), dann
 # etwa eine Sekunde dunkel; anders als das dauernde Flackern von startet und die drei Pulse von stoerung.
 UEBERNAHME_FEHLER: tuple[tuple[bool, float], ...] = ((True, 0.1), (False, 0.1)) * 4 + ((True, 0.1), (False, 1.1))

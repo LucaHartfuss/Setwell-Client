@@ -358,8 +358,9 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._code_fehler_melden()
         device = self.device
         uebernommen = self._uebernommen(anzeige)
-        code_bereit = device is not None and device.code_angenommen and not uebernommen
-        code_fehler = device is not None and device.code_fehler_grund is not None
+        bereit, fehler_grund = device.code_status if device is not None else (False, None)  # eine Sperre, ein Stand
+        code_bereit = bereit and not uebernommen
+        code_fehler = fehler_grund is not None
         try:
             self._datei.update(anzeige.zustand, self.code_sichtbar(), uebernommen=uebernommen,
                                code_bereit=code_bereit, code_fehler=code_fehler)
@@ -402,23 +403,31 @@ class GatewayDeviceHost(GeraetHostBasis):
         return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0 else None
 
     def _wlan_wechsel_melden(self, anzeige: Anzeige) -> None:
-        """Hat der Host ein anderes WLAN des uebernommenen Geraets eingetragen (host/wlan_wechsel.json, Zaehler hoeher als
-        der gemeldete), geht die Meldung "WLAN geaendert" einmal als Ereignis an den Geraetekern, egal wie viele Wechsel
+        """Hat der Host ein anderes WLAN des uebernommenen Geraets eingetragen (host/wlan_wechsel.json, Zaehler anders als
+        der gemeldete; fehlt dieser Stand, gilt der aktuelle als gesehen), geht die Meldung "WLAN geaendert" einmal als Ereignis an den Geraetekern, egal wie viele Wechsel
         seit dem letzten Takt kamen. Erst wenn das Geraet uebernommen und der Geraetekern verbunden ist (sonst wird es
         spaeter nachgeholt); der gemeldete Stand bleibt im Datenordner, damit ein Neustart nichts doppelt meldet."""
         if self.device is None or anzeige.device_state != "uebernommen":
             return
         stand = self._zaehler(dateien.lesen_json(self._host_dir / WECHSEL_DATEI))
-        if stand is None:
-            return
         if self._wlan_gesehen is None:
-            self._wlan_gesehen = self._zaehler(dateien.lesen_json(self.paths.wlan_gesehen)) or 0
-        if stand <= self._wlan_gesehen:
+            gesehen = self._zaehler(dateien.lesen_json(self.paths.wlan_gesehen))
+            if gesehen is None:
+                # Kein (lesbarer) gemeldeter Stand: ein Wechsel vor der Uebernahme oder dem Besitzerwechsel ist keine
+                # Meldung wert; der aktuelle Stand (ohne Wechseldatei 0) gilt als gesehen.
+                self._wlan_gesehen = stand or 0
+                self._wlan_gesehen_speichern()
+                return
+            self._wlan_gesehen = gesehen
+        if stand is None or stand == self._wlan_gesehen:  # != statt >: der Host-Zaehler beginnt nach Verlust der Datei bei 0
             return
         self._wlan_gesehen = stand
         self.notify_sink.push("wlan_geaendert", meldungen.neu("meldung.wlan_geaendert"))
+        self._wlan_gesehen_speichern()
+
+    def _wlan_gesehen_speichern(self) -> None:
         try:
-            dateien.schreiben_json(self.paths.wlan_gesehen, {"zaehler": stand}, modus=dateien.PRIVAT)
+            dateien.schreiben_json(self.paths.wlan_gesehen, {"zaehler": self._wlan_gesehen}, modus=dateien.PRIVAT)
         except OSError as error:
             logger.warning("Stand der WLAN-Meldung nicht gespeichert (%s)", type(error).__name__)
 

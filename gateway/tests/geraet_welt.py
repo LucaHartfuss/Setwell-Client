@@ -31,6 +31,11 @@ class FakeDevice:
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
 
+    @property
+    def code_status(self):
+        """Wie der Geraetekern: (bereit, fehler_grund) in einem Zug; bereit = angenommen und ohne Fehlergrund."""
+        return self.code_angenommen and self.code_fehler_grund is None, self.code_fehler_grund
+
     def konfiguration(self):
         return self.konf
 
