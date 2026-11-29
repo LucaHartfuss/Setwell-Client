@@ -18,7 +18,7 @@
 - Fuer den Hotspot gibt es eine eigene Firewall-Tabelle, die nur waehrend der WLAN-Einrichtung die noetigen Zugriffe
   erlaubt.
 
-## 0.9.1
+- Das geplante Vorab-Release 0.9.1 wurde nie veroeffentlicht; sein Inhalt geht in 1.0.0 auf.
 
 - Erstes Release mit der echten Release-Root im Schluesselbund (statt des Platzhalters): das Geraet nimmt Updates an,
   die mit einem Release-Zertifikat dieser Root signiert sind.
@@ -30,8 +30,8 @@
 - Ein Systemupdate meldet seine Fehler mit eigenen Gruenden (`system_download`, `system_installation`, `system_fehlstart`,
   `system_ungesund`, `system_netzprobe`); das Update der Container behaelt seine bisherigen Gruende.
 
-- Der Uebernahme-Code erscheint erst nach dem Knopfdruck am Geraet und liegt nur im Speicher; nach einem Neustart gibt
-  es einen neuen Code, eine alte Datei `claim_code` wird beim Start geloescht.
+- Der Uebernahme-Code liegt nur im Speicher; nach einem Neustart gibt es einen neuen Code, eine alte Datei
+  `claim_code` wird beim Start geloescht.
 
 - Der Abschnitt „Anmelden beim Hersteller“ der LAN-Seite zeigt neben dem Link einen QR-Code derselben Adresse
   (Inline-SVG, offline mit `segno` 1.6.6 erzeugt, gepinnt in der Lock). Er erscheint unter denselben Bedingungen wie der
