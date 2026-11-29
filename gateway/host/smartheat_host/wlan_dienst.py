@@ -32,7 +32,9 @@ TAKT_S = 2.0  # so lange wartet der Dienst hoechstens auf eine Anfrage, bevor de
 OEFFNEN_PAUSE_S = 30.0  # nach einem gescheiterten Oeffnen
 LED_ERNEUERN_S = 20.0
 LED_DATEI = "/run/smartheat/led_wlan.json"
-WECHSEL_DATEI = "wlan_wechsel.json"  # unter SHG_ROOT/host, vom Container gelesen (im Container SHG_HOST_DIR)
+# unter SHG_ROOT/host, vom Container gelesen (im Container SHG_HOST_DIR); der Ordner `wlan` ist der einzige, den die Unit
+# dort schreiben darf (ReadWritePaths), firstboot legt ihn an (ORDNER)
+WECHSEL_DATEI = "wlan/wlan_wechsel.json"
 KABEL = "eth0"
 CONTAINER_UID = 1000  # uid der Container; nur sie darf den Socket benutzen
 

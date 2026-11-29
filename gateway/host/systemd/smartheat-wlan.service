@@ -21,7 +21,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=-/run/systemd/network -/var/lib/iwd
+ReadWritePaths=-/run/systemd/network -/var/lib/iwd -@ROOT@/host/wlan
 # Netlink, Paket-Sockets und /dev/rfkill braucht der Funk: darum weder PrivateUsers noch RestrictAddressFamilies
 # noch PrivateDevices.
 # CAP_SETUID/CAP_SETGID nur im Bounding-Set: dnsmasq gibt nach dem Start die Rechte ab (Wechsel nach unten, auch

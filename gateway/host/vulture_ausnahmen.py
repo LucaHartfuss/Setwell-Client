@@ -31,3 +31,4 @@ bedienen  # smartheat_host/wlan_uebergabe.py UebergabeServer: der Dienst bedient
 
 # --- Release-Werkzeug: gateway/release/build_bundle.py ist ein anderes vulture-Paket ---
 SYSTEM_COMPATIBLE  # smartheat_host/bundles.py: Wert des Manifest-Felds system.compatible, gelesen von build_bundle.py
+pmk  # smartheat_host/werk.py: PMK des Hotspots fuer die Werksdaten, gerufen von release/werk_erzeugen.py

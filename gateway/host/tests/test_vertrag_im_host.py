@@ -137,6 +137,7 @@ def test_der_container_liest_die_wechseldatei_so_wie_der_wlan_dienst_sie_schreib
     assert geraet_host.WECHSEL_DATEI == wlan_dienst.WECHSEL_DATEI
     dienst = wlan_dienst.Dienst.__new__(wlan_dienst.Dienst)
     dienst._wechsel_datei = tmp_path / wlan_dienst.WECHSEL_DATEI
+    dienst._wechsel_datei.parent.mkdir()
     dienst._wechsel_schreiben()
     dienst._wechsel_schreiben()
     from smartheat_core import dateien

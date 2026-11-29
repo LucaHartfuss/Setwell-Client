@@ -45,6 +45,7 @@ ORDNER: tuple[tuple[str, int, int, int], ...] = (
     ("bus/credentials/zigbee2mqtt", 0o700, CONTAINER_UID, CONTAINER_UID),
     ("host", 0o755, 0, 0),
     ("host/geladen", 0o755, 0, 0),
+    ("host/wlan", 0o755, 0, 0),  # nur hier schreibt der WLAN-Dienst (wlan_wechsel.json, im Container lesend)
     ("bundles", 0o755, 0, 0),
     ("updater", 0o755, 0, 0),
 )

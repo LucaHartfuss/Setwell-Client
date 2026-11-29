@@ -720,8 +720,8 @@ def test_das_gateway_hat_kein_ereignis_der_integration_und_meldet_nie_push_nicht
 # --- WLAN-Wechsel: der Host schreibt host/wlan_wechsel.json, der Container meldet jeden Wechsel einmal ---
 
 def _wechsel(welt, zaehler):
-    welt.host_dir.mkdir(parents=True, exist_ok=True)
-    dateien.schreiben_json(welt.host_dir / "wlan_wechsel.json", {"zaehler": zaehler, "ts": "2027-01-15T07:00:00+00:00"},
+    (welt.host_dir / gh.WECHSEL_DATEI).parent.mkdir(parents=True, exist_ok=True)
+    dateien.schreiben_json(welt.host_dir / gh.WECHSEL_DATEI, {"zaehler": zaehler, "ts": "2027-01-15T07:00:00+00:00"},
                            modus=dateien.LESBAR)
 
 
@@ -796,8 +796,8 @@ def test_bei_sperre_wird_der_wlan_wechsel_trotzdem_gemeldet(welt, monkeypatch):
 @pytest.mark.parametrize("inhalt", ['{"zaehler": -1}', '{"zaehler": "3"}', '{"zaehler": 2.5}', '{"zaehler": true}',
                                     '{"zaehler": null}', '{"ts": "x"}', "[1]", "kaputt{", ""])
 def test_ein_ungueltiger_inhalt_der_wechseldatei_wird_ignoriert(welt, inhalt):
-    welt.host_dir.mkdir(parents=True, exist_ok=True)
-    (welt.host_dir / "wlan_wechsel.json").write_text(inhalt)
+    (welt.host_dir / gh.WECHSEL_DATEI).parent.mkdir(parents=True, exist_ok=True)
+    (welt.host_dir / gh.WECHSEL_DATEI).write_text(inhalt)
     welt.host.anzeigen(_anzeige())
     assert _wlan_meldungen(welt) == []
 

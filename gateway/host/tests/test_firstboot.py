@@ -413,6 +413,7 @@ ERWARTET = {
     "bus/credentials/zigbee2mqtt": (0o700, 1000, 1000),
     "host": (0o755, 0, 0),
     "host/geladen": (0o755, 0, 0),
+    "host/wlan": (0o755, 0, 0),
     "bundles": (0o755, 0, 0),
     "updater": (0o755, 0, 0),
 }
@@ -484,7 +485,7 @@ def test_ordner_angleichen_ist_idempotent(tmp_path):
 
 
 CONTAINER_ORDNER = ["bus", "bus/credentials", "bus/credentials/runtime", "bus/mosquitto-daten", "data", "zigbee2mqtt"]
-ROOT_ORDNER = ["host", "host/geladen", "updater", "bundles"]
+ROOT_ORDNER = ["host", "host/geladen", "host/wlan", "updater", "bundles"]
 
 
 def _symlink_statt_ordner(tmp_path, rel):
