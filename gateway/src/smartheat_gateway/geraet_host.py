@@ -205,6 +205,9 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.zustand = GeraetZustand()
         self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
         self._schutz_gemeldet: set[int] = set()  # Kreise, deren laufender Schutz schon als "ohne Eingriff" gemeldet ist
+        # Kreise mit Ausloesung, die noch auf die Verbindung des Geraetekerns wartet; nur im Speicher: ein Neustart vor der
+        # Verbindung verliert die Meldung (bekannte Grenze, Review c3b Teil 2, K-4)
+        self._schutz_offen: set[int] = set()
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
@@ -391,17 +394,22 @@ class GatewayDeviceHost(GeraetHostBasis):
 
     def _schutz_beobachten(self, event: dict) -> None:
         """Bei Sperre loest der Kaelteschutz (beide Ausloeser) und der Notfall-Boost weiter aus, schreiben aber nichts. Je
-        Ausloesung eines Kreises geht einmal die Meldung "ohne Eingriff" an den Geraetekern (nie je Takt); sie wartet,
-        bis der Geraetekern verbunden ist. Endet der Schutz, ist der Kreis fuer die naechste Ausloesung wieder frei."""
+        Ausloesung eines Kreises geht einmal die Meldung "ohne Eingriff" an den Geraetekern (nie je Takt). Ist er noch
+        nicht verbunden, bleibt die Ausloesung offen und geht beim naechsten Ereignis mit Verbindung nach, auch wenn der
+        Schutz dann schon vorbei ist. Endet der Schutz, ist der Kreis fuer die naechste Ausloesung wieder frei."""
         if not betriebsart.schreiben_gesperrt():
             return
         for eintrag in event.get("kreise") or []:
             kreis = eintrag["kreis"]
             aktiv = eintrag.get("kaelteschutz", "aus") != "aus" or eintrag.get("boost") == "notfall"
-            if not aktiv:
+            if aktiv and kreis not in self._schutz_gemeldet:
+                self._schutz_offen.add(kreis)
+            elif not aktiv:
                 self._schutz_gemeldet.discard(kreis)
-            elif kreis not in self._schutz_gemeldet and self.device is not None:
-                self._schutz_gemeldet.add(kreis)
+            if kreis in self._schutz_offen and self.device is not None:
+                self._schutz_offen.discard(kreis)
+                if aktiv:
+                    self._schutz_gemeldet.add(kreis)
                 self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
                                       meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
 

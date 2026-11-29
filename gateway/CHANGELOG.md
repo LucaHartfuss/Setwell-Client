@@ -29,6 +29,16 @@
 
 - Das geplante Vorab-Release 0.9.1 wurde nie veroeffentlicht; sein Inhalt geht in 1.0.0 auf.
 
+- Betriebsart „nur lesen“: Dieser Stand schreibt nie an Therme oder Thermostate. Die Sperre ist ein fester Wert im
+  Quelltext, kein Server, keine Konfiguration und kein Bedienzugriff hebt sie auf, nur ein neues signiertes Release.
+  Jeder Treiber ist gehuellt (nur lesende Mitglieder gehen durch), Cloud-Treiber und Zigbee werfen als letzte Schranke,
+  der lokale Bus erlaubt der Laufzeit nur Lesen und das Koppeln. Gelesen, gemeldet und gekoppelt wird wie sonst. Der
+  Kreiszustand `in_betrieb` gilt als `testphase_ohne`; Kaelteschutz und Notfall-Boost loesen aus, schreiben aber nichts
+  und melden je Ausloesung einmal `meldung.kaelteschutz_ohne_eingriff` (rot). Das `hello` traegt die Faehigkeit
+  `nur_lesen` ohne `kaelteschutz` und `programm`, je Start geht einmal die Info `meldung.nur_lesen`. Die Rueckstellung
+  meldet `zurueckgesetzt: false`, der Werksreset `ursprungswerte: false`. Ein Test-Image ohne Sperre entsteht nur ueber
+  ein Bau-Argument; die Pruefung vor dem Signieren verlangt die Sperre im fertigen Image.
+
 - Erstes Release mit der echten Release-Root im Schluesselbund (statt des Platzhalters): das Geraet nimmt Updates an,
   die mit einem Release-Zertifikat dieser Root signiert sind.
 
