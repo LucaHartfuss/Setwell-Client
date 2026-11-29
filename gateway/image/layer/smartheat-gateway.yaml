@@ -29,6 +29,9 @@
 # (debconf-Vorbelegung), aber nicht locale-gen. iproute2 (ss, ip) und raspi-utils (vcgencmd, nur aus dem Raspberry-Pi-
 # Archiv, das das Image einbindet; install.sh auf einem fremden Debian verlangt es nicht) fuer die Diagnose am Geraet;
 # rootfs_checks.sh prueft alle drei.
+# WLAN: iwd verbindet mit dem Heim-WLAN (rechnet Adresse und DHCP selbst, /etc/iwd/main.conf), hostapd baut den Hotspot
+# (die Unit bleibt aus, der WLAN-Dienst des Gateways startet hostapd selbst), iw und wireless-regdb (Land DE) fuer die
+# Steuerung, firmware-brcm80211 fuer den Chip. Profile liegen auf der Datenpartition (slot-shared.d), nie im Image.
 mmdebstrap:
   architectures:
     - arm64
@@ -51,10 +54,15 @@ mmdebstrap:
     - ca-certificates
     - iproute2
     - raspi-utils
+    - iwd
+    - hostapd
+    - iw
+    - firmware-brcm80211
+    - wireless-regdb
   customize-hooks:
     # Vor customize.sh (dessen rootfs_checks-Lauf prueft die Regel) und vor update-initramfs (runner customize).
     - bash "$SRCROOT/locale_default.sh" "$1"
-    - bash "$SRCROOT/wlan_off.sh" "$1"
+    - bash "$SRCROOT/wlan_iwd.sh" "$1"
     - bash "$SRCROOT/eth_dhcp.sh" "$1"
     - bash "$SRCROOT/ab_system.sh" "$1"
     - bash "$SRCROOT/hostname_default.sh" "$1"

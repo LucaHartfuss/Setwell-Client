@@ -31,12 +31,16 @@ WATCHDOG = "etc/systemd/system.conf.d/smartheat-watchdog.conf"
 LOGIND = "etc/systemd/logind.conf.d/smartheat.conf"
 RAUC_CONF = "etc/rauc/system.conf"
 MARK_GOOD = "etc/systemd/system/rauc-mark-good.service"
-TOOLS = ("ss", "ip", "vcgencmd")
+TOOLS = ("ss", "ip", "iw", "vcgencmd")
+IWD_MAIN_CONF = "etc/iwd/main.conf"
+RFKILL_STATE = "var/lib/systemd/rfkill/platform-fe300000.mmcnr:wlan"
 ETH_DROPIN = "etc/systemd/network/01-eth0.network.d/10-smartheat-client-id.conf"
 GOOD_SHARED = (
     "Version=1\nPath=/var/lib/smartheat\nPath=/var/lib/docker\nPath=/var/lib/containerd\nPath=/var/lib/rauc\n"
-    "Path=/var/lib/systemd/timesync\n"
+    "Path=/var/lib/systemd/timesync\nPath=/var/lib/iwd\n"
 )
+GOOD_IWD_MAIN_CONF = "# iwd rechnet selbst DHCP/Adresse\n[General]\nEnableNetworkConfiguration=true\n"
+WLAN_PACKAGES = {"iwd": "3.8-2", "hostapd": "2:2.10-24", "firmware-brcm80211": "1:20241210-2", "wireless-regdb": "2025.02-1"}
 GOOD_WERK_MOUNT = (
     "[Unit]\nDescription=Werk\n\n[Mount]\nWhat=/dev/disk/by-partlabel/werk\nWhere=/werk\nType=ext4\n"
     "Options=ro,nodev,nosuid,noexec,noatime,nofail\n\n[Install]\nWantedBy=multi-user.target\n"
@@ -68,7 +72,8 @@ def _dpkg_status(packages: dict[str, str], removed: tuple[str, ...] = ()) -> str
 
 
 def _good_dpkg_status() -> str:
-    return _dpkg_status({**_docker_versions_without_fingerprint(), "rauc": "1.14-1", "rauc-service": "1.14-1"})
+    return _dpkg_status({**_docker_versions_without_fingerprint(), "rauc": "1.14-1", "rauc-service": "1.14-1",
+                         **WLAN_PACKAGES})
 
 
 def _docker_versions_without_fingerprint() -> dict[str, str]:
@@ -294,13 +299,15 @@ def _good(root: Path) -> Path:
         "etc/locale.gen": "# en_GB.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\n",
         "usr/lib/locale/locale-archive": "archive",
         "etc/default/keyboard": 'XKBMODEL="pc105"\nXKBLAYOUT="de"\nXKBVARIANT=""\nXKBOPTIONS=""\n',
-        # WLAN aus (wlan_off.sh): nur die Ethernet-Konfiguration (den Chip schaltet ein Overlay in config.txt ab)
+        # WLAN ueber iwd (wlan_iwd.sh): nur die Ethernet-Konfiguration bei networkd, iwd rechnet das Netz selbst
         "etc/systemd/network/01-eth0.network": "[Match]\nName=eth0\n\n[Network]\nDHCP=yes\n",
+        IWD_MAIN_CONF: GOOD_IWD_MAIN_CONF,
         # DHCPv4 mit der MAC als Client-ID (eth_dhcp.sh)
         ETH_DROPIN: "# Kommentar\n[DHCPv4]\nClientIdentifier=mac\n",
         # Diagnosewerkzeuge: ss und ip aus iproute2, vcgencmd aus raspi-utils
         "usr/bin/ss": "#!/bin/sh\n",
         "usr/bin/ip": "#!/bin/sh\n",
+        "usr/bin/iw": "#!/bin/sh\n",
         "usr/bin/vcgencmd": "#!/bin/sh\n",
     }
     for rel, text in files.items():
@@ -320,7 +327,7 @@ def _good(root: Path) -> Path:
     (root / MARK_GOOD).symlink_to("/dev/null")
     for tool in TOOLS:
         (root / "usr/bin" / tool).chmod(0o755)
-    (root / "etc/systemd/system/iwd.service").symlink_to("/dev/null")
+    (root / WANTS / "iwd.service").symlink_to("/usr/lib/systemd/system/iwd.service")  # aktiviert, hostapd nicht
     (root / "etc/localtime").symlink_to("/usr/share/zoneinfo/Europe/Berlin")
     (root / "etc/default").mkdir(parents=True, exist_ok=True)
     (root / "etc/default/locale").symlink_to("../locale.conf")
@@ -522,8 +529,8 @@ def test_diagnosis_tool_that_is_not_executable_fails(tmp_path, tool):
     assert result.returncode != 0 and tool in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("tool", ["ss", "ip"])
-def test_ss_and_ip_may_live_in_usr_sbin(tmp_path, tool):
+@pytest.mark.parametrize("tool", ["ss", "ip", "iw"])
+def test_ss_ip_and_iw_may_live_in_usr_sbin(tmp_path, tool):
     root = _good(tmp_path)
     (root / "usr/sbin").mkdir(parents=True)
     (root / "usr/bin" / tool).rename(root / "usr/sbin" / tool)
@@ -543,21 +550,38 @@ IWD = "etc/systemd/system/iwd.service"
 
 
 @pytest.mark.parametrize("breakit, problem", [
-    (lambda r: (r / IWD).unlink(), "iwd"),
-    (lambda r: _relink(r / IWD, "/usr/lib/systemd/system/iwd.service"), "iwd"),
-    (lambda r: (r / WANTS / "iwd.service").symlink_to("/usr/lib/systemd/system/iwd.service"), "iwd"),
+    (lambda r: (r / WANTS / "iwd.service").unlink(), "iwd nicht aktiviert"),
+    (lambda r: (r / IWD).symlink_to("/dev/null"), "iwd maskiert"),
+    (lambda r: (r / WANTS / "hostapd.service").symlink_to("/usr/lib/systemd/system/hostapd.service"),
+     "hostapd aktiviert"),
     (lambda r: (r / "etc/systemd/system/network.target.wants").mkdir()
-     or (r / "etc/systemd/system/network.target.wants/iwd.service").symlink_to("/usr/lib/systemd/system/iwd.service"),
-     "iwd"),
+     or (r / "etc/systemd/system/network.target.wants/hostapd.service").symlink_to(
+         "/usr/lib/systemd/system/hostapd.service"), "hostapd aktiviert"),
+    (lambda r: _replace(r / DPKG_STATUS, "Package: iwd\n", "Package: iwd-fremd\n"), "Paket iwd fehlt"),
+    (lambda r: _replace(r / DPKG_STATUS, "Package: hostapd\n", "Package: hostapd-fremd\n"), "Paket hostapd fehlt"),
+    (lambda r: _replace(r / DPKG_STATUS, "Package: firmware-brcm80211\n", "Package: firmware-fremd\n"),
+     "Paket firmware-brcm80211 fehlt"),
+    (lambda r: _replace(r / DPKG_STATUS, "Package: wireless-regdb\n", "Package: regdb-fremd\n"),
+     "Paket wireless-regdb fehlt"),
+    (lambda r: (r / IWD_MAIN_CONF).unlink(), "iwd main.conf"),
+    (lambda r: (r / IWD_MAIN_CONF).write_text("[General]\nEnableNetworkConfiguration=false\n"), "iwd main.conf"),
+    (lambda r: (r / IWD_MAIN_CONF).write_text("[Network]\nEnableNetworkConfiguration=true\n"), "iwd main.conf"),
+    (lambda r: (r / "var/lib/iwd").mkdir(parents=True) or (r / "var/lib/iwd/Heim.psk").write_text("[Security]\n"),
+     "iwd-Profil im Image"),
+    (lambda r: (r / "var/lib/iwd/ap").mkdir(parents=True) or (r / "var/lib/iwd/ap/Setwell.ap").write_text(""),
+     "iwd-Profil im Image"),
+    (lambda r: (r / RFKILL_STATE).parent.mkdir(parents=True) or (r / RFKILL_STATE).write_text("1\n"),
+     "rfkill"),
     (lambda r: (r / "etc/systemd/network/02-wlan0.network").write_text("[Match]\nName=wlan0\n"), "WLAN"),
     (lambda r: (r / "etc/systemd/network/30-funk.network").write_text("[Match]\nName=wlan*\n[Network]\nDHCP=yes\n"),
      "WLAN"),
     (lambda r: (r / "etc/systemd/network/02-wlan0.network").write_text(""), "WLAN"),
-], ids=["iwd-not-masked", "iwd-linked", "iwd-wanted", "iwd-wanted-other-target", "wlan0-network", "wlan-glob",
-        "empty-wlan0-network"])
-def test_wlan_is_off(tmp_path, breakit, problem):
-    """Das Gateway laeuft nur am Ethernet (Nutzer-Vorgabe 2026-10-07): jede WLAN-Spur allein laesst die Pruefung
-    scheitern, mit genau einer passenden Meldung."""
+], ids=["iwd-not-enabled", "iwd-masked", "hostapd-enabled", "hostapd-enabled-other-target", "no-iwd-package",
+        "no-hostapd-package", "no-firmware", "no-regdb", "no-main-conf", "network-config-off", "main-conf-wrong-section",
+        "client-profile", "ap-profile", "rfkill-blocked", "wlan0-network", "wlan-glob", "empty-wlan0-network"])
+def test_wlan_is_set_up_for_iwd_and_hostapd(tmp_path, breakit, problem):
+    """Heim-WLAN per iwd, Hotspot per hostapd (der WLAN-Dienst startet es selbst): jede Abweichung allein laesst die
+    Pruefung scheitern, mit genau einer passenden Meldung."""
     root = _good(tmp_path)
     assert _run(root).returncode == 0
     breakit(root)
@@ -568,8 +592,11 @@ def test_wlan_is_off(tmp_path, breakit, problem):
 
 @pytest.mark.parametrize("fixit", [
     lambda r: (r / "etc/systemd/network/10-eth1.network").write_text("[Match]\nName=eth1\n"),
-], ids=["other-ethernet"])
-def test_wlan_off_variants_that_are_fine(tmp_path, fixit):
+    lambda r: (r / "var/lib/iwd").mkdir(parents=True),  # der leere Mountpunkt der Datenpartition
+    lambda r: (r / RFKILL_STATE).parent.mkdir(parents=True) or (r / RFKILL_STATE).write_text("0\n"),
+    lambda r: (r / "etc/systemd/system/hostapd.service").symlink_to("/dev/null"),  # maskiert: bleibt aus
+], ids=["other-ethernet", "empty-iwd-mountpoint", "rfkill-not-blocked", "hostapd-masked"])
+def test_wlan_variants_that_are_fine(tmp_path, fixit):
     root = _good(tmp_path)
     fixit(root)
     result = _run(root)
@@ -782,6 +809,7 @@ def _replace(path: Path, old: str, new: str) -> None:
     (lambda r: _replace(r / SHARED, "Path=/var/lib/containerd\n", ""), "Path=/var/lib/containerd fehlt"),
     (lambda r: _replace(r / SHARED, "Path=/var/lib/rauc\n", ""), "Path=/var/lib/rauc fehlt"),
     (lambda r: _replace(r / SHARED, "Path=/var/lib/systemd/timesync\n", ""), "Path=/var/lib/systemd/timesync fehlt"),
+    (lambda r: _replace(r / SHARED, "Path=/var/lib/iwd\n", ""), "Path=/var/lib/iwd fehlt"),
     # Werkspartition
     (lambda r: (r / WERK_MOUNT).unlink(), "werk.mount fehlt"),
     (lambda r: _replace(r / WERK_MOUNT, "Where=/werk", "Where=/mnt"), "Where=/werk"),
@@ -825,7 +853,7 @@ def _replace(path: Path, old: str, new: str) -> None:
      or (r / "etc/apt/apt.conf.d/52smartheat-unattended").write_text("APT::Periodic::Unattended-Upgrade \"1\";\n"),
      "52smartheat-unattended"),
 ], ids=["no-shared", "shared-no-version", "shared-no-smartheat", "shared-no-docker", "shared-no-containerd",
-        "shared-no-rauc", "shared-no-timesync", "no-werk-mount", "werk-where", "werk-what", "werk-not-ro",
+        "shared-no-rauc", "shared-no-timesync", "shared-no-iwd", "no-werk-mount", "werk-where", "werk-what", "werk-not-ro",
         "werk-no-nodev", "werk-no-nosuid", "werk-no-noexec", "werk-no-nofail", "werk-not-enabled", "no-werk-dir", "no-watchdog",
         "watchdog-30s", "reboot-watchdog-10min", "reboot-watchdog-missing", "no-logind", "logind-power", "logind-longpress",
         "no-rauc-conf", "empty-rauc-conf",
@@ -938,13 +966,14 @@ def _finalize(target: Path, **extra: str) -> subprocess.CompletedProcess:
                           cwd=IMAGE / "hooks", env=env)
 
 
-GOOD_CMDLINE = "console=serial0,115200 console=tty1 root=/dev/disk/by-slot/active/system fsck.repair=yes rootwait panic=10\n"
+GOOD_CMDLINE = ("console=serial0,115200 console=tty1 root=/dev/disk/by-slot/active/system fsck.repair=yes rootwait panic=10 "
+                "cfg80211.ieee80211_regdom=DE\n")
 # so setzt rpi-image-gen die config.txt aus den Fragmenten zusammen (Kopf, Fragmente, [all] nach einem offenen Filter)
 GOOD_CONFIG = (
     "# Assembled by rpi-image-gen from layer fragments.\n# See http://rptl.io/configtxt\n"
     "arm_boost=1\n[pi5]\nBOOT_UART=1\n[all]\n"
-    "# SmartHeat-Gateway: nur Ethernet, WLAN- und Bluetooth-Chip des Pi 5 abgeschaltet (Nutzer-Vorgabe 2026-10-07).\n"
-    "[pi5]\ndtoverlay=disable-wifi-pi5\ndtoverlay=disable-bt-pi5\ndtoverlay=\n[all]\n"
+    "# SmartHeat-Gateway: Bluetooth-Chip des Pi 5 abgeschaltet, der WLAN-Chip bleibt an.\n"
+    "[pi5]\ndtoverlay=disable-bt-pi5\ndtoverlay=\n[all]\n"
 )
 
 
@@ -954,8 +983,7 @@ def _boot_tree(tmp_path: Path) -> Path:
     (firmware / "overlays").mkdir(parents=True)
     (firmware / "cmdline.txt").write_text(GOOD_CMDLINE)
     (firmware / "config.txt").write_text(GOOD_CONFIG)
-    for overlay in ("disable-wifi-pi5", "disable-bt-pi5"):
-        (firmware / "overlays" / f"{overlay}.dtbo").write_bytes(b"dtbo")
+    (firmware / "overlays" / "disable-bt-pi5.dtbo").write_bytes(b"dtbo")
     return target
 
 
@@ -986,14 +1014,20 @@ WIFI, BT = "dtoverlay=disable-wifi-pi5", "dtoverlay=disable-bt-pi5"
     (_cmdline(GOOD_CMDLINE.replace("by-slot/active/system", "mmcblk0p2")),
      ("root=/dev/disk/by-slot/active/system fehlt",)),
     (lambda f: (f / "config.txt").unlink(), ("config.txt fehlt",)),
-    (_config(GOOD_CONFIG.replace(WIFI, "#" + WIFI)), (f"{WIFI} fehlt",)),
+    (_cmdline(GOOD_CMDLINE.replace(" cfg80211.ieee80211_regdom=DE", "")), ("ieee80211_regdom=DE fehlt",)),
+    (_cmdline(GOOD_CMDLINE.replace("regdom=DE", "regdom=US")), ("ieee80211_regdom=US (DE erwartet)",)),
+    (_cmdline(GOOD_CMDLINE.replace("cfg80211.", "")), ("ieee80211_regdom=DE fehlt",)),
     (_config(GOOD_CONFIG.replace(BT, "dtoverlay=disable-bt")), (f"{BT} fehlt",)),
-    (_config(GOOD_CONFIG.replace("[pi5]\ndtoverlay", "[pi4]\ndtoverlay")), (f"{WIFI} fehlt", f"{BT} fehlt")),
-    (_config("arm_boost=1\n"), (f"{WIFI} fehlt", f"{BT} fehlt")),
-    (lambda f: (f / "overlays" / "disable-wifi-pi5.dtbo").unlink(), ("overlays/disable-wifi-pi5.dtbo fehlt",)),
+    (_config(GOOD_CONFIG.replace("[pi5]\ndtoverlay", "[pi4]\ndtoverlay")), (f"{BT} fehlt",)),
+    (_config("arm_boost=1\n"), (f"{BT} fehlt",)),
+    (_config(GOOD_CONFIG + f"[all]\n{WIFI}\n"), ("schaltet das WLAN ab",)),
+    (_config(GOOD_CONFIG + "[all]\ndtoverlay=disable-wifi\n"), ("schaltet das WLAN ab",)),
+    (_config(GOOD_CONFIG.replace("[pi5]\ndtoverlay=disable-bt", f"[pi5]\n{WIFI}\ndtoverlay=disable-bt")),
+     ("schaltet das WLAN ab",)),
     (lambda f: (f / "overlays" / "disable-bt-pi5.dtbo").unlink(), ("overlays/disable-bt-pi5.dtbo fehlt",)),
-], ids=["no-cmdline", "no-panic", "panic-0", "panic-100", "xpanic", "wrong-root", "no-config", "wifi-commented",
-        "bt-old-name", "overlays-in-pi4", "no-overlay", "no-wifi-dtbo", "no-bt-dtbo"])
+], ids=["no-cmdline", "no-panic", "panic-0", "panic-100", "xpanic", "wrong-root", "no-config", "no-regdom",
+        "regdom-us", "regdom-wrong-name", "bt-old-name", "overlays-in-pi4", "no-overlay", "wifi-overlay",
+        "wifi-overlay-pi4-name", "wifi-overlay-in-pi5", "no-bt-dtbo"])
 def test_finalize_hook_checks_cmdline_and_config(tmp_path, breakit, problems):
     target = _boot_tree(tmp_path)
     breakit(target / "boot/firmware")
@@ -1005,10 +1039,10 @@ def test_finalize_hook_checks_cmdline_and_config(tmp_path, breakit, problems):
 
 
 @pytest.mark.parametrize("config", [
-    "dtoverlay=disable-wifi-pi5\ndtoverlay=disable-bt-pi5\n",  # vor jedem Abschnitt
-    "[all]\n  dtoverlay=disable-wifi-pi5  \ndtoverlay=disable-bt-pi5\n",
+    "dtoverlay=disable-bt-pi5\n",  # vor jedem Abschnitt
+    "[all]\n  dtoverlay=disable-bt-pi5  \n",
 ])
-def test_finalize_hook_accepts_the_overlays_before_sections_and_in_all(tmp_path, config):
+def test_finalize_hook_accepts_the_overlay_before_sections_and_in_all(tmp_path, config):
     target = _boot_tree(tmp_path)
     (target / "boot/firmware/config.txt").write_text(config)
     assert _finalize(target).returncode == 0
