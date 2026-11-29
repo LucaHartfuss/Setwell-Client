@@ -43,7 +43,8 @@ VERBINDUNG_MAX_S = 60  # ein Verbindungsversuch dauert hoechstens so lange (die 
 FEHLSCHLAG_FENSTER_S = 10 * 60  # Hotspot nach einem gescheiterten Verbindungsversuch (die Spec nennt keine Dauer)
 STAND_ALTER_MAX_S = 300  # agent_state.json: aelter gilt als uebernommen
 
-#: Adresse des Geraets im Hotspot (DHCP .10 bis .50, kein DNS, kein Gateway); endgueltig nach dem Spike.
+#: Adresse des Geraets im Hotspot (dnsmasq: DHCP .10 bis .50, Router und DNS = diese Adresse, alle Namen zeigen
+#: hierher, Captive Portal per Option 114).
 HOTSPOT_ADRESSE = "10.213.47.1/24"
 
 FUNK_HOTSPOT = "hotspot"  # Zugangspunkt offen
