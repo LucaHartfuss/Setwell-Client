@@ -99,6 +99,8 @@ NUR_SERVER: set[str] = {
     "UNAUTHENTICATED_ERROR",  # Text der 401-Antwort; das Geraet wertet nur den Status 401 (immer gleich)
     "WEG_ERGEBNISSE",  # Ergebnisse von weg_pruefen; der Server prueft sie, das Geraet lehnt den Befehl noch ab
     "WOCHENPLAN_TAGE",  # Tage 1-7; das Geraet prueft den Wochenplan ueber plan.wochenplan_fehler, das den Bereich selbst fuehrt
+    "ZURUECKGESETZT_FIELDS",  # das Geraet meldet keine Ruecksetzung mehr; der Server nimmt die Meldung weiter an
+    "ZURUECKGESETZT_SIGNATUR",  # ebenso: die Signaturbasis dieser Meldung prueft nur noch der Server
 }
 NUR_GEPINNT_GERAET: set[str] = {  # Kopien im Kern (smartheat_core darf nichts importieren), nur gepinnt (P4)
     "ABO",  # config_check.ABO_WERTE

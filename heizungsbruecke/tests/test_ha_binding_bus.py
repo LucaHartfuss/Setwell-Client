@@ -175,7 +175,7 @@ def test_the_server_values_prepare_the_zone_first_and_clamp_to_the_local_limits(
     assert store.state.aux_originals == {"mode_select": "auto"}
 
 
-@pytest.mark.parametrize("always_restore", [True, False], ids=["abo_ende", "abmelden_und_werksreset"])
+@pytest.mark.parametrize("always_restore", [True, False], ids=["abo_ende", "abmelden"])
 def test_every_lever_and_the_mode_go_back_and_the_mode_comes_last(make_store, clock, always_restore):
     pipeline, store, ha = _pipeline(make_store, clock, mode="auto")
     _smartheat_laeuft(pipeline, clock, ha)
@@ -191,7 +191,7 @@ def test_every_lever_and_the_mode_go_back_and_the_mode_comes_last(make_store, cl
 
 
 @pytest.mark.parametrize("original", [BUS_MANUELL, "off", "day", "dry"])
-@pytest.mark.parametrize("always_restore", [True, False], ids=["abo_ende", "abmelden_und_werksreset"])
+@pytest.mark.parametrize("always_restore", [True, False], ids=["abo_ende", "abmelden"])
 def test_an_original_mode_other_than_the_schedule_is_remembered_but_not_written(
         make_store, clock, original, always_restore):
     pipeline, store, ha = _pipeline(make_store, clock, mode=original)

@@ -62,18 +62,8 @@ def test_hello_des_ha_hosts_traegt_keine_seriennummer():
         nachrichten.hello(**(_hello_felder("ha") | {"seriennummer": "SHG-0001"}))
 
 
-def test_zurueckgesetzt_hat_genau_die_vertragsfelder():
-    body = nachrichten.zurueckgesetzt(ts="1800000000", signatur="c2ln")
-    assert set(body) == set(wire.ZURUECKGESETZT_FIELDS)
-    assert body == {"schema": wire.SCHEMA, "ts": "1800000000", "signatur": "c2ln"}
-
-
-@pytest.mark.parametrize(("ts", "signatur"), [("2026-11-23T20:00:00Z", "c2ln"), ("", "c2ln"), (1800000000, "c2ln"),
-                                              ("1800000000", ""), ("1800000000", None), ("1800000000", 5)])
-def test_zurueckgesetzt_prueft_ts_und_signatur_ohne_werte(ts, signatur):
-    with pytest.raises(nachrichten.Vertragsfehler, match="zurueckgesetzt") as fehler:
-        nachrichten.zurueckgesetzt(ts=ts, signatur=signatur)
-    assert "2026" not in str(fehler.value)
+def test_das_geraet_baut_keine_zurueckgesetzt_meldung():
+    assert not hasattr(nachrichten, "zurueckgesetzt")
 
 
 def test_hello_mit_device_state():

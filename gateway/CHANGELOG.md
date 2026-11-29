@@ -8,6 +8,9 @@
 - „Code anzeigen“ auf der Geraeteseite ersetzt den Knopf fuer den Uebernahme-Code; der Code erscheint erst auf diese
   Anforderung.
 
+- Der Werksreset per Taste entfaellt: die Taste des Pi bleibt ohne Wirkung, es gibt keinen Dienst, der sie liest, und das
+  Geraet meldet keine Ruecksetzung mehr. Die Ursprungswerte setzt nur die Abmeldung durch den Server zurueck.
+
 - Die Geraeteseite schuetzt ihre Aktionen gegen fremde Aufrufe (CSRF-Token, Pruefung des Origin-Kopfs).
 
 - Aendert sich das WLAN des Geraets, meldet es das als Meldung „WLAN geaendert“ an den Server.

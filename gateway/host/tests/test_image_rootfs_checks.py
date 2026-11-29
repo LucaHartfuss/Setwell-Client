@@ -16,7 +16,7 @@ SCRIPT = IMAGE / "rootfs_checks.sh"
 OWN_URL = IMAGE / "own_url.sh"
 WANTS = "etc/systemd/system/multi-user.target.wants"
 UNITS = ("smartheat-ablage", "smartheat-werk", "smartheat-firewall", "smartheat-hoststatus", "smartheat-led",
-         "smartheat-firstboot", "smartheat-updater", "smartheat-waechter", "smartheat-knopf", "docker")
+         "smartheat-firstboot", "smartheat-updater", "smartheat-waechter", "docker")
 TIMER = "etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer"
 ENV = "opt/smartheat/gateway.env"  # die einzige Quelle fuer Units und Compose (kein host/gateway.env unter SHG_ROOT)
 WERK = "opt/smartheat/werkseinstellung"
@@ -798,7 +798,7 @@ def _replace(path: Path, old: str, new: str) -> None:
     (lambda r: _replace(r / WATCHDOG, "RuntimeWatchdogSec=10s", "RuntimeWatchdogSec=30s"), "RuntimeWatchdogSec=10s"),
     (lambda r: _replace(r / WATCHDOG, "RebootWatchdogSec=5min", "RebootWatchdogSec=10min"), "RebootWatchdogSec=5min"),
     (lambda r: _replace(r / WATCHDOG, "RebootWatchdogSec=5min\n", ""), "RebootWatchdogSec=5min"),
-    # Einschaltknopf (GP8): logind ignoriert ihn, der Knopf-Dienst liest ihn
+    # Taste des Pi: logind ignoriert sie, sie bleibt ohne Wirkung
     (lambda r: (r / LOGIND).unlink(), "logind-Drop-in fehlt"),
     (lambda r: _replace(r / LOGIND, "HandlePowerKey=ignore", "HandlePowerKey=poweroff"), "HandlePowerKey=ignore"),
     (lambda r: _replace(r / LOGIND, "HandlePowerKeyLongPress=ignore", "HandlePowerKeyLongPress=poweroff"),

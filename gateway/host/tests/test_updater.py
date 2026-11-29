@@ -4205,8 +4205,8 @@ def test_bundle_ohne_system_laeuft_wie_bisher(tmp_path):
 
 
 def test_untergrenze_aus_gateway_version_ohne_state_json(tmp_path):
-    """A7-22: ohne state.json (frisches oder zurueckgesetztes Gateway) gilt die Version des Host-Pakets als Untergrenze:
-    ein Bundle, das nicht streng darueber liegt, ist `version_zu_alt` (ein Downgrade-Angebot nach einem Werksreset)."""
+    """A7-22: ohne state.json (frisch bespieltes Gateway) gilt die Version des Host-Pakets als Untergrenze:
+    ein Bundle, das nicht streng darueber liegt, ist `version_zu_alt` (ein Downgrade-Angebot auf einem frisch bespielten Gateway)."""
     for host, ergebnis in (("0.5.0", "abgelehnt"), ("0.3.0", "abgelehnt"), ("0.2.9", "aktualisiert")):
         ordner = tmp_path / host
         ordner.mkdir()
