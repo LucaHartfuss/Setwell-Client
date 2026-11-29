@@ -156,7 +156,8 @@ def test_oeffnen_schreibt_dnsmasq_conf_ohne_protokollierung_von_geraeten(funk, p
     text = (pfade["arbeitsordner"] / "dnsmasq.conf").read_text()
     zeilen = text.splitlines()
     assert "conf-dir" not in text and "conf-file" not in text
-    for erwartet in ("interface=wlan0", "bind-interfaces", "listen-address=10.213.47.1", "except-interface=lo", "no-resolv", "no-hosts", "no-poll", "user=root",
+    assert "user=root" not in text  # dnsmasq liest Pakete aus dem Hotspot: Rechte nach dem Start abgeben
+    for erwartet in ("interface=wlan0", "bind-interfaces", "listen-address=10.213.47.1", "except-interface=lo", "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup",
                      "address=/#/10.213.47.1", "dhcp-range=10.213.47.10,10.213.47.50,255.255.255.0,5m",
                      "dhcp-option=3,10.213.47.1", "dhcp-option=6,10.213.47.1", 'dhcp-option=114,"http://10.213.47.1/"',
                      f"dhcp-leasefile={pfade['arbeitsordner']}/dnsmasq.leases", "log-facility=-"):

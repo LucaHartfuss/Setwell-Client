@@ -267,13 +267,14 @@ class FunkAnbindung:
 
     def _dnsmasq_conf(self) -> str:
         """DHCP und DNS nur auf der Hotspot-Adresse: jede Namensanfrage wird auf sie beantwortet (Anmeldeseite), `dhcp-option`
-        114 nennt die Seite. `user=root`: der Dienst laeuft ohne CAP_SETUID/CAP_SETGID, dnsmasq darf den Benutzer nicht wechseln.
+        114 nennt die Seite. `user=nobody`: dnsmasq liest Pakete aus dem Hotspot
+        und gibt nach dem Start die Rechte ab (die Unit erlaubt dafuer CAP_SETUID/CAP_SETGID im Bounding-Set).
         Weder `log-queries` noch `log-dhcp`: keine Geraeteadressen oder Namen im Journal."""
         adresse = str(ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).ip)
         netz = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).network
         return "\n".join([
             f"interface={SCHNITTSTELLE}", "bind-interfaces", f"listen-address={adresse}", "except-interface=lo",
-            "no-resolv", "no-hosts", "no-poll", "user=root", f"address=/#/{adresse}",
+            "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", f"address=/#/{adresse}",
             f"dhcp-range={netz.network_address + 10},{netz.network_address + 50},{netz.netmask},5m",
             f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}", f'dhcp-option=114,"http://{adresse}/"',
             f"dhcp-leasefile={self._arbeit}/dnsmasq.leases", "log-facility=-", ""])
