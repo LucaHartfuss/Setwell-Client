@@ -23,9 +23,11 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from smartheat_host import updater
 
-ALT = "0.9.1"  # laeuft auf dem Geraet
-NEU = "0.9.2"  # wird angeboten
-AELTER = "0.9.0"  # aelter als die laufende Version
+# Testversionen weit ueber jeder echten: der Updater lehnt jede Version <= GATEWAY_VERSION ab (Downgrade-Schutz), echte
+# Versionen hier (frueher 0.9.x) brachen mit jedem Versionssprung des Gateways.
+ALT = "90.0.1"  # laeuft auf dem Geraet
+NEU = "90.0.2"  # wird angeboten
+AELTER = "90.0.0"  # aelter als die laufende Version
 MOSQUITTO = "eclipse-mosquitto:2@sha256:" + "a" * 64
 #: Zeitpunkte relativ zu jetzt: die Root gilt seit 2 Tagen, das Release-Zertifikat seit einem Tag fuer 30 Tage
 ROOT_VOR = timedelta(days=2)

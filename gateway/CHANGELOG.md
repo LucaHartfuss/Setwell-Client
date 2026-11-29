@@ -1,6 +1,8 @@
 # Changelog SmartHeat-Gateway
 
-## 0.9.1
+## 1.0.0
+
+- Das geplante Vorab-Release 0.9.1 wurde nie veroeffentlicht; sein Inhalt geht in 1.0.0 auf.
 
 - Erstes Release mit der echten Release-Root im Schluesselbund (statt des Platzhalters): das Geraet nimmt Updates an,
   die mit einem Release-Zertifikat dieser Root signiert sind.
