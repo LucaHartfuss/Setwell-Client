@@ -133,15 +133,22 @@ def index(verlauf, *anfang):
 # --- Hotspot oeffnen ---
 
 
+def test_der_arbeitsordner_ist_nur_fuer_root_zugaenglich(laeufer, pfade):
+    pfade["arbeitsordner"].mkdir(mode=0o755)  # so legt ihn systemd an: fuer die Gruppe des Containers lesbar
+    pfade["arbeitsordner"].chmod(0o755)
+    FunkAnbindung(laeufer, **pfade)
+    assert modus(pfade["arbeitsordner"]) == 0o700
+
+
 def test_oeffnen_schreibt_hostapd_conf_und_networkd_datei(funk, laeufer, pfade):
     funk.hotspot_oeffnen(WERK_SSID, PMK)
     conf = pfade["arbeitsordner"] / "hostapd.conf"
     assert modus(conf) == 0o600
     zeilen = conf.read_text().splitlines()
     for erwartet in ("interface=wlan0", "driver=nl80211", f"ssid={WERK_SSID}", "country_code=DE", "hw_mode=g", "channel=1",
-                     "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={PMK}",
-                     f"ctrl_interface={pfade['arbeitsordner']}/hostapd"):
+                     "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={PMK}"):
         assert erwartet in zeilen
+    assert not any(z.startswith("ctrl_interface") for z in zeilen)  # kein Steuersocket: hostapd bleibt ungesteuert
     netz = pfade["networkd_datei"].read_text()
     assert netz.splitlines() == ["[Match]", "Name=wlan0", "", "[Network]", "Address=10.213.47.1/24"]
     assert "DHCPServer" not in netz

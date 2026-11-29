@@ -4,7 +4,7 @@ Hotspot oeffnet, indem `iwd` gestoppt und `hostapd`, dann `dnsmasq` gestartet we
 erst, wenn beide Prozesse weg sind (kein fremder DHCP/DNS-Server im Heimnetz).
 
 Alle Prozessaufrufe laufen ueber einen `Laeufer` (Liste als Argumente, nie eine Shell, `stdin` leer); im Test eine
-Attrappe. Dateien liegen unter einem Arbeitsordner (`/run/smartheat-wlan`), der networkd-Datei und dem iwd-Ordner.
+Attrappe. Dateien liegen unter einem Arbeitsordner (`/run/smartheat-wlan-priv`), der networkd-Datei und dem iwd-Ordner.
 
 Geheimnisse: die Passphrase des Heim-WLANs steht nur im iwd-Profil (0600), der PMK des Hotspots nur in `hostapd.conf`
 (0600). Beides erscheint nie in Argumenten, Log oder Ausnahmetexten; Ausnahmen haben feste Texte, das Log nennt weder
@@ -34,7 +34,7 @@ from smartheat_host.wlan_uebergabe import passwort_pruefen, ssid_pruefen
 
 log = logging.getLogger(__name__)
 
-ARBEITSORDNER = "/run/smartheat-wlan"
+ARBEITSORDNER = "/run/smartheat-wlan-priv"  # nicht in den Container eingehaengt (dort liegt nur der Uebergabe-Socket)
 NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
 IWD_ORDNER = "/var/lib/iwd"
 SCHNITTSTELLE = "wlan0"
@@ -199,6 +199,10 @@ class FunkAnbindung:
                  uhr: Callable[[], float] = time.monotonic, schlafen: Callable[[float], None] = time.sleep):
         self._laeufer = laeufer
         self._arbeit = Path(arbeitsordner)
+        # systemd legt den Ordner mit dem Modus aller Laufzeitordner der Unit an und mit der Gruppe des Containers;
+        # Konfigurationen, Leases und Profilsicherungen duerfen nur root sehen.
+        self._arbeit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self._arbeit, 0o700)
         self._netzdatei = Path(networkd_datei)
         self._iwd = Path(iwd_ordner)
         self._uhr = uhr
@@ -282,8 +286,7 @@ class FunkAnbindung:
     def _hostapd_conf(self, ssid: str, pmk_hex: str) -> str:
         return "\n".join([
             f"interface={SCHNITTSTELLE}", "driver=nl80211", f"ssid={ssid}", "country_code=DE", "hw_mode=g", "channel=1",
-            "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={pmk_hex}",
-            f"ctrl_interface={self._arbeit}/hostapd", ""])
+            "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={pmk_hex}", ""])
 
     def _auf_bereit_warten(self, prozess: Prozess, marke: str) -> None:
         ende = self._uhr() + HOSTAPD_FRIST_S

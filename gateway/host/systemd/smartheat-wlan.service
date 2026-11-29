@@ -12,8 +12,10 @@ Restart=always
 RestartSec=30
 # Der Uebergabe-Socket entsteht mit der Gruppe des Container-Benutzers (uid/gid 1000): kein chown noetig.
 Group=1000
-# /run/smartheat-wlan: Uebergabe-Socket (in den Container eingehaengt); /run/smartheat: LED-Datei fuer den LED-Dienst.
-RuntimeDirectory=smartheat-wlan smartheat
+# /run/smartheat-wlan: nur der Uebergabe-Socket (in den Container eingehaengt); /run/smartheat-wlan-priv: Arbeitsordner
+# des Funks (Konfigurationen, Leases, Profilsicherungen; der Dienst setzt ihn beim Start auf 0700); /run/smartheat:
+# LED-Datei fuer den LED-Dienst. Laufzeitordner sind trotz ProtectSystem=strict beschreibbar.
+RuntimeDirectory=smartheat-wlan smartheat-wlan-priv smartheat
 RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
 ProtectSystem=strict

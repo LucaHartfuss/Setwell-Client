@@ -151,7 +151,7 @@ def test_der_wlan_dienst_ist_gehaertet_und_schreibt_nur_funk_und_uebergabe():
     assert wlan["ProtectSystem"] == ["strict"] and wlan["NoNewPrivileges"] == ["yes"]
     assert wlan["ProtectHome"] == ["yes"] and wlan["PrivateTmp"] == ["yes"]
     assert set(wlan["ReadWritePaths"]) == {"-/run/systemd/network", "-/var/lib/iwd"}
-    assert set(wlan["RuntimeDirectory"]) == {"smartheat-wlan", "smartheat"}
+    assert set(wlan["RuntimeDirectory"]) == {"smartheat-wlan", "smartheat-wlan-priv", "smartheat"}
     assert wlan["RuntimeDirectoryPreserve"] == ["yes"]
     assert wlan["Group"] == ["1000"]  # der Uebergabe-Socket gehoert dem Container-Benutzer, ohne chown
 

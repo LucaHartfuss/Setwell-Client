@@ -3,6 +3,7 @@ Attrappen; die Uebergabe ist die echte (das Ersetzen des Profils nach Erfolg geh
 import base64
 import json
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -16,7 +17,8 @@ from smartheat_host.wlan_dienst import (
     probestart_laeuft,
     profil_gespeichert,
 )
-from smartheat_host.wlan_uebergabe import Uebergabe
+from smartheat_host.wlan_funk import ARBEITSORDNER
+from smartheat_host.wlan_uebergabe import STANDARD_PFAD, Uebergabe
 
 SSID = "Heimnetz Mueller"
 PASSWORT = "geheimes-passwort-123"
@@ -435,3 +437,12 @@ def test_probestart_laeuft_nach_der_phase_des_systemwechsels(tmp_path, phase, er
 
 def test_probestart_laeuft_nicht_ohne_zustandsdatei(tmp_path):
     assert probestart_laeuft(tmp_path) is False
+
+
+def test_der_arbeitsordner_liegt_nicht_im_in_den_container_gemounteten_ordner():
+    compose = Path(__file__).resolve().parents[2] / "compose" / "docker-compose.yml"
+    gemountet = [Path(z.split(":")[0]) for z in compose.read_text().split() if z.startswith("/run/smartheat-wlan")]
+    assert gemountet == [Path(STANDARD_PFAD).parent]  # nur der Ordner mit dem Uebergabe-Socket
+    arbeit = Path(ARBEITSORDNER)
+    for ordner in gemountet:
+        assert ordner != arbeit and ordner not in arbeit.parents and arbeit not in ordner.parents
