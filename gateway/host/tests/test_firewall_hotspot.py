@@ -184,7 +184,7 @@ def test_tcp_443_to_the_hotspot_address_is_refused_at_once_by_the_host():
 def _regel_trifft(regel: str, paket: dict) -> bool:
     """Trifft die Regel (nur ihre Bedingungen, ohne Verdikt) dieses Paket? Versteht genau die Bedingungen, die die Tabelle
     benutzt; eine unbekannte Bedingung laesst den Test scheitern statt still zu passen."""
-    bedingung = re.split(r"\b(?:meta mark set|accept|drop|reject)\b", regel, 1)[0].strip()
+    bedingung = re.split(r"\b(?:meta mark set|accept|drop|reject)\b", regel, maxsplit=1)[0].strip()
     rest = bedingung
     for muster, pruefung in (
         (r'iifname "([^"]+)"', lambda m: paket["iif"] == m.group(1)),

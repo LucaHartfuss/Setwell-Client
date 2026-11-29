@@ -278,7 +278,7 @@ class FunkAnbindung:
         netz = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).network
         return "\n".join([
             f"interface={SCHNITTSTELLE}", "bind-interfaces", f"listen-address={adresse}", "except-interface=lo",
-            "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", f"address=/#/{adresse}",
+            "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", "pid-file=", f"address=/#/{adresse}",
             f"dhcp-range={netz.network_address + 10},{netz.network_address + 50},{netz.netmask},5m",
             f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}", f'dhcp-option=114,"http://{adresse}/"',
             f"dhcp-leasefile={self._arbeit}/dnsmasq.leases", "log-facility=-", ""])
