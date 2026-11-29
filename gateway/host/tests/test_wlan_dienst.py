@@ -1,0 +1,437 @@
+"""WLAN-Dienst: Hauptschleife ueber Zeitsteuerung, Uebergabe und Funk-Anbindung. Funk, Socket, Uhr und Adressen sind
+Attrappen; die Uebergabe ist die echte (das Ersetzen des Profils nach Erfolg gehoert zu ihr)."""
+import base64
+import json
+import logging
+
+import pytest
+
+from smartheat_host import wlan
+from smartheat_host.wlan_dienst import (
+    LED_ERNEUERN_S,
+    OEFFNEN_PAUSE_S,
+    Dienst,
+    adressen_beider,
+    adressen_lesen,
+    probestart_laeuft,
+    profil_gespeichert,
+)
+from smartheat_host.wlan_uebergabe import Uebergabe
+
+SSID = "Heimnetz Mueller"
+PASSWORT = "geheimes-passwort-123"
+MAC = "aa:bb:cc:dd:ee:ff"
+PMK = bytes(range(32))
+GEHEIM = (SSID, PASSWORT, MAC, PMK.hex(), base64.b64encode(PMK).decode())
+WERK = {"seriennummer": "P-0001", "pmk": base64.b64encode(PMK).decode()}
+FENSTER_NACH_S = wlan.ERSTSTART_WARTEN_S + 10
+
+
+class FunkAttrappe:
+    def __init__(self):
+        self.offen = False
+        self.lebt = True
+        self.ergebnis = None
+        self.oeffnen_aufrufe = []
+        self.oeffnen_fehler = None
+        self.schliessen_ok = True
+        self.schliessen_aufrufe = 0
+        self.iwd_laeuft = True
+        self.verbinden_fehler = None
+        self.profile = []
+        self.wlan_adresse = False
+
+    @property
+    def hotspot_offen(self):
+        return self.offen
+
+    def hotspot_lebt(self):
+        return self.offen and self.lebt
+
+    def ergebnis_abholen(self):
+        ergebnis, self.ergebnis = self.ergebnis, None
+        return ergebnis
+
+    def hotspot_oeffnen(self, ssid, pmk_hex):
+        self.oeffnen_aufrufe.append((ssid, pmk_hex))
+        if self.oeffnen_fehler is not None:
+            raise self.oeffnen_fehler
+        self.offen, self.lebt, self.iwd_laeuft = True, True, False
+
+    def hotspot_schliessen_still(self):
+        self.schliessen_aufrufe += 1
+        if not self.schliessen_ok:
+            self.offen = False  # die Prozesse sind weg, ein spaeterer Schritt scheiterte
+            return False
+        self.offen, self.iwd_laeuft = False, True
+        return True
+
+    def scan(self):
+        return [SSID]
+
+    def verbinden(self, ssid, passwort):
+        self.offen = False  # wie die echte Anbindung: der Versuch schliesst den Hotspot
+        if self.verbinden_fehler is not None:
+            raise self.verbinden_fehler
+        self.ergebnis = wlan.VERSUCH_ERFOLG
+        self.wlan_adresse = True
+
+    def profil_ersetzen(self, ssid, passwort):
+        self.profile.append((ssid, passwort))
+
+
+class ServerAttrappe:
+    def __init__(self):
+        self.geoeffnet = 0
+        self.geschlossen = 0
+        self.bedient = []
+        self.bei_bedienen = None
+
+    def oeffnen(self):
+        self.geoeffnet += 1
+
+    def schliessen(self):
+        self.geschlossen += 1
+
+    def bedienen(self, wartezeit_s):
+        self.bedient.append(wartezeit_s)
+        if self.bei_bedienen is not None:
+            self.bei_bedienen(len(self.bedient))
+        return False
+
+
+class Welt:
+    """Alles, was der Dienst von draussen liest."""
+
+    def __init__(self, tmp_path):
+        self.t = 1000.0
+        self.kabel = []
+        self.wlan = []
+        self.uebernommen = False
+        self.probestart = False
+        self.gespeichert = False
+        self.werk = WERK
+        self.led = tmp_path / "run" / "led_wlan.json"
+        self.funk = FunkAttrappe()
+        self.server = ServerAttrappe()
+        self.uebergabe = Uebergabe(self.funk)
+        self.dienst = Dienst(
+            funk=self.funk, uebergabe=self.uebergabe, server=self.server, adressen=self._adressen,
+            uebernommen=lambda: self.uebernommen, probestart=lambda: self.probestart, werk=lambda: self.werk,
+            profil_gespeichert=lambda: self.gespeichert, led_datei=self.led, uhr=lambda: self.t)
+
+    def _adressen(self):
+        return list(self.kabel), (["192.168.1.7/24"] if self.funk.wlan_adresse else list(self.wlan))
+
+    def weiter(self, sekunden):
+        self.t += sekunden
+        self.dienst.takt()
+
+    def led_inhalt(self):
+        return json.loads(self.led.read_text()) if self.led.exists() else None
+
+    def anfrage(self, **felder):
+        antwort = json.loads(self.uebergabe.bearbeiten(json.dumps(felder).encode()))
+        return antwort
+
+
+@pytest.fixture
+def welt(tmp_path):
+    return Welt(tmp_path)
+
+
+def hotspot_oeffnen(welt):
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.funk.offen
+
+
+# --- Hotspot oeffnen und schliessen ---
+
+def test_start_ohne_netz_wartet_und_oeffnet_dann_den_hotspot(welt):
+    welt.dienst.takt()
+    assert not welt.funk.offen and welt.funk.oeffnen_aufrufe == []
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.funk.offen
+    assert welt.funk.oeffnen_aufrufe == [("Setwell-0001", PMK.hex())]
+
+
+def test_ohne_werkdaten_oeffnet_kein_hotspot_und_der_dienst_laeuft_weiter(welt):
+    welt.werk = None
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert not welt.funk.offen and welt.funk.oeffnen_aufrufe == []
+
+
+def test_kabel_schliesst_den_offenen_hotspot(welt):
+    hotspot_oeffnen(welt)
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    assert not welt.funk.offen and welt.funk.iwd_laeuft
+
+
+def test_adresse_im_hotspot_netz_schliesst_den_hotspot(welt):
+    hotspot_oeffnen(welt)
+    welt.kabel = ["10.213.47.99/24"]
+    welt.weiter(1)
+    assert not welt.funk.offen
+
+
+def test_erfolg_schliesst_den_hotspot_und_ersetzt_das_profil(welt):
+    hotspot_oeffnen(welt)
+    assert welt.anfrage(art="scan")["ok"]
+    assert welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)["ok"]
+    assert welt.anfrage(art="verbinden")["ok"]
+    welt.weiter(1)
+    assert not welt.funk.offen
+    assert welt.funk.profile == [(SSID, PASSWORT)]
+    assert len(welt.funk.oeffnen_aufrufe) == 1
+    welt.weiter(60)
+    assert not welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 1
+
+
+def test_fehlschlag_oeffnet_den_hotspot_wieder(welt):
+    hotspot_oeffnen(welt)
+    welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)
+    welt.anfrage(art="verbinden")
+    welt.funk.ergebnis = wlan.VERSUCH_PASSWORT_FALSCH
+    welt.funk.wlan_adresse = False
+    welt.weiter(1)
+    assert welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 2
+    assert welt.funk.profile == []
+    assert welt.anfrage(art="scan")["zustand"]["verbindungsfehler"] == wlan.VERSUCH_PASSWORT_FALSCH
+
+
+def test_oserror_bei_verbinden_oeffnet_den_hotspot_neu(welt):
+    hotspot_oeffnen(welt)
+    welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)
+    welt.funk.verbinden_fehler = OSError("kaputt")
+    assert welt.anfrage(art="verbinden")["grund"] == "funk_fehler"
+    assert not welt.funk.offen
+    welt.weiter(1)
+    assert welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 2
+
+
+def test_toter_hostapd_oeffnet_den_hotspot_neu(welt):
+    hotspot_oeffnen(welt)
+    welt.funk.lebt = False
+    welt.weiter(1)
+    assert len(welt.funk.oeffnen_aufrufe) == 2 and welt.funk.hotspot_lebt()
+
+
+def test_gescheitertes_oeffnen_pausiert_und_versucht_es_wieder(welt):
+    welt.funk.oeffnen_fehler = OSError("kein Funk")
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert len(welt.funk.oeffnen_aufrufe) == 1
+    welt.weiter(OEFFNEN_PAUSE_S - 1)
+    assert len(welt.funk.oeffnen_aufrufe) == 1
+    welt.funk.oeffnen_fehler = None
+    welt.weiter(2)
+    assert len(welt.funk.oeffnen_aufrufe) == 2 and welt.funk.offen
+
+
+def test_gescheitertes_schliessen_startet_kein_client_und_wird_wiederholt(welt):
+    hotspot_oeffnen(welt)
+    welt.funk.schliessen_ok = False
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    assert not welt.funk.iwd_laeuft
+    welt.weiter(1)  # die Prozesse sind weg, aber der Rest scheiterte: es bleibt Aufgabe, nicht vergessen
+    assert welt.funk.schliessen_aufrufe == 2 and not welt.funk.iwd_laeuft
+    welt.funk.schliessen_ok = True
+    welt.weiter(1)
+    assert welt.funk.schliessen_aufrufe == 3 and welt.funk.iwd_laeuft
+    welt.weiter(1)
+    assert welt.funk.schliessen_aufrufe == 3  # erledigt
+
+
+def test_nach_gescheitertem_schliessen_oeffnet_der_hotspot_nicht_ueber_toten_resten(welt):
+    hotspot_oeffnen(welt)
+    welt.funk.schliessen_ok = False
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    welt.kabel = []
+    welt.weiter(wlan.ERSTSTART_WARTEN_S + 1)
+    assert welt.funk.schliessen_aufrufe >= 2
+
+
+def test_probestart_haelt_den_hotspot_zu(welt):
+    welt.probestart = True
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert not welt.funk.offen
+
+
+# --- LED-Datei ---
+
+def test_led_datei_folgt_dem_hotspot(welt):
+    welt.dienst.takt()
+    assert welt.led_inhalt() == {"hotspot_offen": False}
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.led_inhalt() == {"hotspot_offen": True}
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    assert welt.led_inhalt() == {"hotspot_offen": False}
+
+
+def test_led_datei_zeigt_keinen_toten_hotspot_als_offen(welt):
+    hotspot_oeffnen(welt)
+    welt.funk.oeffnen_fehler = OSError("kein Funk")
+    welt.funk.lebt = False
+    welt.weiter(1)
+    assert welt.led_inhalt() == {"hotspot_offen": False}
+
+
+def test_led_datei_wird_spaetestens_alle_zwanzig_sekunden_erneuert(welt):
+    welt.dienst.takt()
+    welt.led.unlink()
+    welt.weiter(LED_ERNEUERN_S - 1)
+    assert welt.led_inhalt() is None
+    welt.weiter(2)
+    assert welt.led_inhalt() == {"hotspot_offen": False}
+
+
+# --- Start, Schleife, Ende ---
+
+def test_starten_oeffnet_den_socket_und_raeumt_altlasten_des_funks(welt):
+    welt.funk.offen = True  # Rest einer frueheren Sitzung im selben Prozess ist nicht moeglich; die Anbindung raeumt dennoch auf
+    welt.dienst.starten()
+    assert welt.server.geoeffnet == 1
+    assert welt.funk.schliessen_aufrufe == 1 and welt.funk.iwd_laeuft
+
+
+def test_starten_merkt_ein_gescheitertes_aufraeumen_und_wiederholt_es(welt):
+    welt.funk.schliessen_ok = False
+    welt.dienst.starten()
+    welt.funk.schliessen_ok = True
+    welt.kabel = ["192.168.1.5/24"]
+    welt.dienst.takt()
+    assert welt.funk.schliessen_aufrufe == 2
+
+
+def test_lauf_taktet_bis_anhalten_und_beendet_danach(welt):
+    welt.server.bei_bedienen = lambda n: welt.dienst.anhalten() if n == 3 else None
+    welt.dienst.starten()
+    welt.dienst.lauf()
+    assert len(welt.server.bedient) == 3
+    assert welt.server.geschlossen == 1
+    assert welt.led_inhalt() is None
+
+
+def test_ein_fehler_im_takt_beendet_die_schleife_nicht(welt, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    aufrufe = []
+
+    def takt():
+        aufrufe.append(1)
+        raise RuntimeError(PASSWORT)
+
+    monkeypatch.setattr(welt.dienst, "takt", takt)
+    welt.server.bei_bedienen = lambda n: welt.dienst.anhalten() if n == 2 else None
+    welt.dienst.lauf()
+    assert len(aufrufe) == 2 and "RuntimeError" in caplog.text and PASSWORT not in caplog.text
+
+
+def test_beenden_schliesst_socket_und_hotspot_und_loescht_die_led_datei(welt):
+    hotspot_oeffnen(welt)
+    welt.dienst.beenden()
+    assert welt.server.geschlossen == 1
+    assert not welt.funk.offen and welt.funk.iwd_laeuft
+    assert welt.led_inhalt() is None
+    welt.dienst.beenden()  # ein zweites Mal schadet nicht
+    assert welt.server.geschlossen == 2 or welt.server.geschlossen == 1
+
+
+# --- Logzeilen ohne Geheimnisse ---
+
+def test_log_enthaelt_weder_ssid_noch_mac_noch_passwort(welt, caplog):
+    caplog.set_level(logging.DEBUG)
+    geheim = " ".join(GEHEIM)
+    welt.funk.oeffnen_fehler = OSError(geheim)
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    welt.weiter(OEFFNEN_PAUSE_S + 1)
+    welt.funk.oeffnen_fehler = None
+    welt.weiter(OEFFNEN_PAUSE_S + 1)
+    welt.funk.schliessen_ok = False
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    welt.dienst.beenden()
+    assert welt.funk.oeffnen_aufrufe
+    for wert in GEHEIM:
+        assert wert not in caplog.text
+    assert caplog.records
+
+
+def test_log_nennt_bei_fehlern_nur_den_ausnahmetyp(welt, caplog):
+    caplog.set_level(logging.DEBUG)
+    welt.funk.oeffnen_fehler = OSError(" ".join(GEHEIM))
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert "OSError" in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
+    for wert in GEHEIM:
+        assert wert not in caplog.text
+
+
+def test_kaputte_werkdaten_werfen_nicht_und_stehen_nicht_im_log(welt, caplog):
+    caplog.set_level(logging.DEBUG)
+    welt.werk = {"seriennummer": MAC, "pmk": PASSWORT}
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert not welt.funk.offen
+    for wert in GEHEIM:
+        assert wert not in caplog.text
+
+
+# --- Eingaben aus dem Geraet ---
+
+class LaeuferAttrappe:
+    def __init__(self, antworten):
+        self.antworten = antworten
+        self.aufrufe = []
+
+    def ausfuehren(self, argv, frist_s):
+        self.aufrufe.append(list(argv))
+        return self.antworten.get(argv[argv.index("dev") + 1], (1, ""))
+
+
+IP_ETH = "2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever\n"
+IP_WLAN = "3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\\       valid_lft forever\n"
+
+
+def test_adressen_lesen_liefert_die_ipv4_adressen_und_leer_bei_fehler():
+    laeufer = LaeuferAttrappe({"eth0": (0, IP_ETH), "wlan0": (1, "")})
+    assert adressen_lesen(laeufer, "eth0") == ["192.168.1.5/24"]
+    assert adressen_lesen(laeufer, "wlan0") == []
+    assert laeufer.aufrufe[0] == ["ip", "-4", "-o", "addr", "show", "dev", "eth0", "scope", "global"]
+
+
+def test_adressen_beider_ignoriert_die_eigene_adresse_des_hotspots_am_wlan():
+    laeufer = LaeuferAttrappe({"eth0": (0, IP_ETH), "wlan0": (0, IP_WLAN)})
+    assert adressen_beider(laeufer) == (["192.168.1.5/24"], [])
+    laeufer = LaeuferAttrappe({"eth0": (0, IP_ETH), "wlan0": (0, IP_WLAN.replace("10.213.47.1/24", "192.168.9.4/24"))})
+    assert adressen_beider(laeufer) == (["192.168.1.5/24"], ["192.168.9.4/24"])
+
+
+def test_profil_gespeichert_verlangt_eine_psk_datei(tmp_path):
+    assert not profil_gespeichert(tmp_path)
+    assert not profil_gespeichert(tmp_path / "fehlt")
+    (tmp_path / "Heim.open").write_text("")
+    assert not profil_gespeichert(tmp_path)
+    (tmp_path / "Heim.psk").write_text("")
+    assert profil_gespeichert(tmp_path)
+
+
+@pytest.mark.parametrize("phase, erwartet", [("probestart", True), ("bestaetigt", True), ("installiere", True),
+                                             ("abgeschlossen", False)])
+def test_probestart_laeuft_nach_der_phase_des_systemwechsels(tmp_path, phase, erwartet):
+    (tmp_path / "updater").mkdir()
+    zustand = {"system": {"version": "0.9.0", "phase": phase, "slot_alt": "A"}}
+    (tmp_path / "updater" / "state.json").write_text(json.dumps(zustand))
+    assert probestart_laeuft(tmp_path) is erwartet
+
+
+def test_probestart_laeuft_nicht_ohne_zustandsdatei(tmp_path):
+    assert probestart_laeuft(tmp_path) is False

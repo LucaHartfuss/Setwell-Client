@@ -1,0 +1,228 @@
+"""WLAN-Dienst am Gateway, Hauptschleife (`python3 -m smartheat_host.wlan_dienst`, systemd-Einstieg): je Takt die Eingaben des
+Geraets lesen (Adressen, Profil, Uebernahme, Probestart), die Zeitsteuerung (`wlan.schritt`) fragen, der Uebergabe die
+Entscheidung melden und den Funk auf den Soll-Zustand bringen. Dazwischen bedient der Dienst den Socket zum Container.
+
+Der Funk wird in jedem Takt gegen den Soll-Zustand abgeglichen, nicht nur bei einem Wechsel: so oeffnet der Dienst den Hotspot
+neu, wenn ein Verbindungsversuch am Funk scheiterte, hostapd oder dnsmasq sich beendeten oder das Oeffnen nicht gelang (dann
+nach einer Pause). Schliesst der Hotspot nicht sauber, bleibt das als Aufgabe stehen und wird jeden Takt wiederholt; die
+Anbindung startet iwd erst, wenn alles weg ist, es gibt also keinen Client-Betrieb neben einem halb offenen Hotspot.
+
+Die LED liest `/run/smartheat/led_wlan.json` (`{"hotspot_offen": bool}`; bei Aenderung und spaetestens alle 20 s geschrieben,
+beim Ende geloescht). Das Log nennt nur feste Texte, Entscheidungsgruende und Ausnahmetypen, nie SSID, MAC oder Passwort."""
+import base64
+import logging
+import os
+import signal
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
+
+from smartheat_core import dateien
+
+from smartheat_host import waechter, werk, wlan
+from smartheat_host.updater import State
+from smartheat_host.wlan_funk import IWD_ORDNER, SCHNITTSTELLE, FunkAnbindung, Laeufer, SystemLaeufer
+from smartheat_host.wlan_uebergabe import STANDARD_PFAD, Uebergabe, UebergabeServer
+
+log = logging.getLogger(__name__)
+
+TAKT_S = 2.0  # so lange wartet der Dienst hoechstens auf eine Anfrage, bevor der naechste Takt folgt
+OEFFNEN_PAUSE_S = 30.0  # nach einem gescheiterten Oeffnen
+LED_ERNEUERN_S = 20.0
+LED_DATEI = "/run/smartheat/led_wlan.json"
+KABEL = "eth0"
+CONTAINER_UID = 1000  # uid der Container; nur sie darf den Socket benutzen
+
+
+class Funk(Protocol):
+    @property
+    def hotspot_offen(self) -> bool: ...
+    def hotspot_lebt(self) -> bool: ...
+    def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None: ...
+    def hotspot_schliessen_still(self) -> bool: ...
+    def ergebnis_abholen(self) -> str | None: ...
+
+
+class Dienst:
+    """Eine Hauptschleife. `adressen()` liefert (Adressen am Kabel, Adressen am WLAN im Client-Betrieb) als `a.b.c.d/laenge`;
+    `werk()` die geprueften Werkdaten oder None. Nicht threadsicher; `anhalten` darf aus einem Signalhandler kommen."""
+
+    def __init__(self, funk: Funk, uebergabe: Uebergabe, server: UebergabeServer, adressen: Callable[[], tuple[list[str], list[str]]],
+                 uebernommen: Callable[[], bool], probestart: Callable[[], bool], werk: Callable[[], dict | None],
+                 profil_gespeichert: Callable[[], bool], led_datei: str | Path = LED_DATEI,
+                 uhr: Callable[[], float] = time.monotonic):
+        self._funk = funk
+        self._uebergabe = uebergabe
+        self._server = server
+        self._adressen = adressen
+        self._uebernommen = uebernommen
+        self._probestart = probestart
+        self._werk = werk
+        self._profil_gespeichert = profil_gespeichert
+        self._led_datei = Path(led_datei)
+        self._uhr = uhr
+        self._start = uhr()
+        self._zustand = wlan.Zustand()
+        self._pause_bis: float | None = None
+        self._schliessen_offen = False  # das letzte Schliessen blieb unvollstaendig
+        self._letzter_grund: tuple[str, str] | None = None
+        self._led_stand: bool | None = None
+        self._led_zeit = 0.0
+        self._halt = False
+
+    # --- Ablauf ---
+
+    def starten(self) -> None:
+        """Socket oeffnen (laut bei Fehler) und mit einem sauberen Funk beginnen: Reste eines frueheren Hotspots weg, iwd laeuft."""
+        self._server.oeffnen()
+        self._schliessen()
+
+    def lauf(self) -> None:
+        """Takten und den Socket bedienen, bis `anhalten` gerufen wird; danach `beenden`."""
+        try:
+            while not self._halt:
+                try:
+                    self.takt()
+                except Exception as fehler:  # Fangnetz: ein unerwarteter Fehler beendet den Dienst nicht, der naechste Takt folgt
+                    log.error("Takt abgebrochen: %s", type(fehler).__name__)
+                if self._halt:
+                    break
+                self._server.bedienen(TAKT_S)
+        finally:
+            self.beenden()
+
+    def anhalten(self) -> None:
+        self._halt = True
+
+    def beenden(self) -> None:
+        """Socket zu, Hotspot zu (iwd laeuft wieder), LED-Datei weg. Jeder Schritt laeuft, auch wenn einer scheitert."""
+        try:
+            self._server.schliessen()
+        except OSError as fehler:
+            log.error("Socket nicht sauber geschlossen: %s", type(fehler).__name__)
+        self._schliessen()
+        try:
+            self._led_datei.unlink(missing_ok=True)
+        except OSError as fehler:
+            log.error("LED-Datei nicht entfernt: %s", type(fehler).__name__)
+        self._led_stand = None
+
+    def takt(self) -> None:
+        kabel, drahtlos = self._adressen()
+        eingabe = wlan.Eingabe(
+            sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),
+            profil_gespeichert=self._profil_gespeichert(), uebernommen=self._uebernommen(), probestart=self._probestart(),
+            uebernahme_fehler=self._uebergabe.uebernahme_fehler_abholen() is not None,
+            versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
+        self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
+        self._uebergabe.entscheidung_melden(entscheidung)
+        if (entscheidung.funk, entscheidung.grund) != self._letzter_grund:
+            self._letzter_grund = (entscheidung.funk, entscheidung.grund)
+            log.info("Funk-Soll %s: %s", entscheidung.funk, entscheidung.grund)
+        if entscheidung.funk == wlan.FUNK_HOTSPOT:
+            self._oeffnen()
+        elif self._funk.hotspot_offen or self._schliessen_offen:
+            self._schliessen()
+        self._led_schreiben()
+
+    # --- Funk ---
+
+    def _oeffnen(self) -> None:
+        if self._funk.hotspot_offen and self._funk.hotspot_lebt():
+            return
+        jetzt = self._uhr()
+        if self._pause_bis is not None and jetzt < self._pause_bis:
+            return
+        try:
+            daten = self._werk()
+            if daten is None:
+                raise OSError("Werkdaten fehlen")
+            ssid = werk.ssid(daten["seriennummer"])
+            pmk_hex = base64.b64decode(daten["pmk"], validate=True).hex()
+            self._funk.hotspot_oeffnen(ssid, pmk_hex)
+        except (OSError, ValueError, KeyError, TypeError) as fehler:
+            self._pause_bis = jetzt + OEFFNEN_PAUSE_S
+            log.warning("Hotspot nicht geoeffnet, naechster Versuch nach der Pause: %s", type(fehler).__name__)
+            return
+        self._pause_bis = None
+        self._schliessen_offen = False
+
+    def _schliessen(self) -> None:
+        try:
+            ok = self._funk.hotspot_schliessen_still()
+        except OSError as fehler:
+            log.error("Hotspot schliessen: %s", type(fehler).__name__)
+            ok = False
+        if not ok:
+            log.warning("Hotspot nicht sauber geschlossen, naechster Takt versucht es erneut")
+        self._schliessen_offen = not ok
+
+    def _led_schreiben(self) -> None:
+        offen = self._funk.hotspot_offen and self._funk.hotspot_lebt()
+        jetzt = self._uhr()
+        if offen == self._led_stand and jetzt - self._led_zeit < LED_ERNEUERN_S:
+            return
+        try:
+            dateien.schreiben_json(self._led_datei, {"hotspot_offen": offen}, modus=dateien.LESBAR)
+        except OSError as fehler:
+            log.warning("LED-Datei nicht geschrieben: %s", type(fehler).__name__)
+            return
+        self._led_stand, self._led_zeit = offen, jetzt
+
+
+# --- Eingaben aus dem Geraet ---
+
+def adressen_lesen(laeufer: Laeufer, schnittstelle: str) -> list[str]:
+    """Globale IPv4-Adressen einer Schnittstelle (`a.b.c.d/laenge`); jeder Fehler des Befehls heisst: keine Adresse."""
+    try:
+        rc, ausgabe = laeufer.ausfuehren(["ip", "-4", "-o", "addr", "show", "dev", schnittstelle, "scope", "global"], 5.0)
+    except OSError:
+        return []
+    if rc != 0:
+        return []
+    adressen = []
+    for zeile in ausgabe.splitlines():
+        teile = zeile.split()
+        if "inet" in teile and teile.index("inet") + 1 < len(teile):
+            adressen.append(teile[teile.index("inet") + 1])
+    return adressen
+
+
+def adressen_beider(laeufer: Laeufer) -> tuple[list[str], list[str]]:
+    """(Kabel, WLAN); die eigene Adresse des Hotspots am WLAN ist keine Verbindung und zaehlt nicht."""
+    return (adressen_lesen(laeufer, KABEL),
+            [a for a in adressen_lesen(laeufer, SCHNITTSTELLE) if a != wlan.HOTSPOT_ADRESSE])
+
+
+def profil_gespeichert(iwd_ordner: str | Path = IWD_ORDNER) -> bool:
+    try:
+        return any(Path(iwd_ordner).glob("*.psk"))
+    except OSError:
+        return False
+
+
+def probestart_laeuft(root: Path) -> bool:
+    """Wechselt das System gerade oder laeuft nach der Bestaetigung noch die Netzprobe? (nur lesend)"""
+    state = State.load(root / "updater" / "state.json")
+    return waechter.systemwechsel(state) or (state.system is not None and state.system["phase"] == "bestaetigt")
+
+
+def main() -> None:  # pragma: no cover - systemd-Einstieg
+    logging.basicConfig(level=logging.INFO)
+    root = Path(os.environ.get("SHG_ROOT", "/var/lib/smartheat"))
+    laeufer = SystemLaeufer()
+    funk = FunkAnbindung(laeufer)
+    uebergabe = Uebergabe(funk)
+    dienst = Dienst(
+        funk=funk, uebergabe=uebergabe, server=UebergabeServer(STANDARD_PFAD, uebergabe, CONTAINER_UID),
+        adressen=lambda: adressen_beider(laeufer),
+        uebernommen=lambda: wlan.uebernommen_lesen(root / "data" / "agent_state.json"),
+        probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert)
+    signal.signal(signal.SIGTERM, lambda *_: dienst.anhalten())
+    dienst.starten()
+    dienst.lauf()
+
+
+if __name__ == "__main__":
+    main()
