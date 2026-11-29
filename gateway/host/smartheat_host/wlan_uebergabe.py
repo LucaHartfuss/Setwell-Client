@@ -5,7 +5,8 @@ Passphrase, ein abgeleiteter Schluessel genuegt dort nicht).
 
 Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilenende), eine Zeile JSON als Antwort mit
 `ok`, bei `ok: false` dem `grund` und immer dem `zustand` fuer die Geraeteseite (`netze` aus dem letzten Scan, `funk`,
-`verbindungsfehler` (auch `funk_fehler`, wenn der Versuch am Funk nicht zustande kam), `kandidat`). Anfragen (`art`):
+`verbindungsfehler` (auch `funk_fehler`, wenn der Versuch am Funk nicht zustande kam), `kandidat`, `hotspot_aktiv`:
+das Ist, nicht das Soll `funk`; wahr nur, wenn der Hotspot jetzt wirklich offen ist). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
 - `zustand`: nur den Zustand lesen; ohne Funkaktion und auch ohne offenes Fenster (immer `ok`).
 - `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
@@ -114,6 +115,12 @@ class Uebergabe:
         self._funk_fehler = False  # der letzte Versuch kam am Funk nicht zustande (kein eigener Grund der Entscheidung)
         self._speichern_zaehler = 0
         self._uebernahme_fehler: str | None = None
+        self._hotspot_ist: Callable[[], bool] = lambda: False  # ohne Quelle gilt der Hotspot als nicht offen
+
+    def hotspot_ist_quelle(self, quelle: Callable[[], bool]) -> None:
+        """Der Dienst nennt die Quelle des Ist: wahr nur, wenn der Hotspot jetzt wirklich offen ist. Sie wird bei jeder
+        Antwort gefragt und darf weder den Funk anfassen noch blockieren."""
+        self._hotspot_ist = quelle
 
     def entscheidung_melden(self, entscheidung: wlan.Entscheidung) -> bool:
         """Der Dienst meldet je Takt die Entscheidung der Zeitsteuerung: Zustand fuer die Seite, Zaehler je Fenster und
@@ -161,7 +168,8 @@ class Uebergabe:
         if fehler is None and self._funk_fehler:
             fehler = "funk_fehler"
         return {"netze": list(self._netze), "funk": e.funk if e else None,
-                "verbindungsfehler": fehler, "kandidat": self._kandidat is not None}
+                "verbindungsfehler": fehler, "kandidat": self._kandidat is not None,
+                "hotspot_aktiv": self._hotspot_ist() is True}
 
     def _antwort(self, ok: bool, grund: str | None = None) -> bytes:
         antwort: dict = {"ok": ok}

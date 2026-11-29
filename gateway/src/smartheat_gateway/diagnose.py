@@ -564,15 +564,18 @@ def start_server(
         def _hotspot_ohne_passwort(self) -> bool:
             """Ist diese Anfrage aus dem offenen Hotspot, in dem der Beitritt das Passwort vom Etikett schon verlangt hat?
             Nur wenn der Client im DHCP-Bereich des Hotspots liegt (zuerst geprueft: ein LAN-Client loest keinen Aufruf
-            an den Host aus) und der Host bei dieser Anfrage den Hotspot-Funk meldet; sonst (Host nicht erreichbar, nicht ok,
-            anderer Funk, Ausnahme) braucht es das Passwort. Je Anfrage einmal gefragt."""
+            an den Host aus) und der Host bei dieser Anfrage den Hotspot-Funk meldet und den Hotspot als wirklich offen
+            bestaetigt (`hotspot_aktiv`: das Soll allein genuegt nicht, denn ohne offenen Hotspot samt Absender-Sperre
+            koennte ein Client im Hausnetz die Adresse faelschen); sonst (Host nicht erreichbar, nicht ok, anderer Funk,
+            Ist falsch oder fehlend, Ausnahme) braucht es das Passwort. Je Anfrage einmal gefragt."""
             if self._hotspot_frei is None:
                 self._hotspot_frei = False
                 if zugang is not None and wlan is not None and not nur_health \
                         and im_hotspot_dhcp_bereich(self.client_address[0]):
                     try:
                         ergebnis = wlan.zustand()
-                        self._hotspot_frei = ergebnis.ok and ergebnis.zustand.funk == "hotspot"
+                        self._hotspot_frei = (ergebnis.ok and ergebnis.zustand.funk == "hotspot"
+                                              and ergebnis.zustand.hotspot_aktiv)
                     except Exception:  # der Host darf die Seite nie aufmachen; nur nicht erreichbar zaehlt
                         logger.warning("Funk des Hosts nicht lesbar")
             return self._hotspot_frei

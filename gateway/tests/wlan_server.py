@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-GUTER_ZUSTAND = {"netze": ["Eins", "Zwei"], "funk": "hotspot", "verbindungsfehler": None, "kandidat": False}
+GUTER_ZUSTAND = {"netze": ["Eins", "Zwei"], "funk": "hotspot", "verbindungsfehler": None, "kandidat": False,
+                 "hotspot_aktiv": True}
 
 
 class TestServer:

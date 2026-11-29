@@ -134,7 +134,7 @@ def test_scan_liefert_netzliste_und_zustand(uebergabe, funk):
     antwort = anfrage(uebergabe, art="scan")
     assert antwort["ok"] is True and "grund" not in antwort
     assert antwort["zustand"] == {"netze": ["Eins", "Zwei"], "funk": "hotspot", "verbindungsfehler": None,
-                                  "kandidat": False}
+                                  "kandidat": False, "hotspot_aktiv": False}
     assert funk.aufrufe == ["scan"]
 
 
@@ -144,7 +144,8 @@ def test_zustand_antwortet_ohne_offenes_fenster_mit_dem_funk_und_ruehrt_den_funk
     u.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
     antwort = anfrage(u, art="zustand")
     assert antwort["ok"] is True and "grund" not in antwort
-    assert antwort["zustand"] == {"netze": [], "funk": wlan.FUNK_CLIENT, "verbindungsfehler": None, "kandidat": False}
+    assert antwort["zustand"] == {"netze": [], "funk": wlan.FUNK_CLIENT, "verbindungsfehler": None, "kandidat": False,
+                                  "hotspot_aktiv": False}
     assert funk.aufrufe == []
 
 
@@ -636,3 +637,15 @@ def test_socket_kein_geheimnis_im_log(server, caplog):
     austausch(server, ("{" + SSID + PASSWORT + "\n").encode())
     for geheim in (SSID, PASSWORT):
         assert geheim not in caplog.text
+
+
+def test_hotspot_aktiv_fragt_die_quelle_bei_jeder_antwort_und_ist_ohne_quelle_falsch(funk):
+    u = Uebergabe(funk)
+    u.entscheidung_melden(entscheidung())
+    assert anfrage(u, art="zustand")["zustand"]["hotspot_aktiv"] is False
+    aktiv = [True]
+    u.hotspot_ist_quelle(lambda: aktiv[0])
+    assert anfrage(u, art="zustand")["zustand"]["hotspot_aktiv"] is True
+    aktiv[0] = False
+    assert anfrage(u, art="zustand")["zustand"]["hotspot_aktiv"] is False
+    assert anfrage(u, art="scan")["zustand"]["hotspot_aktiv"] is False

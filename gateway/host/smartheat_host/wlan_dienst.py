@@ -78,7 +78,14 @@ class Dienst:
         self._letzter_grund: tuple[str, str] | None = None
         self._led_stand: bool | None = None
         self._led_zeit = 0.0
+        self._tabelle_ok = False  # die Absender-Sperre des Hotspots war beim letzten Takt geladen
+        uebergabe.hotspot_ist_quelle(self._hotspot_aktiv)
         self._halt = False
+
+    def _hotspot_aktiv(self) -> bool:
+        """Das Ist fuer die Geraeteseite: der Hotspot ist jetzt wirklich offen. Prozesse live (billig), die Tabelle vom
+        letzten Takt (ein `nft`-Aufruf je Anfrage wuerde den Socket blockieren); jeder Zweifel heisst nein."""
+        return self._tabelle_ok and self._funk.hotspot_offen and self._funk.hotspot_lebt()
 
     # --- Ablauf ---
 
@@ -123,6 +130,7 @@ class Dienst:
         self._led_stand = None
 
     def takt(self) -> None:
+        self._tabelle_ok = False  # bricht der Takt ab oder scheitert etwas, gilt der Hotspot als nicht offen
         if self._uebergabe.versuch_steht_an:
             self._led_schreiben(offen=False)  # der Versuch schliesst den Hotspot und dauert bis zu 90 s: die LED nicht anlassen
         self._uebergabe.versuch_ausfuehren()  # ein angenommenes "verbinden": synchron, hier und nicht im Socket-Handler
@@ -139,13 +147,18 @@ class Dienst:
             self._letzter_grund = (entscheidung.funk, entscheidung.grund)
             log.info("Funk-Soll %s: %s", entscheidung.funk, entscheidung.grund)
         if entscheidung.funk == wlan.FUNK_HOTSPOT:
-            if self._funk.hotspot_offen and self._funk.hotspot_lebt() and not self._funk.hotspot_tabelle_da():
-                # Ohne die Tabelle fehlt die Sperre des Hotspot-Netzes: fail-safe zu, erst nach der Pause wieder oeffnen
-                log.warning("Hotspot ohne Tabelle geschlossen, naechster Versuch nach der Pause")
-                self._schliessen()
-                self._pause_bis = self._uhr() + OEFFNEN_PAUSE_S
+            if self._funk.hotspot_offen and self._funk.hotspot_lebt():
+                if self._funk.hotspot_tabelle_da():
+                    self._tabelle_ok = True
+                else:
+                    # Ohne die Tabelle fehlt die Sperre des Hotspot-Netzes: fail-safe zu, erst nach der Pause wieder oeffnen
+                    log.warning("Hotspot ohne Tabelle geschlossen, naechster Versuch nach der Pause")
+                    self._schliessen()
+                    self._pause_bis = self._uhr() + OEFFNEN_PAUSE_S
             else:
                 self._oeffnen()
+                # `hotspot_oeffnen` laedt die Tabelle und prueft sie, sonst wirft es: ein offener Hotspot nach dem Oeffnen hat sie
+                self._tabelle_ok = self._funk.hotspot_offen and self._funk.hotspot_lebt()
         elif self._funk.hotspot_offen or self._schliessen_offen:
             self._schliessen()
         self._led_schreiben()

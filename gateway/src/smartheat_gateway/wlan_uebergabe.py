@@ -47,6 +47,7 @@ class HostZustand:
     funk: str | None  # Soll-Zustand des Funks (hotspot, ...)
     verbindungsfehler: str | None  # Grund des letzten gescheiterten Versuchs, solange er gilt
     kandidat: bool  # ein Netz (ohne Passwort) ist zum Verbinden vorgemerkt
+    hotspot_aktiv: bool = False  # Ist: der Hotspot ist jetzt wirklich offen (Prozesse laufen, Absender-Sperre geladen); fehlt es, False
 
 
 @dataclass(frozen=True)
@@ -73,10 +74,12 @@ def _zustand_lesen(roh: object) -> HostZustand | None:
         return None
     netze, funk, fehler, kandidat = (roh.get("netze"), roh.get("funk"), roh.get("verbindungsfehler"),
                                      roh.get("kandidat"))
+    aktiv = roh.get("hotspot_aktiv", False)  # ein fehlendes Feld heisst: nicht offen
     if (not isinstance(netze, list) or len(netze) > NETZE_MAX or not all(isinstance(n, str) for n in netze)
-            or not _text_oder_none(funk) or not _text_oder_none(fehler) or not isinstance(kandidat, bool)):
+            or not _text_oder_none(funk) or not _text_oder_none(fehler) or not isinstance(kandidat, bool)
+            or not isinstance(aktiv, bool)):
         return None
-    return HostZustand(tuple(netze), funk, fehler, kandidat)
+    return HostZustand(tuple(netze), funk, fehler, kandidat, aktiv)
 
 
 def _antwort_lesen(zeile: bytes) -> Ergebnis | None:

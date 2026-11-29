@@ -32,12 +32,13 @@ class FakeWlan:
     def __init__(self) -> None:
         self.aufrufe: list[tuple] = []
         self.funk: str | None = "hotspot"
+        self.aktiv: bool | None = True  # das Ist des Hosts (None: das Feld fehlt, die Klasse nimmt dann False)
         self.ok = True
         self.wirft = False
 
     def _ergebnis(self) -> Ergebnis:
         if self.ok:
-            return Ergebnis(True, None, HostZustand(("Haus",), self.funk, None, False))
+            return Ergebnis(True, None, HostZustand(("Haus",), self.funk, None, False, bool(self.aktiv)))
         return Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND)
 
     def zustand(self) -> Ergebnis:
@@ -219,6 +220,33 @@ def test_nach_dem_wechsel_des_funks_ist_die_sitzung_ungueltig_auch_auf_derselben
     assert _fremd(port, cookie, IM_BEREICH) == [303, 401, 401]
     wlan.funk = "hotspot"
     assert _fremd(port, cookie, IM_BEREICH)[0] == 404  # der Funk entscheidet bei jeder Anfrage neu
+
+
+def test_soll_hotspot_ohne_ist_braucht_es_das_passwort(aufbau):
+    """Das Soll `hotspot` allein genuegt nicht: ist der Hotspot nicht wirklich offen (Oeffnen gescheitert, Absender-Sperre
+    fehlt, wlan0 haengt im Hausnetz), gibt die Seite keine Sitzung ohne Passwort aus."""
+    port, wlan, _ = aufbau
+    wlan.funk, wlan.aktiv = "hotspot", False
+    status, _, kopf = _anfrage(port, "GET", "/")
+    assert (status, kopf["Location"], "Set-Cookie" in kopf) == (303, "/anmelden", False)
+    assert wlan.zustand_aufrufe() >= 1  # der Host wurde gefragt, die Antwort reichte nicht
+
+
+def test_eine_hotspot_sitzung_ist_ungueltig_sobald_das_ist_kippt(aufbau):
+    port, wlan, _ = aufbau
+    cookie = _sitzung_holen(port)
+    assert _fremd(port, cookie, IM_BEREICH)[0] == 404
+    wlan.aktiv = False  # der Funk meldet weiter `hotspot`, aber hostapd oder die Tabelle sind weg
+    assert _fremd(port, cookie, IM_BEREICH) == [303, 401, 401]
+    wlan.aktiv = True
+    assert _fremd(port, cookie, IM_BEREICH)[0] == 404
+
+
+def test_fehlendes_ist_feld_zaehlt_als_falsch(aufbau):
+    port, wlan, _ = aufbau
+    wlan.aktiv = None
+    status, _, kopf = _anfrage(port, "GET", "/")
+    assert (status, kopf["Location"], "Set-Cookie" in kopf) == (303, "/anmelden", False)
 
 
 def test_host_nicht_erreichbar_macht_eine_sitzung_ungueltig(aufbau):

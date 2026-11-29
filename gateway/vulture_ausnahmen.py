@@ -35,8 +35,6 @@ _.passwort_eintrag  # smartheat_gateway/anmeldung.py: Aufrufer sind die Station 
 # --- Pfad der Frische-Meldung: der Host-Updater schreibt die Datei, die Laufzeit liest sie erst mit der Anzeige ---
 _.updates_veraltet  # smartheat_gateway/paths.py: Pfad von data/updates_veraltet.json, Leser (Laufzeit) folgt
 
-# --- DHCP-Bereich des Hotspots: der Leser (die Geraeteseite im Hotspot) folgt; bis dahin prueft ihn nur der Vertragstest im Host ---
-
 # --- Signalhandler: signal.signal ruft handler(signum, frame) ---
 _.signum  # smartheat_gateway/runtime_main.py _terminate
 _.frame  # smartheat_gateway/runtime_main.py _terminate
