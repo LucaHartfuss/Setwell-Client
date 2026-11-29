@@ -36,6 +36,7 @@ class House:
     # House.soll ist das Raum-Soll der Physik (Ventil, Bilanz, Bedarf); der Parameter target von anlage_schritt ist
     # davon getrennt der Mindestvorlauf, den die Regelung vorgibt.
     soll: float = TARGET  # Raum-Soll, auf das Bilanztemperatur, Bedarf und Ventil bezogen sind
+    sonne_faktor: float = 1.0  # Anteil der Einstrahlung des Schritts, der diesen Raum trifft (1,0 = voll, 0,0 = Nordraum)
 
     @property
     def capacity(self) -> float:
@@ -195,7 +196,8 @@ def anlage_schritt(
     zustand.burner_was_on = burner_on
     if house.valve_offset_k is not None and power > 0:
         power *= min(max(house.soll + house.valve_offset_k + 0.5 - zustand.room, 0.0), 1.0)
-    zustand.room += (power - house.h * (zustand.room - outdoor) + house.gains + sonne) * DT / house.capacity
+    zustand.room += (
+        power - house.h * (zustand.room - outdoor) + house.gains + sonne * house.sonne_faktor) * DT / house.capacity
     gemessen = None if rng is None else zustand.room + rng.gauss(0, NOISE_K)
     return Anlagenschritt(flow, geliefert, burner_on, power, gemessen)
 
@@ -292,7 +294,7 @@ def erzeuger_schritt(
             power = house.radiator(flow, room) if kreis_geliefert else 0.0
             if house.valve_offset_k is not None and power > 0:
                 power *= min(max(house.soll + house.valve_offset_k + 0.5 - room, 0.0), 1.0)
-            room += (power - house.h * (room - outdoor) + house.gains + sonne) * DT / house.capacity
+            room += (power - house.h * (room - outdoor) + house.gains + sonne * house.sonne_faktor) * DT / house.capacity
             kreis_zustand.raeume[index] = room
             gemessen = None if rng is None else room + rng.gauss(0, NOISE_K)
             raum_schritte.append(RaumSchritt(power, gemessen))
