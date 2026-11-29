@@ -21,6 +21,10 @@ INSTALL = HOST / "install.sh"
 TABELLE = "smartheat_hotspot"
 ADRESSE = "10.213.47.1"
 MARKE = "0x5e11"
+NETZ = "10.213.47.0/24"
+# Ein Absender aus dem Hotspot-Netz kommt nur ueber wlan0 (oder lo, lokaler Verkehr des Hosts); ueber jede andere Schnittstelle
+# (eth0, Docker-Bridge) ist es eine Faelschung. Nur bei geladener Tabelle, also nur bei offenem Hotspot.
+ABSENDER_SPERRE = f'iifname != {{ "wlan0", "lo" }} ip saddr {NETZ} drop'
 KETTEN = [(TABELLE, "prerouting"), (TABELLE, "forward"), (TABELLE, "input")]
 # Prioritaeten: prerouting vor der raw-Kette der Haupttabelle (-300) und vor Conntrack (-200) und DNAT (-100);
 # forward und input vor den Filterketten (0) von Docker und der Haupttabelle.
@@ -32,6 +36,7 @@ KOPF = {
 REGELN = {
     "prerouting": [
         'iifname "wlan0" meta nfproto ipv6 drop',
+        ABSENDER_SPERRE,
         f'iifname "wlan0" ip daddr {{ {ADRESSE}, 255.255.255.255 }} udp sport 68 udp dport 67 meta mark set {MARKE} accept',
         f'iifname "wlan0" ip daddr {ADRESSE} udp dport 53 meta mark set {MARKE} accept',
         f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 53 meta mark set {MARKE} accept',
@@ -122,19 +127,34 @@ def test_the_address_in_the_file_is_the_hotspot_address_of_the_service():
     adresse = str(ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).ip)
     assert adresse == ADRESSE
     gefunden = set(re.findall(r"\b10\.\d+\.\d+\.\d+\b", _ohne_kommentare(_text())))
-    assert gefunden == {adresse}
+    assert gefunden == {adresse, NETZ.split("/")[0]}  # die Adresse und das Netz der Absender-Sperre
 
 
 def test_only_the_wlan_interface_is_named():
-    """Jede Schnittstellen-Bedingung nennt wlan0; keine Quelladresse (im Hotspot faelschbar) und keine andere Schnittstelle."""
+    """Jede Schnittstellen-Bedingung nennt wlan0; Ausnahme ist allein die Absender-Sperre (andere Schnittstellen als wlan0 und
+    lo mit Absender aus dem Hotspot-Netz). Sonst keine Quelladresse (im Hotspot faelschbar) und keine andere Schnittstelle."""
     text = _ohne_kommentare(_text())
-    namen = re.findall(r'\b[io]ifname\s+(?:!=\s*)?("[^"]*"|\S+)', text)
+    assert text.count("saddr") == 1 and text.count(ABSENDER_SPERRE) == 1
+    rest = text.replace(ABSENDER_SPERRE, "")
+    namen = re.findall(r'\b[io]ifname\s+(?:!=\s*)?("[^"]*"|\S+)', rest)
     assert namen and set(namen) == {'"wlan0"'}
-    assert not re.search(r"\b(iif|oif|saddr)\b", text)
+    assert not re.search(r"\b(iif|oif|saddr)\b", rest)
     for name in KOPF:
         for regel in _kette(_text(), name):
-            if not regel.startswith(("type ", "policy ")):
+            if not regel.startswith(("type ", "policy ")) and regel != ABSENDER_SPERRE:
                 assert re.match(r'[io]ifname "wlan0" ', regel), f"Regel ohne Schnittstelle: {regel}"
+
+
+def test_the_sender_block_sits_in_prerouting_right_after_the_ipv6_drop_and_before_every_accept():
+    """Die Sperre entscheidet vor allen `accept`-Regeln der Tabelle und (Prioritaet -310) vor den `return`-Regeln der
+    Haupttabelle (`fib daddr type local return`), die ein Paket an eine eigene Adresse sonst am Rest vorbeiliessen."""
+    regeln = [a for a in _kette(_text(), "prerouting") if not a.startswith(("type ", "policy "))]
+    assert regeln[:2] == ['iifname "wlan0" meta nfproto ipv6 drop', ABSENDER_SPERRE]
+    assert not any("accept" in r for r in regeln[:2])
+    assert not [r for n in ("forward", "input") for r in _kette(_text(), n) if "saddr" in r]
+    haupt = _wirksame_datei(mit_pilot_ssh=True)
+    assert "fib daddr type local return" in _ohne_kommentare(haupt)
+    assert _prioritaet(KOPF["prerouting"]) < -300
 
 
 @pytest.mark.parametrize("name", list(KOPF))
@@ -187,7 +207,9 @@ def _regel_trifft(regel: str, paket: dict) -> bool:
     bedingung = re.split(r"\b(?:meta mark set|accept|drop|reject)\b", regel, maxsplit=1)[0].strip()
     rest = bedingung
     for muster, pruefung in (
+        (r'iifname != \{ "([^"]+)", "([^"]+)" \}', lambda m: paket["iif"] not in m.groups()),
         (r'iifname "([^"]+)"', lambda m: paket["iif"] == m.group(1)),
+        (r"ip saddr ([\d.]+/\d+)", lambda m: ipaddress.ip_address(paket["saddr"]) in ipaddress.ip_network(m.group(1))),
         (r"meta nfproto ipv6", lambda m: paket["familie"] == "ipv6"),
         (r"meta mark (0x\w+)", lambda m: paket.get("marke") == m.group(1)),
         (r"ip daddr \{ ([\d., ]+) \}", lambda m: paket["daddr"] in [a.strip() for a in m.group(1).split(",")]),
@@ -213,8 +235,9 @@ def _verdikt(kette: str, paket: dict) -> str:
     return "accept"  # Policy der Kette
 
 
-def _paket(daddr: str, proto: str, dport: int, sport: int = 40000, iif: str = "wlan0", familie: str = "ipv4") -> dict:
-    return {"iif": iif, "daddr": daddr, "proto": proto, "dport": dport, "sport": sport, "familie": familie}
+def _paket(daddr: str, proto: str, dport: int, sport: int = 40000, iif: str = "wlan0", familie: str = "ipv4",
+           saddr: str = "10.213.47.50") -> dict:
+    return {"iif": iif, "daddr": daddr, "proto": proto, "dport": dport, "sport": sport, "familie": familie, "saddr": saddr}
 
 
 STATION = "192.168.178.57"  # Adresse von wlan0 als Client im Kunden-WLAN
@@ -235,6 +258,34 @@ def test_the_openings_work_only_for_the_hotspot_address(proto, dport, sport):
     assert _verdikt("prerouting", ziel) == "accept"
     for fremd in (STATION, "8.8.8.8", "255.255.255.255", "10.213.47.2"):
         assert _verdikt("prerouting", _paket(fremd, proto, dport, sport)) == "drop", fremd
+
+
+@pytest.mark.parametrize("iif, daddr", [("eth0", "192.168.178.20"), ("eth0", "10.213.47.1"), ("br-0123456789ab", "172.30.1.1"),
+                                        ("docker0", "172.17.0.1"), ("wlan1", "10.213.47.1")])
+def test_a_hotspot_sender_on_any_other_interface_is_dropped_in_prerouting_even_to_an_own_address(iif, daddr):
+    """Ein Absender aus 10.213.47.0/24 an eth0 oder einer Bridge (auch an deren eigene Adresse, die die Haupttabelle mit
+    `fib daddr type local return` sonst durchliesse) wird verworfen, bevor jemand ihn fuer einen Hotspot-Client haelt."""
+    for proto, dport in (("tcp", 22), ("tcp", 80), ("udp", 53), ("tcp", 8080)):
+        assert _verdikt("prerouting", _paket(daddr, proto, dport, iif=iif)) == "drop", (proto, dport)
+
+
+def test_a_hotspot_sender_on_wlan0_and_lo_is_not_touched_by_the_sender_block():
+    """Ueber wlan0 trifft die Sperre nicht (die Regeln danach entscheiden wie zuvor), ebenso nicht ueber lo; ein Absender
+    ausserhalb des Hotspot-Netzes ueber eth0 bleibt unberuehrt."""
+    assert not _regel_trifft(ABSENDER_SPERRE, _paket(ADRESSE, "tcp", 80, iif="wlan0"))
+    assert not _regel_trifft(ABSENDER_SPERRE, _paket(ADRESSE, "tcp", 80, iif="lo", saddr=ADRESSE))
+    assert not _regel_trifft(ABSENDER_SPERRE, _paket("192.168.178.20", "tcp", 22, iif="eth0", saddr="192.168.178.57"))
+    assert _verdikt("prerouting", _paket(ADRESSE, "tcp", 80, iif="wlan0")) == "accept"
+    assert _verdikt("prerouting", _paket("192.168.178.20", "tcp", 22, iif="eth0", saddr="192.168.178.57")) == "accept"
+    assert _verdikt("prerouting", _paket(ADRESSE, "tcp", 80, iif="lo", saddr=ADRESSE)) == "accept"
+
+
+def test_https_from_the_hotspot_still_gets_the_reset():
+    """Die Sperre aendert nichts am schnellen Rueckfall: 443 kommt aus wlan0 bis zum Host (prerouting accept) und wird in
+    `input` mit Reset abgelehnt."""
+    paket = _paket(ADRESSE, "tcp", 443)
+    assert _verdikt("prerouting", paket) == "accept"
+    assert _verdikt("input", paket) == "reject"
 
 
 def test_dhcp_is_open_only_to_the_hotspot_address_and_the_broadcast_and_marks_only_those():
@@ -313,6 +364,11 @@ _ABWEICHUNGEN = {
     "andere Hotspot-Adresse": lambda t: t.replace(ADRESSE, "10.213.48.1"),
     "DNS an alle Adressen": lambda t: t.replace(f"ip daddr {ADRESSE} udp dport 53 meta mark set", "udp dport 53 meta mark set"),
     "443 ohne Ablehnung": lambda t: t.replace("tcp dport 443 reject with tcp reset", "tcp dport 443 drop"),
+    "Absender-Sperre fehlt": lambda t: t.replace(f"    {ABSENDER_SPERRE}\n", ""),
+    "Absender-Sperre ohne lo": lambda t: t.replace('{ "wlan0", "lo" }', '"wlan0"'),
+    "Absender-Sperre nach den accept-Regeln": lambda t: t.replace(f"    {ABSENDER_SPERRE}\n", "").replace(
+        'iifname "wlan0" drop\n  }\n  chain forward', f'{ABSENDER_SPERRE}\n    iifname "wlan0" drop\n  }}\n  chain forward', 1),
+    "Absender-Sperre als accept": lambda t: t.replace(f"saddr {NETZ} drop", f"saddr {NETZ} accept"),
     "Quelladresse": lambda t: t.replace('iifname "wlan0" drop', 'ip saddr 10.213.47.0/24 accept\n    iifname "wlan0" drop', 1),
 }
 
