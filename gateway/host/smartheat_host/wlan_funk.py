@@ -1,6 +1,7 @@
-"""WLAN-Einrichtung am Gateway, Schicht Funk-Anbindung: Hotspot (hostapd als Kindprozess, DHCP ueber systemd-networkd)
-und Heim-WLAN (iwd-Station mit gespeicherter Passphrase). Je Zustand laeuft nur einer von beiden: der Hotspot oeffnet,
-indem `iwd` gestoppt und `hostapd` gestartet wird, und schliesst umgekehrt.
+"""WLAN-Einrichtung am Gateway, Schicht Funk-Anbindung: Hotspot (hostapd und dnsmasq als Kindprozesse, Adresse ueber
+systemd-networkd) und Heim-WLAN (iwd-Station mit gespeicherter Passphrase). Je Zustand laeuft nur einer von beiden: der
+Hotspot oeffnet, indem `iwd` gestoppt und `hostapd`, dann `dnsmasq` gestartet werden, und schliesst umgekehrt; `iwd` startet
+erst, wenn beide Prozesse weg sind (kein fremder DHCP/DNS-Server im Heimnetz).
 
 Alle Prozessaufrufe laufen ueber einen `Laeufer` (Liste als Argumente, nie eine Shell, `stdin` leer); im Test eine
 Attrappe. Dateien liegen unter einem Arbeitsordner (`/run/smartheat-wlan`), der networkd-Datei und dem iwd-Ordner.
@@ -37,6 +38,7 @@ NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
 IWD_ORDNER = "/var/lib/iwd"
 SCHNITTSTELLE = "wlan0"
 HOSTAPD_BEREIT = "AP-ENABLED"
+DNSMASQ_BEREIT = "started,"  # "dnsmasq: started, version ..." (LC_ALL=C)
 
 BEFEHL_FRIST_S = 20.0
 HOSTAPD_FRIST_S = 15.0  # bis hostapd "AP-ENABLED" meldet
@@ -156,18 +158,11 @@ def _ssid_ascii(ssid: str) -> bool:
 
 
 def _netzdatei() -> str:
-    schnittstelle = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE)
-    erste = int(schnittstelle.ip) - int(schnittstelle.network.network_address) + 9  # .10 wie im Zielbild
+    """Nur die Adresse; DHCP und DNS liefert dnsmasq."""
     return ("[Match]\n"
             f"Name={SCHNITTSTELLE}\n\n"
             "[Network]\n"
-            f"Address={wlan.HOTSPOT_ADRESSE}\n"
-            "DHCPServer=yes\n\n"
-            "[DHCPServer]\n"
-            f"PoolOffset={erste}\n"
-            "PoolSize=41\n"
-            "EmitDNS=no\n"
-            "EmitRouter=no\n")
+            f"Address={wlan.HOTSPOT_ADRESSE}\n")
 
 
 def _ssids_aus_iw(ausgabe: str) -> list[str]:
@@ -207,7 +202,8 @@ class FunkAnbindung:
         self._iwd = Path(iwd_ordner)
         self._uhr = uhr
         self._schlafen = schlafen
-        self._prozess: Prozess | None = None
+        self._prozess: Prozess | None = None  # hostapd
+        self._dns: Prozess | None = None  # dnsmasq: gleicher Lebenszyklus, nie im Station-Betrieb
         self._zuletzt: list[str] = []  # zuletzt gescannte Netze (fuer den Hotspot-Zustand)
         self._ergebnis: str | None = None
 
@@ -221,11 +217,12 @@ class FunkAnbindung:
 
     @property
     def hotspot_offen(self) -> bool:
-        return self._prozess is not None
+        return self._prozess is not None or self._dns is not None
 
     def hotspot_lebt(self) -> bool:
-        """hostapd laeuft noch (False, wenn kein Hotspot offen ist oder der Prozess sich beendet hat)."""
-        return self._prozess is not None and self._prozess.poll() is None
+        """hostapd und dnsmasq laufen noch (False, wenn kein Hotspot offen ist oder einer der beiden sich beendet hat)."""
+        return (self._prozess is not None and self._prozess.poll() is None
+                and self._dns is not None and self._dns.poll() is None)
 
     def ergebnis_abholen(self) -> str | None:
         """Ergebnis des letzten Verbindungsversuchs (`wlan.VERSUCH_ERFOLG`, `VERSUCH_PASSWORT_FALSCH`, `VERSUCH_NETZ_FEHLT`),
@@ -236,11 +233,12 @@ class FunkAnbindung:
     # --- Hotspot ---
 
     def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None:
-        """Stoppt iwd, schreibt Konfiguration und networkd-Datei, startet hostapd und wartet auf die Bereitschaft. Scheitert
-        es, ist alles zurueckgenommen (iwd laeuft wieder) und `OSError` geworfen."""
+        """Stoppt iwd, schreibt Konfiguration und networkd-Datei, startet hostapd, danach dnsmasq (die Adresse steht dann am
+        laufenden Zugangspunkt) und wartet jeweils auf die Bereitschaft. Scheitert es, ist alles zurueckgenommen (iwd laeuft
+        wieder, sofern beide Prozesse beendet sind) und `OSError` geworfen."""
         if not _ssid_ascii(ssid) or len(pmk_hex) != PMK_HEX or any(z not in _HEX for z in pmk_hex):
             raise ValueError("SSID oder PMK des Hotspots ungueltig")
-        if self._prozess is not None:
+        if self.hotspot_offen:
             if self.hotspot_lebt():
                 return
             self.hotspot_schliessen_still()
@@ -253,13 +251,30 @@ class FunkAnbindung:
             dateien.schreiben_text(self._netzdatei, _netzdatei(), modus=dateien.LESBAR)
             self._befehl(["networkctl", "reload"])
             self._prozess = self._laeufer.starten(["hostapd", str(conf)])
-            self._auf_bereit_warten(self._prozess)
+            self._auf_bereit_warten(self._prozess, HOSTAPD_BEREIT)
+            dns_conf = self._arbeit / "dnsmasq.conf"
+            dateien.schreiben_text(dns_conf, self._dnsmasq_conf(), modus=dateien.LESBAR)
+            self._dns = self._laeufer.starten(["dnsmasq", "--keep-in-foreground", f"--conf-file={dns_conf}"])
+            self._auf_bereit_warten(self._dns, DNSMASQ_BEREIT)
         except Exception:
             self.hotspot_schliessen_still()
             log.error("Hotspot konnte nicht geoeffnet werden")
             raise OSError("Hotspot konnte nicht geoeffnet werden") from None
         self._prozess.verwerfen()
+        self._dns.verwerfen()
         log.info("Hotspot offen")
+
+    def _dnsmasq_conf(self) -> str:
+        """DHCP und DNS nur auf der Hotspot-Adresse: jede Namensanfrage wird auf sie beantwortet (Anmeldeseite), `dhcp-option`
+        114 nennt die Seite. Weder `log-queries` noch `log-dhcp`: keine Geraeteadressen oder Namen im Journal."""
+        adresse = str(ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).ip)
+        netz = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).network
+        return "\n".join([
+            f"interface={SCHNITTSTELLE}", "bind-interfaces", f"listen-address={adresse}", "except-interface=lo",
+            "no-resolv", "no-hosts", "no-poll", f"address=/#/{adresse}",
+            f"dhcp-range={netz.network_address + 10},{netz.network_address + 50},{netz.netmask},5m",
+            f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}", f'dhcp-option=114,"http://{adresse}/"',
+            f"dhcp-leasefile={self._arbeit}/dnsmasq.leases", "log-facility=-", ""])
 
     def _hostapd_conf(self, ssid: str, pmk_hex: str) -> str:
         return "\n".join([
@@ -267,40 +282,50 @@ class FunkAnbindung:
             "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={pmk_hex}",
             f"ctrl_interface={self._arbeit}/hostapd", ""])
 
-    def _auf_bereit_warten(self, prozess: Prozess) -> None:
+    def _auf_bereit_warten(self, prozess: Prozess, marke: str) -> None:
         ende = self._uhr() + HOSTAPD_FRIST_S
         while self._uhr() < ende:
             zeile = prozess.zeile(min(1.0, max(ende - self._uhr(), 0.0)))
-            if zeile is not None and HOSTAPD_BEREIT in zeile:
+            if zeile is not None and marke in zeile:
                 return
             if prozess.poll() is not None:
-                raise OSError("hostapd beendet")
+                raise OSError("Hotspot-Prozess beendet")
             if zeile is None:
                 self._schlafen(0.2)  # Frist verstrichen oder Strom zu: nicht im Kreis laufen
-        raise OSError("hostapd nicht rechtzeitig bereit")
+        raise OSError("Hotspot-Prozess nicht rechtzeitig bereit")
 
     def hotspot_schliessen(self) -> None:
-        """Beendet hostapd, raeumt die Dateien auf und startet iwd. Alle Schritte laufen, auch wenn einer scheitert; der
-        erste Fehler wird als `OSError` gemeldet. Ohne offenen Hotspot geschieht nichts."""
-        if self._prozess is None:
+        """Beendet dnsmasq und hostapd (beide, auch wenn einer schon tot ist), raeumt die Dateien auf und startet iwd erst,
+        wenn beide Prozesse nachweislich weg sind. Alle uebrigen Schritte laufen, auch wenn einer scheitert; der erste Fehler
+        wird als `OSError` gemeldet. Ohne offenen Hotspot geschieht nichts."""
+        if not self.hotspot_offen:
             return
         if not self.hotspot_schliessen_still():
             raise OSError("Hotspot nicht sauber geschlossen")
         log.info("Hotspot geschlossen")
 
     def hotspot_schliessen_still(self) -> bool:
-        """Wie `hotspot_schliessen`, aber ohne Ausnahme; True, wenn alle Schritte gelangen."""
+        """Wie `hotspot_schliessen`, aber ohne Ausnahme; True, wenn alle Schritte gelangen. Bleibt ein Prozess am Leben,
+        wird er weiter gemerkt (`hotspot_offen`), und iwd wird nicht gestartet: dnsmasq darf nie neben einer Station laufen."""
         ok = True
-        prozess, self._prozess = self._prozess, None
-        if prozess is not None:
-            ok = self._beenden(prozess)
-        for datei in (self._arbeit / "hostapd.conf", self._netzdatei):
+        dns, self._dns = self._dns, None
+        hostapd, self._prozess = self._prozess, None
+        if dns is not None and not self._beenden(dns):
+            self._dns = dns
+            ok = False
+        if hostapd is not None and not self._beenden(hostapd):
+            self._prozess = hostapd
+            ok = False
+        for datei in (self._arbeit / "hostapd.conf", self._arbeit / "dnsmasq.conf", self._arbeit / "dnsmasq.leases",
+                      self._netzdatei):
             try:
                 datei.unlink(missing_ok=True)
             except OSError:
                 ok = False
-        for argv in (["networkctl", "reload"], ["ip", "addr", "flush", "dev", SCHNITTSTELLE],
-                     ["systemctl", "start", "iwd"]):
+        befehle = [["networkctl", "reload"], ["ip", "addr", "flush", "dev", SCHNITTSTELLE]]
+        if ok:
+            befehle.append(["systemctl", "start", "iwd"])
+        for argv in befehle:
             try:
                 self._befehl(argv)
             except OSError:
@@ -308,27 +333,26 @@ class FunkAnbindung:
         return ok
 
     def _beenden(self, prozess: Prozess) -> bool:
+        """True erst, wenn der Prozess nachweislich beendet ist (terminate, Frist, kill, Frist)."""
         try:
             prozess.terminate()
             prozess.wait(BEENDEN_FRIST_S)
-            return True
         except TimeoutError:
-            pass
+            try:
+                prozess.kill()
+                prozess.wait(BEENDEN_FRIST_S)
+            except OSError:
+                return False
         except OSError:
             return False
-        try:
-            prozess.kill()
-            prozess.wait(BEENDEN_FRIST_S)
-        except OSError:
-            return False
-        return True
+        return prozess.poll() is not None
 
     # --- Scan ---
 
     def scan(self) -> list[str]:
         """Sichtbare Netze. Im Hotspot `iw ... scan ap-force`, bei Misserfolg die zuletzt vor dem Oeffnen gescannte Liste;
         sonst `iwctl` (`OSError`, wenn der Funk nicht antwortet)."""
-        if self._prozess is None:
+        if not self.hotspot_offen:
             return self._station_scan()
         try:
             rc, ausgabe = self._laeufer.ausfuehren(["iw", "dev", SCHNITTSTELLE, "scan", "ap-force"], BEFEHL_FRIST_S)
@@ -360,7 +384,7 @@ class FunkAnbindung:
         self._sichern()
         try:
             self._profil_schreiben(ssid, passwort)
-            if self._prozess is not None:
+            if self.hotspot_offen:
                 self.hotspot_schliessen()
             ergebnis = self._versuch(ssid)
         except Exception:

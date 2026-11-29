@@ -1,4 +1,4 @@
-"""Funk-Anbindung des WLAN-Dienstes: Hotspot (hostapd samt DHCP ueber networkd), Heim-WLAN (iwd mit gespeicherter
+"""Funk-Anbindung des WLAN-Dienstes: Hotspot (hostapd, DHCP und DNS ueber dnsmasq), Heim-WLAN (iwd mit gespeicherter
 Passphrase), Scan. Alle Prozessaufrufe laufen ueber einen Laeufer; hier eine Attrappe, alle Dateien in tmp_path."""
 import logging
 import os
@@ -23,7 +23,9 @@ GEHEIM = (PASSWORT, PMK)
 
 
 class ProzessAttrappe:
-    def __init__(self, zeilen=("AP-ENABLED",), haengt=False):
+    def __init__(self, zeilen=("AP-ENABLED",), haengt=False, name=None, verlauf=None):
+        self.name = name
+        self.verlauf = verlauf  # gemeinsame Ereignisliste (optional)
         self.zeilen = list(zeilen)
         self.haengt = haengt  # beendet sich auf terminate nicht
         self.beendet = False
@@ -41,6 +43,8 @@ class ProzessAttrappe:
 
     def terminate(self):
         self.ereignisse.append("terminate")
+        if self.verlauf is not None:
+            self.verlauf.append(("beenden", self.name))
         if not self.haengt:
             self.beendet = True
 
@@ -58,7 +62,9 @@ class LaeuferAttrappe:
         self.verlauf = verlauf  # gemeinsame Liste der Ereignisse
         self.aufrufe = []
         self.antworten = {}  # argv-Tuple -> (rc, ausgabe) oder Funktion(argv) -> (rc, ausgabe)
-        self.prozess = ProzessAttrappe()
+        self.prozess = ProzessAttrappe(name="hostapd", verlauf=verlauf)
+        self.dns = ProzessAttrappe(zeilen=("dnsmasq: started, version 2.90 cachesize 150",), name="dnsmasq",
+                                   verlauf=verlauf)
         self.gestartet = []
         self.ausnahme = None
 
@@ -76,7 +82,7 @@ class LaeuferAttrappe:
     def starten(self, argv):
         self.gestartet.append(list(argv))
         self.verlauf.append(("starten", *argv))
-        return self.prozess
+        return self.dns if argv[0] == "dnsmasq" else self.prozess
 
 
 class Zeit:
@@ -137,11 +143,58 @@ def test_oeffnen_schreibt_hostapd_conf_und_networkd_datei(funk, laeufer, pfade):
                      f"ctrl_interface={pfade['arbeitsordner']}/hostapd"):
         assert erwartet in zeilen
     netz = pfade["networkd_datei"].read_text()
-    for erwartet in ("[Match]", "Name=wlan0", "Address=10.213.47.1/24", "DHCPServer=yes", "[DHCPServer]", "EmitDNS=no",
-                     "EmitRouter=no", "PoolOffset=10", "PoolSize=41"):
-        assert erwartet in netz.splitlines()
-    assert laeufer.gestartet == [["hostapd", str(conf)]]
+    assert netz.splitlines() == ["[Match]", "Name=wlan0", "", "[Network]", "Address=10.213.47.1/24"]
+    assert "DHCPServer" not in netz
+    dns_conf = pfade["arbeitsordner"] / "dnsmasq.conf"
+    assert laeufer.gestartet == [["hostapd", str(conf)],
+                                 ["dnsmasq", "--keep-in-foreground", f"--conf-file={dns_conf}"]]
     assert funk.hotspot_offen
+
+
+def test_oeffnen_schreibt_dnsmasq_conf_ohne_protokollierung_von_geraeten(funk, pfade):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    text = (pfade["arbeitsordner"] / "dnsmasq.conf").read_text()
+    zeilen = text.splitlines()
+    assert "conf-dir" not in text and "conf-file" not in text
+    for erwartet in ("interface=wlan0", "bind-interfaces", "listen-address=10.213.47.1", "except-interface=lo", "no-resolv", "no-hosts", "no-poll",
+                     "address=/#/10.213.47.1", "dhcp-range=10.213.47.10,10.213.47.50,255.255.255.0,5m",
+                     "dhcp-option=3,10.213.47.1", "dhcp-option=6,10.213.47.1", 'dhcp-option=114,"http://10.213.47.1/"',
+                     f"dhcp-leasefile={pfade['arbeitsordner']}/dnsmasq.leases", "log-facility=-"):
+        assert erwartet in zeilen
+    assert "log-queries" not in text and "log-dhcp" not in text
+
+
+def test_oeffnen_startet_dnsmasq_nach_adresse_und_hostapd(funk, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert index(verlauf, "ausfuehren", "networkctl", "reload") < index(verlauf, "starten", "hostapd")
+    assert index(verlauf, "starten", "hostapd") < index(verlauf, "starten", "dnsmasq")
+
+
+def test_oeffnen_scheitert_wenn_dnsmasq_nicht_bereit_wird_und_nimmt_alles_zurueck(funk, laeufer, verlauf, pfade):
+    laeufer.dns = ProzessAttrappe(zeilen=["dnsmasq: failed to create listening socket"])
+    with pytest.raises(OSError):
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert not funk.hotspot_offen
+    assert "terminate" in laeufer.prozess.ereignisse and "terminate" in laeufer.dns.ereignisse
+    for name in ("hostapd.conf", "dnsmasq.conf"):
+        assert not (pfade["arbeitsordner"] / name).exists()
+    assert not pfade["networkd_datei"].exists()
+    assert verlauf[-1] == ("ausfuehren", "systemctl", "start", "iwd")
+
+
+def test_oeffnen_wenn_dnsmasq_nicht_startet(funk, laeufer, verlauf):
+    starten = laeufer.starten
+
+    def teils_kaputt(argv):
+        if argv[0] == "dnsmasq":
+            raise FileNotFoundError("dnsmasq")
+        return starten(argv)
+
+    laeufer.starten = teils_kaputt
+    with pytest.raises(OSError):
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert "terminate" in laeufer.prozess.ereignisse
+    assert verlauf[-1] == ("ausfuehren", "systemctl", "start", "iwd")
 
 
 def test_oeffnen_stoppt_iwd_zuerst_und_laedt_networkd(funk, verlauf):
@@ -152,7 +205,7 @@ def test_oeffnen_stoppt_iwd_zuerst_und_laedt_networkd(funk, verlauf):
 
 def test_oeffnen_gibt_den_ausgabestrom_nach_bereitschaft_frei(funk, laeufer):
     funk.hotspot_oeffnen(WERK_SSID, PMK)
-    assert laeufer.prozess.verworfen
+    assert laeufer.prozess.verworfen and laeufer.dns.verworfen
 
 
 def test_oeffnen_ohne_bereit_zeile_raeumt_auf_und_startet_iwd(funk, laeufer, verlauf, pfade):
@@ -190,7 +243,7 @@ def test_oeffnen_lehnt_ungueltige_werte_ab_bevor_etwas_geschieht(funk, verlauf, 
 def test_oeffnen_ist_idempotent(funk, laeufer):
     funk.hotspot_oeffnen(WERK_SSID, PMK)
     funk.hotspot_oeffnen(WERK_SSID, PMK)
-    assert len(laeufer.gestartet) == 1
+    assert [argv[0] for argv in laeufer.gestartet] == ["hostapd", "dnsmasq"]
 
 
 def test_hotspot_lebt_folgt_dem_prozess(funk, laeufer):
@@ -198,6 +251,12 @@ def test_hotspot_lebt_folgt_dem_prozess(funk, laeufer):
     funk.hotspot_oeffnen(WERK_SSID, PMK)
     assert funk.hotspot_lebt()
     laeufer.prozess.beendet = True
+    assert not funk.hotspot_lebt()
+
+
+def test_hotspot_lebt_verlangt_auch_dnsmasq(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.dns.beendet = True
     assert not funk.hotspot_lebt()
 
 
@@ -209,9 +268,11 @@ def test_schliessen_raeumt_auf_und_startet_iwd(funk, laeufer, verlauf, pfade):
     verlauf.clear()
     funk.hotspot_schliessen()
     assert laeufer.prozess.ereignisse == ["terminate"]
+    assert laeufer.dns.ereignisse == ["terminate"]
     assert not (pfade["arbeitsordner"] / "hostapd.conf").exists()
+    assert not (pfade["arbeitsordner"] / "dnsmasq.conf").exists()
     assert not pfade["networkd_datei"].exists()
-    assert verlauf == [("ausfuehren", "networkctl", "reload"), ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0"),
+    assert verlauf == [("beenden", "dnsmasq"), ("beenden", "hostapd"), ("ausfuehren", "networkctl", "reload"), ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0"),
                        ("ausfuehren", "systemctl", "start", "iwd")]
     assert not funk.hotspot_offen
 
@@ -221,6 +282,78 @@ def test_schliessen_beendet_hartnaeckiges_hostapd_per_kill(funk, laeufer):
     laeufer.prozess.haengt = True
     funk.hotspot_schliessen()
     assert laeufer.prozess.ereignisse == ["terminate", "kill"]
+
+
+def test_schliessen_beendet_hartnaeckiges_dnsmasq_per_kill(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.dns.haengt = True
+    funk.hotspot_schliessen()
+    assert laeufer.dns.ereignisse == ["terminate", "kill"]
+    assert laeufer.prozess.ereignisse == ["terminate"]
+
+
+@pytest.mark.parametrize("tot", ["prozess", "dns"])
+def test_schliessen_beendet_beide_auch_wenn_einer_schon_tot_ist(funk, laeufer, tot):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    getattr(laeufer, tot).beendet = True
+    funk.hotspot_schliessen()
+    assert laeufer.prozess.ereignisse == ["terminate"]
+    assert laeufer.dns.ereignisse == ["terminate"]
+    assert not funk.hotspot_offen
+
+
+def test_schliessen_beendet_dnsmasq_vor_dem_start_von_iwd(funk, laeufer, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    verlauf.clear()
+    funk.hotspot_schliessen()
+    assert index(verlauf, "beenden", "dnsmasq") < index(verlauf, "ausfuehren", "systemctl", "start", "iwd")
+    assert index(verlauf, "beenden", "hostapd") < index(verlauf, "ausfuehren", "systemctl", "start", "iwd")
+    assert laeufer.dns.poll() is not None
+
+
+def test_wechsel_vom_hotspot_zur_station_laesst_kein_dnsmasq_zurueck(funk, laeufer, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    verlauf.clear()
+    funk.verbinden(SSID, PASSWORT)
+    assert laeufer.dns.poll() is not None and laeufer.prozess.poll() is not None
+    assert index(verlauf, "beenden", "dnsmasq") < index(verlauf, "ausfuehren", "systemctl", "start", "iwd")
+    assert not funk.hotspot_offen
+
+
+def test_unsterbliches_dnsmasq_verhindert_den_start_von_iwd(funk, laeufer, verlauf):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.dns.haengt = True
+    laeufer.dns.kill = lambda: laeufer.dns.ereignisse.append("kill")  # stirbt auch nicht
+    verlauf.clear()
+    with pytest.raises(OSError):
+        funk.hotspot_schliessen()
+    assert ("ausfuehren", "systemctl", "start", "iwd") not in verlauf
+    assert laeufer.dns.ereignisse == ["terminate", "kill"]
+    assert laeufer.prozess.ereignisse == ["terminate"]
+    assert funk.hotspot_offen  # bleibt gemerkt, ein neuer Versuch beendet es
+
+
+def test_unsterbliches_dnsmasq_laesst_verbinden_scheitern_ohne_iwd_start(funk, laeufer, verlauf, pfade):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.dns.haengt = True
+    laeufer.dns.kill = lambda: None
+    verlauf.clear()
+    with pytest.raises(OSError):
+        funk.verbinden(SSID, PASSWORT)
+    assert ("ausfuehren", "systemctl", "start", "iwd") not in verlauf
+    assert not any(e[:2] == ("ausfuehren", "iwctl") and "connect" in e for e in verlauf)
+    assert not profil(pfade).exists()
+
+
+def test_schliessen_beendet_den_zweiten_auch_wenn_der_erste_nicht_beendbar_ist(funk, laeufer):
+    def kaputt():
+        raise OSError("nicht beendbar")
+
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.prozess.terminate = kaputt
+    with pytest.raises(OSError):
+        funk.hotspot_schliessen()
+    assert laeufer.dns.ereignisse == ["terminate"]
 
 
 def test_schliessen_ohne_offenen_hotspot_tut_nichts(funk, verlauf):
