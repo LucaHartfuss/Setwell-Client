@@ -101,6 +101,21 @@ def test_der_hotspot_liest_uebernommen_so_wie_die_laufzeit_es_schreibt(tmp_path)
     assert wlan.uebernommen_lesen(pfad) is True
 
 
+def test_der_hotspot_oeffnet_kein_fenster_wenn_der_schreiber_uebernommen_unbekannt_laesst(tmp_path):
+    """Der Schreiber meldet bei unbekanntem Stand `uebernommen: true` (Test im Container); fehlt oder ist das Feld Null, liest der
+    Host ebenfalls uebernommen: unbekannt zykelt nie. Nur ein echtes `false` heisst nicht uebernommen."""
+    import json
+
+    from smartheat_host import wlan
+
+    pfad = tmp_path / "agent_state.json"
+    for inhalt in ({"zustand": "startet", "uebernommen": None}, {"zustand": "startet"}, {"uebernommen": True}):
+        pfad.write_text(json.dumps(inhalt))
+        assert wlan.uebernommen_lesen(pfad) is True
+    pfad.write_text(json.dumps({"uebernommen": False}))
+    assert wlan.uebernommen_lesen(pfad) is False
+
+
 def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
     """Der Client im Container (smartheat_gateway.wlan_uebergabe) kopiert die Konstanten der Gegenstelle; er darf das
     Host-Paket nicht importieren."""

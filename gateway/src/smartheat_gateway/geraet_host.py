@@ -33,7 +33,7 @@ from pathlib import Path
 from smartheat_core import dateien, meldungen, zustandspfade
 from smartheat_core.logtext import lesbar
 from smartheat_core.zeitquelle import echte_epoche, fachliche_epoche
-from smartheat_device import fehler, nachrichten, programm, wire
+from smartheat_device import bootstrap, fehler, nachrichten, programm, wire
 from smartheat_device.commands import CommandRegister
 from smartheat_device.geraet_host_basis import GeraetHostBasis
 from smartheat_device.host import Anzeige
@@ -351,7 +351,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._nur_lesen_melden()
         self._code_fehler_melden()
         device = self.device
-        uebernommen = anzeige.device_state not in (None, "nicht_uebernommen")
+        uebernommen = self._uebernommen(anzeige)
         code_bereit = device is not None and device.uebernahme_code is not None and not uebernommen
         code_fehler = device is not None and device.code_fehler_grund is not None
         try:
@@ -368,6 +368,18 @@ class GatewayDeviceHost(GeraetHostBasis):
                 logger.info("LED-Datei wieder geschrieben")
                 self._led_fehler = None
         self._software_ergebnisse()
+
+    def _uebernommen(self, anzeige: Anzeige) -> bool:
+        """Das Feld `uebernommen` der LED-Datei, das der Host-Dienst fuer das Erststart-Fenster des Hotspots liest: nur ein sicher
+        bekanntes `nicht_uebernommen` ergibt False. Gesperrt (nur im Speicher; auf der Platte bleibt `nicht_uebernommen`) und
+        ein eingerichtetes Geraet zaehlen als uebernommen. Ohne bekannten Stand (`device_state` None): fehlt die Stand-Datei,
+        ist es ein Neugeraet vor dem ersten Serverkontakt und braucht das Fenster (nicht uebernommen); ist sie da, aber
+        unlesbar oder mit unbekanntem Wert, ist der Stand unbekannt, und unbekannt zaehlt als uebernommen (kein Zykeln)."""
+        if anzeige.zustand == "gesperrt" or anzeige.eingerichtet:
+            return True
+        if anzeige.device_state is None:
+            return (self.paths.device_dir / bootstrap.STATE_FILE).exists()
+        return anzeige.device_state != "nicht_uebernommen"
 
     def _nur_lesen_melden(self) -> None:
         """Bei Sperre geht die Info "nur lesen" einmal je Prozessstart als Ereignis an den Geraetekern (Server:

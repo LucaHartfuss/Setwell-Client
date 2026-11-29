@@ -242,6 +242,33 @@ def test_uebernommen_folgt_dem_geraetestand(welt):
     assert _datei(welt)["uebernommen"] is True  # im Zweifel uebernommen: kein Hotspot fuer ein gesperrtes Geraet
 
 
+def test_ein_gesperrtes_geraet_gilt_als_uebernommen_auch_wenn_die_platte_nicht_uebernommen_haelt(welt):
+    """Gesperrt steht nur im Speicher, `device_state` bleibt auf der Platte `nicht_uebernommen`: kein Hotspot-Fenster."""
+    _takt(welt, _anzeige("gesperrt", device_state="nicht_uebernommen"))
+    assert _datei(welt)["uebernommen"] is True
+
+
+def test_ein_eingerichtetes_geraet_gilt_als_uebernommen_auch_ohne_bekannten_stand(welt):
+    _takt(welt, _anzeige("regelt", device_state=None, eingerichtet=True))
+    assert _datei(welt)["uebernommen"] is True
+
+
+@pytest.mark.parametrize("inhalt", ["{kaputt", "[]", '{"device_state": "unbekannter_wert"}', '{"device_state": null}'])
+def test_ein_unlesbarer_stand_des_geraets_ist_unbekannt_und_gilt_als_uebernommen(welt, inhalt):
+    """Unbekannt ist nicht `nicht_uebernommen`: eine unlesbare Stand-Datei darf das Erststart-Fenster nicht oeffnen."""
+    welt.paths.device_dir.mkdir(parents=True, exist_ok=True)
+    (welt.paths.device_dir / bootstrap.STATE_FILE).write_text(inhalt)
+    _takt(welt, _anzeige("startet", device_state=None))
+    assert _datei(welt)["uebernommen"] is True
+
+
+def test_ein_frisches_geraet_ohne_stand_datei_bleibt_nicht_uebernommen(welt):
+    """Ein Neugeraet hat vor dem ersten Serverkontakt keine Stand-Datei und braucht das Fenster (Erststart ohne WLAN)."""
+    welt.paths.device_dir.mkdir(parents=True, exist_ok=True)
+    _takt(welt, _anzeige("startet", device_state=None))
+    assert _datei(welt)["uebernommen"] is False
+
+
 # --- echter Geraetekern: Code ohne Netz, Netz kommt spaeter ---
 
 class _Bootstrap:
