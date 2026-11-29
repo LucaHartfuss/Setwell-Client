@@ -25,8 +25,6 @@ class FakeDevice:
         self.ergebnis_ok = True
         self.code_aufrufe = 0  # Aufrufe von anhaengigen_code_erzeugen
         self.code_fehler_grund = None  # "abgelehnt" | "frist_abgelaufen" | None
-        self.reset_aufrufe = 0  # Aufrufe von reset_melden (die Meldung vor dem Loeschen)
-        self.reset_zugestellt = False  # der Server hat die Ruecksetzmeldung quittiert
         self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
         self.uebernahme_code = None  # wie der Geraetekern: kein Code, bis die Geraeteseite einen erzeugen laesst
         self.documents = SimpleNamespace(
@@ -53,9 +51,6 @@ class FakeDevice:
 
     def meldung(self, key, meldung, *, offen):
         self.meldungen.append((key, meldung, offen))
-
-    def reset_melden(self):
-        self.reset_aufrufe += 1
 
     def anhaengigen_code_erzeugen(self):
         self.code_aufrufe += 1

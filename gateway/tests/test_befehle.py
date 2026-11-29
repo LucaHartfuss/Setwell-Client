@@ -120,7 +120,7 @@ def test_das_gateway_lehnt_new_claim_code_ab_der_server_erzeugt_nie_einen_code(r
 
 
 def test_das_gateway_lehnt_neue_identitaet_ab_und_behaelt_seine_identitaet(register):
-    """Nur der Werksreset macht das Gateway zu einem neuen Geraet; der Befehl aendert nichts."""
+    """Eine neue Identitaet entsteht nie auf Befehl des Servers; der Befehl aendert nichts."""
     antwort = _run(register, "neue_identitaet", {})
     assert antwort["ok"] is False and antwort["error"] == {"grund": "nicht_unterstuetzt"}
 
@@ -456,13 +456,6 @@ def test_sign_off_marks_restarts_and_finishes_when_the_runtime_is_signed_off(ctx
     dateien.schreiben_json(ctx.paths.backup(1), {"restore_point": {"curve": 1.1, "room_setpoint": 21.0}}, modus=dateien.LESBAR)
     ctx.umgebung.status = {"status": "abgemeldet", "tenant_id": "test-tenant", "grund": None}
     assert outcome.check() == Done({"zurueckgesetzt": True, "werte": {"curve": 1.1, "room_setpoint": 21.0}})
-
-
-def test_sign_off_takes_over_an_abmeldung_that_a_werksreset_request_made(ctx):
-    """Der Server meldet ab, nachdem ein Werksreset die Anlage abgemeldet hat: ein verworfener Reset hebt sie nie auf."""
-    dateien.schreiben_json(ctx.paths.werksreset_abmeldung, {"seq": 1, "ts": "x", "anlage": "test-tenant"}, modus=dateien.PRIVAT)
-    befehle.sign_off(ctx, {})
-    assert not ctx.paths.werksreset_abmeldung.exists() and ctx.paths.abgemeldet.exists()
 
 
 def test_sign_off_after_the_restart_does_not_restart_again(ctx):

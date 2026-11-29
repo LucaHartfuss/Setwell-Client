@@ -1,9 +1,8 @@
 """Nur-Lese-Betrieb des Gateways: bei Sperre steht jeder Kreis in der Testphase ohne Setwell (Klemme des Kreiszustands),
 ein ausser Betrieb genommener Kreis bleibt es. Kaelteschutz und Notfall-Boost loesen weiter aus, schreiben aber nichts und
-melden das genau einmal als Meldung ohne Eingriff (nie als manuellen Eingriff). Rueckstellung, Abmelden und Werksreset
+melden das genau einmal als Meldung ohne Eingriff (nie als manuellen Eingriff). Rueckstellung und Abmelden
 antworten bei Sperre, dass nichts zurueckgestellt wurde."""
 import inspect
-import json
 
 import pytest
 from configs import SENSOR, bedienung, konfiguration
@@ -213,7 +212,7 @@ def test_unlocked_frost_protection_sends_no_message_without_intervention(world, 
     assert _kaelteschutz_meldungen(world) == []
 
 
-# --- Abmelden und Werksreset antworten "nicht zurueckgestellt" ---
+# --- Abmelden antwortet "nicht zurueckgestellt" ---
 
 def _sign_off(world: GatewayWorld) -> dict:
     world.server("down/command", {"schema": 2, "command_id": "c-so", "kind": "sign_off", "payload": {},
@@ -233,17 +232,6 @@ def test_sign_off_answers_whether_the_plant_was_reset(world, monkeypatch, gesper
     _einrichten(world, _dokument(None))
     world.answer(LEVERS)
     assert _sign_off(world)["zurueckgesetzt"] is erwartet
-
-
-@pytest.mark.parametrize("gesperrt_an,erwartet", [(True, False), (False, True)], ids=["gesperrt", "ohne_sperre"])
-def test_the_factory_reset_answers_whether_the_original_values_were_restored(world, monkeypatch, gesperrt_an, erwartet):
-    monkeypatch.setattr(betriebsart, "GESPERRT", gesperrt_an)
-    _einrichten(world, _dokument(None))
-    world.answer(LEVERS)
-    world.geraet._reset_offen = (7, "2027-01-15T08:00:00+00:00", world.status()["tenant_id"])
-    world.geraet.zustand.status = {**world.status(), "status": "abgemeldet", "grund": None}
-    world.geraet._reset_weiter()
-    assert json.loads(world.paths.werksreset_bereit.read_text())["ursprungswerte"] is erwartet
 
 
 # --- die Huelle deckt jede Schreibmethode der Treiber-Basis ---
