@@ -30,7 +30,16 @@
   Hotspots; Format 1 wird abgelehnt, bereits bespielte Geraete muessen mit Format 2 neu bespielt werden.
 
 - Fuer den Hotspot gibt es eine eigene Firewall-Tabelle, die nur waehrend der WLAN-Einrichtung die noetigen Zugriffe
-  erlaubt.
+  erlaubt. Fehlt sie bei offenem Hotspot, schliesst der Hotspot sofort und oeffnet erst nach einer Pause wieder.
+
+- Das Heim-WLAN geht bei einem unterbrochenen Verbindungsversuch (Stromausfall, Absturz) nicht mehr verloren: die
+  Sicherung der Profile liegt auf dem Datentraeger, der Start stellt den Stand vor dem Versuch wieder her. Passwoerter mit
+  `\` oder Leerzeichen am Anfang oder Ende kommen richtig bei iwd an.
+
+- Ein gescheiterter Verbindungsversuch verlaengert das Hotspot-Fenster hoechstens fuenfmal; ist das Heim-WLAN inzwischen
+  verbunden, oeffnet er keinen Hotspot. Reagiert das WLAN des Gateways beim Verbinden nicht, nennt die Seite das als Grund;
+  waehrend des Versuchs zeigt die Leuchte den Hotspot schon als zu. Ein WLAN-Wechsel zaehlt nur, wenn das Geraet
+  ausdruecklich als uebernommen gilt. Der WLAN-Dienst laeuft zusaetzlich gehaertet (systemd).
 
 - Das geplante Vorab-Release 0.9.1 wurde nie veroeffentlicht; sein Inhalt geht in 1.0.0 auf.
 
