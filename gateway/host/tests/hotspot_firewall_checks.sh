@@ -143,9 +143,10 @@ erwartet_ja udp67_kommt_an udp_angekommen /tmp/udp67.log 68
 udp_senden 40000 $HOTSPOT_IP 67
 erwartet_nein udp67_anderer_quellport_nicht udp_angekommen /tmp/udp67.log 40000
 udp_senden 68 $HOTSPOT_IP 53
-erwartet_nein udp53_nicht udp_angekommen /tmp/udp53.log 68
+erwartet_ja udp53_kommt_an udp_angekommen /tmp/udp53.log 68
+# DNS-Clients nehmen beliebige Quellports
 udp_senden 40001 $HOTSPOT_IP 53
-erwartet_nein udp53_anderer_quellport_nicht udp_angekommen /tmp/udp53.log 40001
+erwartet_ja udp53_anderer_quellport_kommt_an udp_angekommen /tmp/udp53.log 40001
 erwartet_nein tcp22_nicht tcp_von_phone $HOTSPOT_IP 22
 erwartet_nein mqtt_nicht tcp_von_phone $HOTSPOT_IP 1883
 erwartet_nein container_direkt_nicht tcp_von_phone "$RUNTIME_IP" 8080

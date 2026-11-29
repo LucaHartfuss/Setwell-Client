@@ -23,7 +23,7 @@ _INSTALL_TEST = (REPO / "tests" / "test_gateway_install.sh").read_text()
 PRUEFUNGEN = [
     "kontrolle_tcp22_ohne_hotspot_tabelle_offen", "kontrolle_haus_ohne_tabelle_erreichbar",
     "kontrolle_tcp80_ohne_hotspot_tabelle", "tabelle_zweimal_ladbar",
-    "tcp80_antwortet", "quelladresse_des_handys", "udp67_kommt_an", "udp67_anderer_quellport_nicht", "udp53_nicht", "udp53_anderer_quellport_nicht",
+    "tcp80_antwortet", "quelladresse_des_handys", "udp67_kommt_an", "udp67_anderer_quellport_nicht", "udp53_kommt_an", "udp53_anderer_quellport_kommt_an",
     "tcp22_nicht", "mqtt_nicht", "container_direkt_nicht", "haus_nicht", "tcp8080_an_hotspot_adresse_nicht",
     "haus_tcp22_bleibt_offen", "haus_tcp80_bleibt_offen", "tabelle_loeschbar", "nach_loeschen_tcp22_wie_zuvor",
     "nach_loeschen_haus_wie_zuvor",

@@ -258,6 +258,103 @@ def test_host_allowed(header, allowed):
     assert host_allowed(header, parse_hostnames(" shg.lan , ,")) is allowed
 
 
+# --- Captive Portal: Handys fragen nach festen Adressen; im Hotspot fuehrt jeder fremde Host auf die Seite des Geraets ---
+
+PROBE_HOSTS = [
+    "captive.apple.com", "connectivitycheck.gstatic.com", "www.msftconnecttest.com", "detectportal.firefox.com",
+    "clients3.google.com", "irgendwas.example",
+]
+PROBE_PFADE = ["/hotspot-detect.html", "/generate_204", "/connecttest.txt", "/canonical.html", "/", "/healthz", "/wlan"]
+
+
+def _anfrage_mit_host(port: int, method: str, path: str, host: str, cookie: bool = False, body: bytes | None = None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.putrequest(method, path, skip_host=True)
+        connection.putheader("Host", host)
+        if cookie:
+            connection.putheader("Cookie", COOKIE)
+        if body is not None:
+            connection.putheader("Content-Type", "application/x-www-form-urlencoded")
+            connection.putheader("Content-Length", str(len(body)))
+        connection.endheaders(body)
+        response = connection.getresponse()
+        return response.status, response.read(), response.headers
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def portal_server(monkeypatch):
+    """Server fuer Clients aus dem Hotspot-Netz (der Test-Client ist Loopback; die Netzpruefung wird gesetzt)."""
+    zustand = {"hotspot": True}
+    monkeypatch.setattr(diagnostics, "im_hotspot_netz", lambda adresse: zustand["hotspot"])
+    server = start_server(0, lambda: SNAPSHOT, parse_hostnames("shg.lan"), zugang=ZUGANG)
+    try:
+        yield server.server_address[1], zustand
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("host", PROBE_HOSTS)
+@pytest.mark.parametrize("pfad", PROBE_PFADE)
+def test_hotspot_client_with_a_foreign_host_is_redirected_to_the_device_without_content(portal_server, host, pfad):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, "GET", pfad, host)
+    assert status == 302 and body == b""
+    assert headers["Location"] == "http://10.213.47.1/"
+    assert headers["Cache-Control"] == "no-store" and "Set-Cookie" not in headers
+
+
+def test_the_redirect_target_is_the_hotspot_address_of_the_device():
+    assert diagnostics.UMLEITUNG == f"http://{diagnostics.HOTSPOT_NETZ[1]}/" == "http://10.213.47.1/"
+
+
+def test_a_session_does_not_change_the_redirect_and_leaks_nothing(portal_server):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, "GET", "/", "captive.apple.com", cookie=True)
+    assert (status, body, headers["Location"]) == (302, b"", "http://10.213.47.1/")
+
+
+@pytest.mark.parametrize("host", ["10.213.47.1", "10.213.47.1:80", "192.168.2.40", "localhost", "shg.lan"])
+def test_hotspot_client_with_an_own_host_gets_the_page_as_before(portal_server, host):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, "GET", "/healthz", host, cookie=True)
+    assert status == 200 and "Location" not in headers
+
+
+@pytest.mark.parametrize("methode", ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+def test_a_foreign_host_is_never_redirected_for_other_methods_than_get(portal_server, methode):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, methode, "/anmelden", "captive.apple.com",
+                                              body=b"passwort=x" if methode == "POST" else None)
+    assert status == (403 if methode == "POST" else 501) and body == b"" and "Location" not in headers
+
+
+def test_a_post_with_a_foreign_host_does_not_reach_the_login(portal_server, monkeypatch):
+    port, _ = portal_server
+    versuche = []
+    monkeypatch.setattr(ZUGANG.pruefstelle, "anmelden", lambda passwort: versuche.append(passwort) or "falsch")
+    status, _, _ = _anfrage_mit_host(port, "POST", "/anmelden", "evil.example", body=b"passwort=x")
+    assert status == 403 and versuche == []
+
+
+def test_from_the_house_network_a_foreign_host_stays_refused_without_redirect(portal_server):
+    port, zustand = portal_server
+    zustand["hotspot"] = False
+    for pfad in PROBE_PFADE:
+        status, body, headers = _anfrage_mit_host(port, "GET", pfad, "captive.apple.com")
+        assert (status, body) == (403, b"") and "Location" not in headers, pfad
+
+
+def test_a_non_local_client_gets_no_redirect_either(portal_server, monkeypatch):
+    port, _ = portal_server
+    monkeypatch.setattr(diagnostics, "client_allowed", lambda adresse: False)
+    status, body, headers = _anfrage_mit_host(port, "GET", "/", "captive.apple.com")
+    assert (status, body) == (403, b"") and "Location" not in headers
+
+
 # --- Angreifer im LAN: nur lesend, kein Zustand aendert sich, langsame und viele Verbindungen blockieren nicht ---
 
 

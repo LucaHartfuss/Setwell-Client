@@ -33,6 +33,10 @@ REGELN = {
     "prerouting": [
         'iifname "wlan0" meta nfproto ipv6 drop',
         f'iifname "wlan0" ip daddr {{ {ADRESSE}, 255.255.255.255 }} udp sport 68 udp dport 67 meta mark set {MARKE} accept',
+        f'iifname "wlan0" ip daddr {ADRESSE} udp dport 53 meta mark set {MARKE} accept',
+        f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 53 meta mark set {MARKE} accept',
+        # 443 geht bis zum Host (input), dort verweigert ihn eine schnelle Ablehnung; ein `reject` gibt es nicht in prerouting
+        f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 443 accept',
         f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 80 accept',
         'iifname "wlan0" drop',
     ],
@@ -44,6 +48,9 @@ REGELN = {
     ],
     "input": [
         f'iifname "wlan0" udp sport 68 udp dport 67 meta mark {MARKE} accept',
+        f'iifname "wlan0" ip daddr {ADRESSE} udp dport 53 meta mark {MARKE} accept',
+        f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 53 meta mark {MARKE} accept',
+        f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 443 reject with tcp reset',
         'iifname "wlan0" drop',
     ],
 }
@@ -140,9 +147,9 @@ def test_each_chain_ends_with_a_catch_all_drop(name):
         assert regeln[-1] == 'iifname "wlan0" drop'
 
 
-@pytest.mark.parametrize("anschluss", ["22", "53", "443", "1883", "8883", "8081", "8123"])
-def test_no_accept_for_ssh_dns_tls_or_the_bus_from_the_hotspot(anschluss):
-    """Gegenprobe: kein `accept` nennt diese Ports als Ziel (dport) in irgendeiner Kette; Pilot-SSH, DNS, TLS, MQTT und der
+@pytest.mark.parametrize("anschluss", ["22", "1883", "8883", "8081", "8123"])
+def test_no_accept_for_ssh_or_the_bus_from_the_hotspot(anschluss):
+    """Gegenprobe: kein `accept` nennt diese Ports als Ziel (dport) in irgendeiner Kette; Pilot-SSH, MQTT und der
     Gesundheits-Port bleiben fuer den Hotspot zu."""
     text = _ohne_kommentare(_text())
     for zeile in text.splitlines():
@@ -151,14 +158,103 @@ def test_no_accept_for_ssh_dns_tls_or_the_bus_from_the_hotspot(anschluss):
 
 
 def test_accepts_from_the_hotspot_are_exactly_the_intended_ones():
-    """Alle `accept`-Regeln der Tabelle als Menge: DHCP (zwei Ketten), tcp 80 an die Hotspot-Adresse, die DNAT-Verbindung
-    zur Geraeteseite (8080) und deren Antworten. Sonst nichts."""
+    """Alle `accept`-Regeln der Tabelle als Menge: DHCP (zwei Ketten), DNS udp und tcp (zwei Ketten), tcp 443 (nur
+    prerouting; in input folgt die Ablehnung) und tcp 80 an die Hotspot-Adresse, die DNAT-Verbindung zur Geraeteseite (8080)
+    und deren Antworten. Sonst nichts."""
     alle = [r for n in KOPF for r in _kette(_text(), n) if r.endswith("accept") and not r.startswith("policy")]
-    assert len(alle) == 5
+    assert len(alle) == 10
     assert sum("udp dport 67" in r for r in alle) == 2
+    assert sum("udp dport 53" in r for r in alle) == 2 and sum("tcp dport 53" in r for r in alle) == 2
+    assert sum("tcp dport 443 accept" in r for r in alle) == 1
     assert sum("tcp dport 80 accept" in r for r in alle) == 1
     assert sum("tcp dport 8080" in r for r in alle) == 1 and sum("tcp sport 8080" in r for r in alle) == 1
     assert not any("saddr" in r or "udp dport 68" in r for r in alle)
+
+
+def test_tcp_443_to_the_hotspot_address_is_refused_at_once_by_the_host():
+    """Browser versuchen https; ein Verwerfen ohne Antwort liesse sie warten. Die Ablehnung steht in `input` (in prerouting
+    gibt es kein `reject`) und nur fuer die Hotspot-Adresse; die Eingangskette der Haupttabelle sieht den Verkehr nicht mehr."""
+    regeln = [a for a in _kette(_text(), "input") if not a.startswith(("type ", "policy "))]
+    assert f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 443 reject with tcp reset' in regeln
+    assert regeln.index(f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 443 reject with tcp reset') < regeln.index('iifname "wlan0" drop')
+    assert not [r for r in _kette(_text(), "forward") if "443" in r]
+    assert not [r for r in _wirksame_datei(mit_pilot_ssh=True).splitlines() if "443" in r.split("#")[0]]
+
+
+def _regel_trifft(regel: str, paket: dict) -> bool:
+    """Trifft die Regel (nur ihre Bedingungen, ohne Verdikt) dieses Paket? Versteht genau die Bedingungen, die die Tabelle
+    benutzt; eine unbekannte Bedingung laesst den Test scheitern statt still zu passen."""
+    bedingung = re.split(r"\b(?:meta mark set|accept|drop|reject)\b", regel, 1)[0].strip()
+    rest = bedingung
+    for muster, pruefung in (
+        (r'iifname "([^"]+)"', lambda m: paket["iif"] == m.group(1)),
+        (r"meta nfproto ipv6", lambda m: paket["familie"] == "ipv6"),
+        (r"meta mark (0x\w+)", lambda m: paket.get("marke") == m.group(1)),
+        (r"ip daddr \{ ([\d., ]+) \}", lambda m: paket["daddr"] in [a.strip() for a in m.group(1).split(",")]),
+        (r"ip daddr ([\d.]+)", lambda m: paket["daddr"] == m.group(1)),
+        (r"udp sport (\d+)", lambda m: paket["proto"] == "udp" and paket["sport"] == int(m.group(1))),
+        (r"(udp|tcp) dport (\d+)", lambda m: paket["proto"] == m.group(1) and paket["dport"] == int(m.group(2))),
+    ):
+        treffer = re.search(muster, rest)
+        if treffer:
+            if not pruefung(treffer):
+                return False
+            rest = rest.replace(treffer.group(0), "", 1)
+    assert not rest.strip(), f"unbekannte Bedingung in: {regel}"
+    return True
+
+
+def _verdikt(kette: str, paket: dict) -> str:
+    for regel in _kette(_text(), kette):
+        if regel.startswith(("type ", "policy ")):
+            continue
+        if _regel_trifft(regel, paket):
+            return "accept" if regel.endswith("accept") else "drop" if regel.endswith("drop") else "reject"
+    return "accept"  # Policy der Kette
+
+
+def _paket(daddr: str, proto: str, dport: int, sport: int = 40000, iif: str = "wlan0", familie: str = "ipv4") -> dict:
+    return {"iif": iif, "daddr": daddr, "proto": proto, "dport": dport, "sport": sport, "familie": familie}
+
+
+STATION = "192.168.178.57"  # Adresse von wlan0 als Client im Kunden-WLAN
+
+
+@pytest.mark.parametrize("proto, dport, sport", [("udp", 53, 40000), ("tcp", 53, 40000), ("udp", 67, 68), ("tcp", 80, 40000)])
+def test_a_packet_to_the_station_address_on_wlan0_is_dropped_for_53_67_and_80(proto, dport, sport):
+    """Auflage: wlan0 wechselt zwischen Hotspot und Client im Kunden-WLAN. Ist die Tabelle geladen, entscheidet sie allein
+    nach der Zieladresse; ein Paket an die Station-Adresse (oder den Broadcast ausser DHCP) wird verworfen, ohne Marke."""
+    paket = _paket(STATION, proto, dport, sport)
+    assert _verdikt("prerouting", paket) == "drop"
+    assert _verdikt("input", paket) == "drop"  # auch wenn prerouting es durchliesse: ohne Marke und Adresse nie offen
+
+
+@pytest.mark.parametrize("proto, dport, sport", [("udp", 53, 40000), ("tcp", 53, 40000), ("tcp", 80, 40000), ("tcp", 443, 40000)])
+def test_the_openings_work_only_for_the_hotspot_address(proto, dport, sport):
+    ziel = _paket(ADRESSE, proto, dport, sport)
+    assert _verdikt("prerouting", ziel) == "accept"
+    for fremd in (STATION, "8.8.8.8", "255.255.255.255", "10.213.47.2"):
+        assert _verdikt("prerouting", _paket(fremd, proto, dport, sport)) == "drop", fremd
+
+
+def test_dhcp_is_open_only_to_the_hotspot_address_and_the_broadcast_and_marks_only_those():
+    assert _verdikt("prerouting", _paket(ADRESSE, "udp", 67, 68)) == "accept"
+    assert _verdikt("prerouting", _paket("255.255.255.255", "udp", 67, 68)) == "accept"
+    assert _verdikt("prerouting", _paket(STATION, "udp", 67, 68)) == "drop"
+    marken = [r for r in _kette(_text(), "prerouting") if f"mark set {MARKE}" in r]
+    assert len(marken) == 3
+    for regel in marken:
+        assert f"ip daddr {ADRESSE} " in regel or "{ 10.213.47.1, 255.255.255.255 } udp sport 68 udp dport 67" in regel
+
+
+def test_the_main_table_opens_53_and_67_on_wlan0_only_with_the_mark_of_the_hotspot_table():
+    """Ohne geladene Hotspot-Tabelle (Betrieb als Client) setzt niemand die Marke: die Regeln der Haupttabelle sind
+    wirkungslos, 53 und 67 bleiben auf wlan0 zu (Policy drop)."""
+    regeln = _eingang(_wirksame_datei(mit_pilot_ssh=True))[2]
+    wlan = sorted(r for r in regeln if "wlan0" in r)
+    assert wlan == sorted(f'iifname "wlan0" meta mark {MARKE} {p} dport {d} accept' for p, d in
+                          (("udp", 67), ("udp", 53), ("tcp", 53)))
+    assert not [r for r in regeln if re.search(r"dport (53|67)\b", r) and MARKE not in r]
 
 
 def test_forward_lets_only_dnat_connections_to_the_device_page_through():
@@ -179,10 +275,13 @@ def test_dhcp_reaches_the_host_only_by_mark_and_the_main_table_accepts_exactly_t
     haupt = _wirksame_datei(mit_pilot_ssh=False)
     regeln = _eingang(haupt)[2]
     marken = [r for r in regeln if "mark" in r]
-    assert marken == [f'iifname "wlan0" meta mark {MARKE} udp dport 67 accept']
-    # Die Marke steht in der Hotspot-Tabelle nur an der DHCP-Regel in prerouting
+    assert sorted(marken) == sorted([f'iifname "wlan0" meta mark {MARKE} udp dport {d} accept' for d in (67, 53)] + [
+        f'iifname "wlan0" meta mark {MARKE} tcp dport 53 accept'])
+    # Die Marke steht in der Hotspot-Tabelle nur an den Regeln fuer DHCP und DNS in prerouting
     setzt = [r for r in _kette(_text(), "prerouting") if f"mark set {MARKE}" in r]
-    assert len(setzt) == 1 and "udp dport 67" in setzt[0] and "tcp" not in setzt[0]
+    assert [("udp dport 67" in r, "udp dport 53" in r, "tcp dport 53" in r) for r in setzt] == [
+        (True, False, False), (False, True, False), (False, False, True)]
+    assert "tcp" not in setzt[0]
     # Die Haupttabelle ist sonst unveraendert offen: kein weiterer Zugang fuer wlan0
     assert "wlan0" not in " ".join(r for r in regeln if r not in marken)
 
@@ -196,7 +295,7 @@ def test_ssh_from_the_hotspot_is_dropped_before_the_main_table_counts():
     assert _prioritaet(kopf) < _prioritaet(_eingang(haupt)[0])
     regeln = [a for a in _kette(_text(), "input") if not a.startswith(("type ", "policy "))]
     assert regeln[-1] == 'iifname "wlan0" drop'
-    assert [r for r in regeln if "accept" in r] == [REGELN["input"][0]]  # nur DHCP, kein tcp 22
+    assert [r for r in regeln if "accept" in r] == REGELN["input"][:3]  # nur DHCP und DNS, kein tcp 22
 
 
 _ABWEICHUNGEN = {
@@ -212,6 +311,8 @@ _ABWEICHUNGEN = {
     "Port 8081 in forward": lambda t: t.replace("tcp dport 8080 accept", "tcp dport { 8080, 8081 } accept"),
     "andere Schnittstelle": lambda t: t.replace('iifname "wlan0" udp sport 68', 'iifname "eth0" udp sport 68'),
     "andere Hotspot-Adresse": lambda t: t.replace(ADRESSE, "10.213.48.1"),
+    "DNS an alle Adressen": lambda t: t.replace(f"ip daddr {ADRESSE} udp dport 53 meta mark set", "udp dport 53 meta mark set"),
+    "443 ohne Ablehnung": lambda t: t.replace("tcp dport 443 reject with tcp reset", "tcp dport 443 drop"),
     "Quelladresse": lambda t: t.replace('iifname "wlan0" drop', 'ip saddr 10.213.47.0/24 accept\n    iifname "wlan0" drop', 1),
 }
 

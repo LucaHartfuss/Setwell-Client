@@ -61,6 +61,9 @@ SSID_MAX_BYTES = 32
 # Host-Paket nicht, ein Vertragstest im Host-Testordner haelt beide gleich.
 HOTSPOT_ADRESSE = "10.213.47.1/24"
 HOTSPOT_NETZ = ipaddress.ip_interface(HOTSPOT_ADRESSE).network
+# Ziel der Umleitung fuer Anfragen aus dem Hotspot mit fremdem Host (Erkennungsabfragen von Handys und Browsern, deren Namen
+# der Hotspot-DNS auf das Geraet leitet): nur die Adresse des Geraets, nie ein Wert aus der Anfrage.
+UMLEITUNG = f"http://{ipaddress.ip_interface(HOTSPOT_ADRESSE).ip}/"
 
 
 def seite(geraet, device) -> dict:
@@ -515,7 +518,13 @@ def start_server(
                 self._answer(403)
                 return False
             if not host_allowed(self.headers.get("Host"), self._namen()):
-                self._answer(403)
+                if self.command == "GET" and not nur_health and im_hotspot_netz(self.client_address[0]):
+                    # Captive Portal: ein Handy im Hotspot fragt nach einem fremden Namen, den der Hotspot-DNS auf das
+                    # Geraet leitet. Nur diese Umleitung, nie Inhalt und nie eine andere Methode; fuer alles, was Inhalt
+                    # liefert, bleibt der Host-Header streng (Schutz gegen DNS-Rebinding).
+                    self._answer(302, extra=(("Location", UMLEITUNG),))
+                else:
+                    self._answer(403)
                 return False
             return True
 
