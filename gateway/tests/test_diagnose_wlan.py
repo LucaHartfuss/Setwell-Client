@@ -4,12 +4,14 @@ import html
 import http.client
 import ipaddress
 import logging
+import socket
+import time
 import urllib.parse
 from pathlib import Path
 
 import pytest
 
-from smartheat_gateway import diagnose, lokale_texte
+from smartheat_gateway import diagnose, lokale_texte, wlan_uebergabe
 from smartheat_gateway.anmeldung import Zugang
 from smartheat_gateway.diagnose import im_hotspot_netz, start_server
 from smartheat_gateway.wlan_uebergabe import LEERER_ZUSTAND, Ergebnis, HostZustand
@@ -187,6 +189,38 @@ def test_die_seite_gibt_es_auch_auf_deutsch(starten):
     assert lokale_texte.alle("de")["wlan.titel"] in _anfrage(port, "GET", "/wlan", sprache="de")[1]
 
 
+def test_ein_langsamer_scan_wird_abgewartet_statt_nach_der_verbindungsfrist_gekappt(starten, monkeypatch):
+    """Der Scan unter hostapd dauert bis 20 s, die Verbindungsfrist der Seite (Schutz gegen tropfende Clients) bleibt
+    kurz: nach dem Lesen der Anfrage gilt die Arbeitsfrist, der Client ist dann nicht mehr beteiligt."""
+    monkeypatch.setattr(diagnose, "VERBINDUNG_FRIST_SECONDS", 0.4)
+    monkeypatch.setattr(diagnose, "WLAN_ARBEIT_FRIST_SECONDS", 3.0)
+
+    class Langsam(FakeWlan):
+        def scan(self):
+            time.sleep(1.0)
+            return super().scan()
+
+    port = starten(Langsam())
+    status, text, _ = _anfrage(port, "GET", "/wlan")
+    assert status == 200 and "Haus" in text
+
+
+def test_die_arbeitsfrist_der_seite_deckt_den_scan_des_clients():
+    assert diagnose.WLAN_ARBEIT_FRIST_SECONDS > wlan_uebergabe.FRIST_SCAN_S
+    assert diagnose.VERBINDUNG_FRIST_SECONDS == 10.0  # die Schutzfrist gegen tropfende Clients bleibt unveraendert
+
+
+def test_ein_tropfender_client_wird_weiter_nach_der_verbindungsfrist_gekappt(starten, monkeypatch):
+    monkeypatch.setattr(diagnose, "VERBINDUNG_FRIST_SECONDS", 0.4)
+    monkeypatch.setattr(diagnose, "WLAN_ARBEIT_FRIST_SECONDS", 3.0)
+    port = starten(FakeWlan())
+    with socket.create_connection((HOST, port), timeout=3) as verbindung:
+        verbindung.sendall(b"GET /wlan HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # Kopf nie beendet
+        start = time.monotonic()
+        assert verbindung.recv(100) == b""
+        assert time.monotonic() - start < 2.0
+
+
 # --- POST /wlan ---
 
 def test_speichern_dann_verbinden_und_die_antwort_nennt_den_hotspot_hinweis(starten, caplog):
@@ -234,6 +268,18 @@ def test_ein_unbekannter_grund_wird_nie_roh_ausgegeben(starten):
 def test_das_ergebnis_zeigt_den_hinweis_dass_der_hotspot_kurz_zugeht(starten):
     port = starten(FakeWlan())
     assert _text("en", "wlan.ergebnis.hotspot") in _post(port)[1]
+
+
+def test_nach_angenommenem_verbinden_steht_der_wechsel_ins_heim_wlan_und_der_rueckweg_im_text(starten):
+    port = starten(FakeWlan())
+    text = html.unescape(_anfrage(port, "POST", "/wlan", felder={"ssid": "Haus", "passwort": GEHEIM, "csrf": CSRF},
+                                  sprache="de")[1])
+    assert "wechselt" in text and "Heim-WLAN" in text and "öffnet" in text and "Grund" in text
+
+
+def test_der_text_zu_host_nicht_erreichbar_deckt_auch_einen_laufenden_versuch_ab():
+    assert "versuch" in lokale_texte.alle("de")["wlan.grund.host_nicht_erreichbar"].lower()
+    assert "attempt" in lokale_texte.alle("en")["wlan.grund.host_nicht_erreichbar"]
 
 
 @pytest.mark.parametrize("csrf", [None, "", "falsch", "ü"])

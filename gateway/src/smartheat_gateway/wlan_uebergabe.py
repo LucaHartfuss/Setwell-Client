@@ -27,7 +27,12 @@ ART_UEBERNAHME_FEHLER = "uebernahme_fehler"
 UEBERNAHME_GRUENDE = ("abgelehnt", "frist_abgelaufen")
 
 ANTWORT_MAX_BYTES = 64 * 1024  # 50 SSIDs zu je 32 Byte passen mit grosser Reserve
-FRIST_S = 5.0  # Verbindung, Senden und Antwort zusammen
+FRIST_KURZ_S = 5.0  # Verbindung, Senden und Antwort zusammen; der Host antwortet auf diese Arten sofort
+FRIST_SCAN_S = 25.0  # der Scan unter hostapd dauert bis 20 s (Host: BEFEHL_FRIST_S), dazu Reserve
+# Frist je Art. `verbinden` kehrt sofort zurueck (der Versuch laeuft danach im Host, bis ~90 s, und waehrenddessen bedient
+# er den Socket nicht): eine lange Frist dort liesse die Seite haengen, statt `host_nicht_erreichbar` zu zeigen.
+FRISTEN_S = {ART_SCAN: FRIST_SCAN_S, ART_SPEICHERN: FRIST_KURZ_S, ART_VERBINDEN: FRIST_KURZ_S,
+             ART_UEBERNAHME_FEHLER: FRIST_KURZ_S}
 HOST_NICHT_ERREICHBAR = "host_nicht_erreichbar"
 _GRUND_MAX = 64
 
@@ -89,9 +94,10 @@ def _antwort_lesen(zeile: bytes) -> Ergebnis | None:
 class WlanUebergabe:
     """Anfragen an den Host-Dienst; je Aufruf eine neue Verbindung, threadsicher, weil ohne gemeinsamen Zustand."""
 
-    def __init__(self, pfad: str | Path = STANDARD_PFAD, frist_s: float = FRIST_S) -> None:
+    def __init__(self, pfad: str | Path = STANDARD_PFAD, frist_s: float | None = None) -> None:
+        """`frist_s` (Tests) ersetzt die Frist je Art (`FRISTEN_S`) fuer alle Arten."""
         self._pfad = str(pfad)
-        self._frist = frist_s
+        self._frist_fest = frist_s
 
     def scan(self) -> Ergebnis:
         """Netzliste auffrischen; das Ergebnis traegt sie im Zustand."""
@@ -116,17 +122,18 @@ class WlanUebergabe:
             zeile = json.dumps(inhalt).encode("ascii") + b"\n"
             if len(zeile) > BEFEHL_MAX_BYTES:
                 return Ergebnis(False, "zu_gross", LEERER_ZUSTAND)
-            antwort = self._austauschen(zeile)
+            frist = self._frist_fest if self._frist_fest is not None else FRISTEN_S[inhalt["art"]]
+            antwort = self._austauschen(zeile, frist)
             ergebnis = _antwort_lesen(antwort) if antwort is not None else None
             return ergebnis if ergebnis is not None else _nicht_erreichbar("Antwort fehlt oder ist ungueltig")
         except Exception as fehler:  # OSError und alles andere: nie nach oben (Geraeteseite, Takt der Anzeige); nur die Art
             return _nicht_erreichbar(type(fehler).__name__)
 
-    def _austauschen(self, zeile: bytes) -> bytes | None:
+    def _austauschen(self, zeile: bytes, frist: float) -> bytes | None:
         """Sendet die Zeile und liest die Antwortzeile; None bei Frist, Abbruch, fehlendem Zeilenende oder Ueberlaenge."""
-        ende = time.monotonic() + self._frist
+        ende = time.monotonic() + frist
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as verbindung:
-            verbindung.settimeout(self._frist)
+            verbindung.settimeout(frist)
             verbindung.connect(self._pfad)
             verbindung.sendall(zeile)
             puffer = b""

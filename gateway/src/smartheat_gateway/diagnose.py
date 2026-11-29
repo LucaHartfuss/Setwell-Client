@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 10
 VERBINDUNG_FRIST_SECONDS = 10.0  # Lebensdauer einer Verbindung, auch wenn der Client tropft (Angreifer im LAN)
-SITZUNG_COOKIE = "shg_sitzung"
+WLAN_ARBEIT_FRIST_SECONDS = 40.0  # Lebensdauer einer WLAN-Anfrage nach dem Lesen: Scan 25 s, Speichern plus Verbinden 10 s, Reserve
+SITZUNG_COOKIE ="shg_sitzung"
 SITZUNG_ATTRIBUTE = "HttpOnly; SameSite=Strict; Path=/; Max-Age=3600"
 ANMELDUNG_MAX_BYTES = 256  # Koerper des Anmeldeformulars; groesser wird nicht gelesen
 LAENGE_STELLEN_MAX = len(str(ANMELDUNG_MAX_BYTES))  # mehr Ziffern ergeben ohnehin mehr als 256 (und kein int() ueber 4300 Stellen)
@@ -422,6 +423,7 @@ def start_server(
         raise ValueError("Die Diagnoseseite braucht einen Zugang (Anmeldung)")
     allowed = frozenset(hostnames)
     frist = VERBINDUNG_FRIST_SECONDS
+    arbeit_frist = WLAN_ARBEIT_FRIST_SECONDS
     wlan_sperre = threading.Lock()  # ein Kandidat je Zeit: speichern und verbinden zweier Anfragen mischen sich nicht
 
     class Handler(BaseHTTPRequestHandler):
@@ -439,6 +441,15 @@ def start_server(
         def finish(self):
             self._uhr.cancel()
             super().finish()
+
+        def _arbeitsfrist(self) -> None:
+            """Ersetzt die Verbindungsuhr durch die Arbeitsfrist der WLAN-Wege. Nur aufrufen, wenn die Anfrage vollstaendig
+            gelesen und Sitzung, Hotspot-Netz (und beim POST Token und Origin) geprueft sind: dann haengt die Dauer nur noch
+            am Host (Scan bis 20 s), nicht mehr am Client. Vor dem Lesen bleibt die kurze Frist gegen tropfende Clients."""
+            self._uhr.cancel()
+            self._uhr = threading.Timer(arbeit_frist, self._abbrechen)
+            self._uhr.daemon = True
+            self._uhr.start()
 
         def _abbrechen(self):
             with contextlib.suppress(OSError):  # schon geschlossen
@@ -660,6 +671,7 @@ def start_server(
             if wlan is None:
                 self._answer(404)
                 return
+            self._arbeitsfrist()
             ergebnis = wlan.scan()
             self._seite(200, render_wlan(ergebnis, zugang.sitzungen.csrf(self._sitzung()) or "", self._sprache()))
 
@@ -673,6 +685,7 @@ def start_server(
             if len(ssid) != 1 or len(passwort) != 1:
                 self._answer(400)
                 return
+            self._arbeitsfrist()
             with wlan_sperre:
                 ergebnis = wlan.speichern(ssid[0], passwort[0])
                 if ergebnis.ok:

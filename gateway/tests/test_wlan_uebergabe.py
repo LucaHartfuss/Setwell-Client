@@ -3,6 +3,7 @@ nie das Passwort im Log oder im Ergebnis. Die Gegenstelle ist hier ein kleiner T
 kurzen Verzeichnis unter TMPDIR); der Vertrag mit dem echten Host-Server steht in host/tests/test_vertrag_im_host.py."""
 import json
 import logging
+import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,42 @@ def test_verbinden_und_uebernahme_fehler(ordner, wlan_host):
     assert c.uebernahme_fehler("abgelehnt").ok is True
     assert [json.loads(a) for a in s.anfragen] == [{"art": "verbinden"},
                                                    {"art": "uebernahme_fehler", "grund": "abgelehnt"}]
+
+
+def test_scan_wartet_auf_einen_host_der_sechs_sekunden_braucht(ordner, wlan_host):
+    """Der Scan unter hostapd dauert bis zu 20 s; die Standardfrist muss ihn abwarten (kein `frist_s` uebersteuert)."""
+    antwort = gut()
+
+    def langsam(zeile):
+        time.sleep(6.0)
+        return antwort(zeile)
+
+    wlan_host(langsam)
+    ergebnis = WlanUebergabe(pfad=ordner / "w.sock").scan()
+    assert ergebnis.ok is True and ergebnis.zustand.netze == ("Eins", "Zwei")
+
+
+def test_die_fristen_je_art_decken_den_scan_und_halten_den_rest_kurz():
+    assert wlan_uebergabe.FRIST_SCAN_S >= 25.0
+    for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN, wlan_uebergabe.ART_UEBERNAHME_FEHLER):
+        assert wlan_uebergabe.FRISTEN_S[art] <= 5.0
+    assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_SCAN] == wlan_uebergabe.FRIST_SCAN_S
+
+
+def test_verbinden_kehrt_sofort_zurueck_und_haengt_nicht_am_versuch(ordner, wlan_host):
+    """Der Host antwortet auf `verbinden` sofort; der Client wartet nicht auf den Versuch (bis ~90 s)."""
+    wlan_host(gut())
+    start = time.monotonic()
+    assert WlanUebergabe(pfad=ordner / "w.sock").verbinden().ok is True
+    assert time.monotonic() - start < 1.0
+
+
+def test_verbinden_gibt_bei_einem_nicht_antwortenden_host_nach_der_kurzen_frist_auf(ordner, wlan_host):
+    """Der Host bedient den Socket waehrend eines Versuchs nicht: die kurze Frist, nicht die des Scans."""
+    wlan_host(None, warten=True)
+    start = time.monotonic()
+    _unerreichbar(WlanUebergabe(pfad=ordner / "w.sock").verbinden())
+    assert time.monotonic() - start < wlan_uebergabe.FRIST_SCAN_S - 5.0
 
 
 def test_ein_unbekannter_grund_geht_nicht_an_den_host(ordner, wlan_host):

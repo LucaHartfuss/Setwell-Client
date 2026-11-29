@@ -66,8 +66,8 @@
     "wlan.verbindungsfehler.passwort_falsch": "Das Passwort war falsch.",
     "wlan.verbindungsfehler.netz_fehlt": "Das Netz wurde nicht gefunden.",
     "wlan.verbindungsfehler.unbekannt": "Die Verbindung ist fehlgeschlagen.",
-    "wlan.ergebnis.ok": "Das Gerät verbindet sich jetzt mit dem gewählten WLAN.",
-    "wlan.ergebnis.hotspot": "Dabei geht das Einrichtungs-WLAN des Geräts kurz zu und Ihre Verbindung dazu bricht ab. Verbinden Sie Ihr Telefon danach wieder mit Ihrem Haus-WLAN. Gelingt der Versuch nicht, öffnet das Gerät das Einrichtungs-WLAN erneut und zeigt hier den Grund. Dieses Fenster kann geschlossen werden.",
+    "wlan.ergebnis.ok": "Das Gerät wechselt jetzt in Ihr Heim-WLAN.",
+    "wlan.ergebnis.hotspot": "Dabei geht das Einrichtungs-WLAN des Geräts zu und Ihre Verbindung dazu bricht ab; das kann bis zu zwei Minuten dauern. Verbinden Sie Ihr Telefon danach wieder mit Ihrem Haus-WLAN. Klappt der Wechsel nicht, öffnet das Gerät das Einrichtungs-WLAN erneut und nennt den Grund auf der WLAN-Seite. Dieses Fenster kann geschlossen werden.",
     "wlan.ergebnis.fehler": "Das WLAN konnte nicht übernommen werden.",
     "wlan.grund.anfrage_ungueltig": "Die Anfrage war ungültig.",
     "wlan.grund.zu_gross": "Die Eingabe ist zu lang.",
@@ -79,7 +79,7 @@
     "wlan.grund.kein_kandidat": "Es ist kein Netz vorgemerkt. Bitte zuerst Netz und Passwort senden.",
     "wlan.grund.grund_ungueltig": "Die Anfrage war ungültig.",
     "wlan.grund.funk_fehler": "Der Funk des Geräts antwortet nicht.",
-    "wlan.grund.host_nicht_erreichbar": "Der Dienst des Geräts für das WLAN antwortet nicht.",
+    "wlan.grund.host_nicht_erreichbar": "Der Dienst des Geräts für das WLAN antwortet gerade nicht. Läuft ein Verbindungsversuch, dauert er bis zu zwei Minuten: bitte abwarten und die Seite danach neu laden.",
     "wlan.grund.unbekannt": "Das WLAN konnte nicht übernommen werden."
   },
   "en": {
@@ -149,8 +149,8 @@
     "wlan.verbindungsfehler.passwort_falsch": "The password was wrong.",
     "wlan.verbindungsfehler.netz_fehlt": "The network was not found.",
     "wlan.verbindungsfehler.unbekannt": "The connection failed.",
-    "wlan.ergebnis.ok": "The device is now connecting to the chosen Wi-Fi.",
-    "wlan.ergebnis.hotspot": "The device's setup Wi-Fi closes briefly while it tries, so your connection to it drops. Afterwards reconnect your phone to your home Wi-Fi. If the attempt fails, the device opens its setup Wi-Fi again and shows the reason here. This window can be closed.",
+    "wlan.ergebnis.ok": "The device is now switching to your home Wi-Fi.",
+    "wlan.ergebnis.hotspot": "The device's setup Wi-Fi closes while it tries, so your connection to it drops; this can take up to two minutes. Afterwards reconnect your phone to your home Wi-Fi. If the switch fails, the device opens its setup Wi-Fi again and shows the reason on the Wi-Fi page. This window can be closed.",
     "wlan.ergebnis.fehler": "The Wi-Fi could not be applied.",
     "wlan.grund.anfrage_ungueltig": "The request was invalid.",
     "wlan.grund.zu_gross": "The input is too long.",
@@ -162,7 +162,7 @@
     "wlan.grund.kein_kandidat": "No network is pending. Please send network and password first.",
     "wlan.grund.grund_ungueltig": "The request was invalid.",
     "wlan.grund.funk_fehler": "The device's radio does not respond.",
-    "wlan.grund.host_nicht_erreichbar": "The device's Wi-Fi service does not respond.",
+    "wlan.grund.host_nicht_erreichbar": "The device's Wi-Fi service is not responding right now. If a connection attempt is running, it takes up to two minutes: please wait and reload the page afterwards.",
     "wlan.grund.unbekannt": "The Wi-Fi could not be applied."
   }
 }
