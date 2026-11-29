@@ -109,6 +109,7 @@ class Dienst:
         self._led_stand = None
 
     def takt(self) -> None:
+        self._uebergabe.versuch_ausfuehren()  # ein angenommenes "verbinden": synchron, hier und nicht im Socket-Handler
         kabel, drahtlos = self._adressen()
         eingabe = wlan.Eingabe(
             sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),

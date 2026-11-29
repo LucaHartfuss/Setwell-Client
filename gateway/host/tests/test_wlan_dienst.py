@@ -40,6 +40,8 @@ class FunkAttrappe:
         self.schliessen_aufrufe = 0
         self.iwd_laeuft = True
         self.verbinden_fehler = None
+        self.verbinden_ergebnis = wlan.VERSUCH_ERFOLG
+        self.verbinden_aufrufe = 0
         self.profile = []
         self.wlan_adresse = False
 
@@ -75,8 +77,9 @@ class FunkAttrappe:
         self.offen = False  # wie die echte Anbindung: der Versuch schliesst den Hotspot
         if self.verbinden_fehler is not None:
             raise self.verbinden_fehler
-        self.ergebnis = wlan.VERSUCH_ERFOLG
-        self.wlan_adresse = True
+        self.verbinden_aufrufe += 1
+        self.ergebnis = self.verbinden_ergebnis
+        self.wlan_adresse = self.verbinden_ergebnis == wlan.VERSUCH_ERFOLG
 
     def profil_ersetzen(self, ssid, passwort):
         self.profile.append((ssid, passwort))
@@ -184,7 +187,9 @@ def test_erfolg_schliesst_den_hotspot_und_ersetzt_das_profil(welt):
     assert welt.anfrage(art="scan")["ok"]
     assert welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)["ok"]
     assert welt.anfrage(art="verbinden")["ok"]
+    assert welt.funk.verbinden_aufrufe == 0  # die Antwort kommt vor dem Funk-Versuch
     welt.weiter(1)
+    assert welt.funk.verbinden_aufrufe == 1
     assert not welt.funk.offen
     assert welt.funk.profile == [(SSID, PASSWORT)]
     assert len(welt.funk.oeffnen_aufrufe) == 1
@@ -194,24 +199,31 @@ def test_erfolg_schliesst_den_hotspot_und_ersetzt_das_profil(welt):
 
 def test_fehlschlag_oeffnet_den_hotspot_wieder(welt):
     hotspot_oeffnen(welt)
-    welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)
-    welt.anfrage(art="verbinden")
-    welt.funk.ergebnis = wlan.VERSUCH_PASSWORT_FALSCH
-    welt.funk.wlan_adresse = False
+    welt.funk.verbinden_ergebnis = wlan.VERSUCH_PASSWORT_FALSCH
+    assert welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)["ok"]
+    assert welt.anfrage(art="verbinden")["ok"]
     welt.weiter(1)
+    assert welt.funk.verbinden_aufrufe == 1
     assert welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 2
     assert welt.funk.profile == []
-    assert welt.anfrage(art="scan")["zustand"]["verbindungsfehler"] == wlan.VERSUCH_PASSWORT_FALSCH
+    # Der erste Takt nach dem Versuch beendet ihn: Fenster offen, Grund im Zustand, ein neuer Versuch ist moeglich.
+    antwort = welt.anfrage(art="scan")
+    assert antwort["ok"] and antwort["zustand"]["verbindungsfehler"] == wlan.VERSUCH_PASSWORT_FALSCH
+    welt.funk.verbinden_ergebnis = wlan.VERSUCH_ERFOLG
+    assert welt.anfrage(art="verbinden")["ok"]
+    welt.weiter(1)
+    assert welt.funk.verbinden_aufrufe == 2 and welt.funk.profile == [(SSID, PASSWORT)]
+    assert not welt.funk.offen
 
 
 def test_oserror_bei_verbinden_oeffnet_den_hotspot_neu(welt):
     hotspot_oeffnen(welt)
     welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)
     welt.funk.verbinden_fehler = OSError("kaputt")
-    assert welt.anfrage(art="verbinden")["grund"] == "funk_fehler"
-    assert not welt.funk.offen
+    assert welt.anfrage(art="verbinden")["ok"]  # der Fehler erscheint nicht als Antwort, sondern im Zustand des Takts
     welt.weiter(1)
     assert welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 2
+    assert welt.anfrage(art="scan")["ok"]  # das Fenster ist wieder offen
 
 
 def test_toter_hostapd_oeffnet_den_hotspot_neu(welt):

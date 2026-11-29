@@ -107,7 +107,8 @@ class Uebergabe:
         self._versuch: tuple[str, str] | None = None  # das Paar des laufenden Versuchs; nur es wird Profil
         self._entscheidung: wlan.Entscheidung | None = None
         self._fenster = False
-        self._versuch_gestartet = False  # "verbinden" angenommen, die Zeitsteuerung hat den Hotspot noch nicht verlassen
+        self._ausstehend: tuple[str, str] | None = None  # "verbinden" angenommen, der Takt des Dienstes fuehrt es aus
+        self._versuch_gestartet = False  # angenommen, aber der erste Takt danach hat noch nicht gemeldet
         self._speichern_zaehler = 0
         self._uebernahme_fehler: str | None = None
 
@@ -116,14 +117,13 @@ class Uebergabe:
         das Ersetzen des Profils nach Erfolg."""
         hotspot = entscheidung.funk == wlan.FUNK_HOTSPOT
         vorher = self._entscheidung.funk if self._entscheidung is not None else None
-        if not hotspot:
-            self._versuch_gestartet = False
-        elif vorher != wlan.FUNK_HOTSPOT:  # nur der Uebergang oeffnet ein neues Fenster samt Zaehler
+        # Der Dienst fuehrt den Versuch (`versuch_ausfuehren`) im selben Takt vor dieser Meldung aus: der erste Takt nach
+        # "verbinden" traegt also schon das Ergebnis und beendet den Versuch.
+        beendet, self._versuch_gestartet = self._versuch_gestartet, False
+        if hotspot and (vorher != wlan.FUNK_HOTSPOT or beendet):  # neues Fenster samt Zaehler
             self._speichern_zaehler = 0
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
-        # Nach "verbinden" bleibt das Fenster zu, bis die Zeitsteuerung den Hotspot verlassen hat (der Versuch kommt
-        # dort erst im naechsten Takt an).
-        self._fenster = hotspot and not self._versuch_gestartet
+        self._fenster = hotspot
         self._entscheidung = entscheidung
         if entscheidung.profil_ersetzen and self._versuch is not None:
             # Nur das Paar des Versuchs, der gerade gelungen ist, nie ein spaeter gespeicherter Kandidat.
@@ -219,13 +219,24 @@ class Uebergabe:
             return "kein_fenster"
         if self._kandidat is None:
             return "kein_kandidat"
-        try:
-            self._funk.verbinden(*self._kandidat)
-        except OSError:
-            return "funk_fehler"
-        self._versuch = self._kandidat
-        self._fenster, self._versuch_gestartet = False, True  # kein zweiter Versuch, bis der Hotspot neu oeffnet
+        # Der Funk-Versuch dauert bis zu 90 s: nie im Socket-Handler, sonst laeuft die Frist des Containers ab. Der Takt des
+        # Dienstes fuehrt ihn aus (`versuch_ausfuehren`); bis zu dessen Meldung bleibt das Fenster zu (kein zweiter Versuch).
+        self._ausstehend = self._kandidat
+        self._fenster, self._versuch_gestartet = False, True
         return None
+
+    def versuch_ausfuehren(self) -> None:
+        """Fuehrt einen angenommenen Verbindungsversuch aus (Aufruf des Dienstes am Anfang des Takts, nicht im Socket-Handler).
+        Ein Funk-Fehler ist hier nur ein Log-Eintrag: die Meldung des Takts oeffnet das Fenster wieder."""
+        if self._ausstehend is None:
+            return
+        paar, self._ausstehend = self._ausstehend, None
+        try:
+            self._funk.verbinden(*paar)
+        except (OSError, ValueError) as fehler:
+            log.error("Verbindungsversuch nicht moeglich: %s", type(fehler).__name__)
+            return
+        self._versuch = paar
 
     def _uebernahme_fehler_melden(self, anfrage: dict) -> str | None:
         grund = anfrage.get("grund")
