@@ -134,6 +134,8 @@ class Uebergabe:
             self._speichern_zaehler = 0
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
         self._fenster = hotspot
+        if not hotspot or beendet:
+            self._kandidat = None  # Fenster zu oder Versuch vorbei (auch gescheitert): das Passwort bleibt nicht im Speicher
         self._entscheidung = entscheidung
         if entscheidung.profil_ersetzen:
             self._funk_fehler = False
@@ -212,8 +214,12 @@ class Uebergabe:
     def _nur_zustand(self, _anfrage: dict) -> str | None:
         return None
 
+    def _fenster_nutzbar(self) -> bool:
+        """Das Fenster ist laut Zeitsteuerung offen und der Hotspot ist jetzt wirklich offen."""
+        return self._fenster and self._hotspot_ist() is True
+
     def _scan(self, _anfrage: dict) -> str | None:
-        if not self._fenster:
+        if not self._fenster_nutzbar():
             return "kein_fenster"
         try:
             gefunden = self._funk.scan()
@@ -229,7 +235,7 @@ class Uebergabe:
         return None
 
     def _speichern(self, anfrage: dict) -> str | None:
-        if not self._fenster:
+        if not self._fenster_nutzbar():
             return "kein_fenster"
         if self._speichern_zaehler >= SPEICHERN_JE_FENSTER:
             return "zu_viele_anfragen"
@@ -242,7 +248,7 @@ class Uebergabe:
         return None
 
     def _verbinden(self, _anfrage: dict) -> str | None:
-        if not self._fenster:
+        if not self._fenster_nutzbar():
             return "kein_fenster"
         if self._kandidat is None:
             return "kein_kandidat"

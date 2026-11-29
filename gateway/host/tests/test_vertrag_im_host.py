@@ -192,6 +192,7 @@ def test_der_wlan_client_spricht_mit_dem_echten_host_server():
 
     funk = Funk()
     uebergabe = Uebergabe(funk)
+    uebergabe.hotspot_ist_quelle(lambda: True)
     uebergabe.entscheidung_melden(wlan.Entscheidung(wlan.FUNK_HOTSPOT, "Grund"))
     ordner = Path(tempfile.mkdtemp(prefix="w"))  # kurz genug fuer AF_UNIX
     server = UebergabeServer(ordner / "w.sock", uebergabe, erlaubte_uid=os.getuid(), lese_frist_s=1.0)
@@ -207,7 +208,7 @@ def test_der_wlan_client_spricht_mit_dem_echten_host_server():
     try:
         client = WlanUebergabe(pfad=ordner / "w.sock", frist_s=2.0)
         scan = client.scan()
-        assert scan.ok and scan.zustand == HostZustand(("Eins", "Zwei"), wlan.FUNK_HOTSPOT, None, False, False)
+        assert scan.ok and scan.zustand == HostZustand(("Eins", "Zwei"), wlan.FUNK_HOTSPOT, None, False, True)
         assert client.verbinden().grund == "kein_kandidat"  # eine Ablehnung des Hosts kommt mit ihrem Grund an
         speichern = client.speichern("Heimnetz", "geheimes-passwort-123")
         assert speichern.ok and speichern.zustand.kandidat is True

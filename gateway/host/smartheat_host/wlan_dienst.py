@@ -23,7 +23,7 @@ from smartheat_core import dateien
 
 from smartheat_host import waechter, werk, wlan
 from smartheat_host.updater import State
-from smartheat_host.wlan_funk import IWD_ORDNER, SCHNITTSTELLE, FunkAnbindung, Laeufer, SystemLaeufer
+from smartheat_host.wlan_funk import IWD_ORDNER, SCHNITTSTELLE, FunkAnbindung, Laeufer, SchliessenOffen, SystemLaeufer
 from smartheat_host.wlan_uebergabe import STANDARD_PFAD, Uebergabe, UebergabeServer
 
 log = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ class Dienst:
         self._zustand = wlan.Zustand()
         self._pause_bis: float | None = None
         self._schliessen_offen = False  # das letzte Schliessen blieb unvollstaendig
+        self._schliessen_pause_bis: float | None = None  # bis dahin wiederholt der Takt ein misslungenes Schliessen nicht
         self._letzter_grund: tuple[str, str] | None = None
         self._led_stand: bool | None = None
         self._led_zeit = 0.0
@@ -161,8 +162,11 @@ class Dienst:
                 # einer Annahme ueber das Oeffnen und Schliessen haengt (ein nft-Aufruf je Oeffnen)
                 self._tabelle_ok = (self._funk.hotspot_offen and self._funk.hotspot_lebt()
                                     and self._funk.hotspot_tabelle_da())
-        elif self._funk.hotspot_offen or self._schliessen_offen:
+        elif ((self._funk.hotspot_offen or self._schliessen_offen)
+              and (self._schliessen_pause_bis is None or self._uhr() >= self._schliessen_pause_bis)):
             self._schliessen()
+            # ein Schliessen, das nicht gelingt, nicht alle 2 s wiederholen (nft, networkd, Adresse, iwd)
+            self._schliessen_pause_bis = None if not self._schliessen_offen else self._uhr() + OEFFNEN_PAUSE_S
         self._led_schreiben()
 
     # --- Funk ---
@@ -183,9 +187,12 @@ class Dienst:
         except (OSError, ValueError, KeyError, TypeError) as fehler:
             self._pause_bis = jetzt + OEFFNEN_PAUSE_S
             log.warning("Hotspot nicht geoeffnet, naechster Versuch nach der Pause: %s", type(fehler).__name__)
+            if isinstance(fehler, SchliessenOffen):
+                self._schliessen_offen = True  # auch das Aufraeumen scheiterte: Soll Client schliesst erneut (iwd starten)
             return
         self._pause_bis = None
         self._schliessen_offen = False
+        self._schliessen_pause_bis = None
 
     def _schliessen(self) -> None:
         try:

@@ -13,6 +13,7 @@ from smartheat_host.wlan_funk import (
     NFT_HOTSPOT_DATEI,
     FunkAnbindung,
     Kindprozess,
+    SchliessenOffen,
     SystemLaeufer,
     profil_dateiname,
 )
@@ -27,7 +28,9 @@ NFT_LOESCHEN = ("ausfuehren", "nft", "delete", "table", "inet", "smartheat_hotsp
 IWD_START = ("ausfuehren", "systemctl", "start", "iwd")
 GEHEIM = (PASSWORT, PMK)
 HOTSPOT_ADRESSE_ABFRAGE = ("ip", "-4", "-o", "addr", "show", "dev", "wlan0", "to", "10.213.47.1")
-HOTSPOT_ADRESSE_DA = "3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\n"
+ADRESSE_ENTFERNEN = ("ausfuehren", "ip", "addr", "del", "10.213.47.1/24", "dev", "wlan0")
+RELOAD = ("ausfuehren", "networkctl", "reload")
+HOTSPOT_ADRESSE_DA ="3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\n"
 GET_NETWORKS_ABFRAGE = ("iwctl", "station", "wlan0", "get-networks")
 
 
@@ -314,8 +317,9 @@ def test_schliessen_raeumt_auf_und_startet_iwd(funk, laeufer, verlauf, pfade):
     assert not (pfade["arbeitsordner"] / "hostapd.conf").exists()
     assert not (pfade["arbeitsordner"] / "dnsmasq.conf").exists()
     assert not pfade["networkd_datei"].exists()
-    assert verlauf == [("beenden", "dnsmasq"), ("beenden", "hostapd"), NFT_LOESCHEN, ("ausfuehren", "networkctl", "reload"),
-                       ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0"), IWD_START]
+    assert [v for v in verlauf if "show" not in v] == [
+        ("beenden", "dnsmasq"), ("beenden", "hostapd"), NFT_LOESCHEN, RELOAD, ADRESSE_ENTFERNEN, IWD_START]
+    assert not any("flush" in v for v in verlauf)
     assert not funk.hotspot_offen
 
 
@@ -412,8 +416,45 @@ def test_schliessen_arbeitet_alle_schritte_ab_und_meldet_den_fehler(funk, laeufe
         funk.hotspot_schliessen()
     assert not pfade["networkd_datei"].exists()
     assert ("ausfuehren", "systemctl", "start", "iwd") in verlauf
-    assert ("ausfuehren", "ip", "addr", "flush", "dev", "wlan0") in verlauf
+    assert ADRESSE_ENTFERNEN in verlauf
     assert not funk.hotspot_offen
+
+
+def test_aufraeumen_ohne_altlast_laesst_die_client_adresse_in_ruhe(funk, laeufer, verlauf):
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")  # am Funk steht nur die Adresse des Heim-WLANs
+    assert funk.hotspot_schliessen_still()
+    assert RELOAD not in verlauf and ADRESSE_ENTFERNEN not in verlauf
+    assert not any("flush" in v for v in verlauf)
+    assert NFT_LOESCHEN in verlauf and IWD_START in verlauf  # Prozesse, Tabelle und iwd wie bisher
+
+
+def test_aufraeumen_mit_altlast_der_networkd_datei_laedt_neu_und_laesst_die_adresse_stehen(funk, laeufer, verlauf, pfade):
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")
+    pfade["networkd_datei"].parent.mkdir(parents=True)
+    pfade["networkd_datei"].write_text("[Match]\n")
+    assert funk.hotspot_schliessen_still()
+    assert not pfade["networkd_datei"].exists()
+    assert RELOAD in verlauf and ADRESSE_ENTFERNEN not in verlauf
+
+
+def test_aufraeumen_mit_altlast_der_hotspot_adresse_entfernt_nur_diese(funk, verlauf):
+    assert funk.hotspot_schliessen_still()  # die Attrappe meldet die Hotspot-Adresse an wlan0
+    assert ADRESSE_ENTFERNEN in verlauf
+    assert not any("flush" in v for v in verlauf)
+
+
+def test_scheitert_das_aufraeumen_im_oeffnen_ist_der_fehler_ein_offenes_schliessen(funk, laeufer):
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")  # das Oeffnen scheitert an der Adresse
+    laeufer.antwort_setzen("systemctl", "start", "iwd", rc=1)
+    with pytest.raises(SchliessenOffen):
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+
+
+def test_gelingt_das_aufraeumen_im_oeffnen_ist_der_fehler_kein_offenes_schliessen(funk, laeufer):
+    laeufer.antwort_setzen(*HOTSPOT_ADRESSE_ABFRAGE, ausgabe="")
+    with pytest.raises(OSError) as fehler:
+        funk.hotspot_oeffnen(WERK_SSID, PMK)
+    assert not isinstance(fehler.value, SchliessenOffen)
 
 
 # --- Hotspot-Tabelle der Firewall ---

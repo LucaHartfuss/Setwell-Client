@@ -62,6 +62,7 @@ def funk():
 @pytest.fixture
 def uebergabe(funk):
     u = Uebergabe(funk)
+    u.hotspot_ist_quelle(lambda: True)  # der Hotspot ist wirklich offen
     u.entscheidung_melden(entscheidung())
     return u
 
@@ -134,7 +135,7 @@ def test_scan_liefert_netzliste_und_zustand(uebergabe, funk):
     antwort = anfrage(uebergabe, art="scan")
     assert antwort["ok"] is True and "grund" not in antwort
     assert antwort["zustand"] == {"netze": ["Eins", "Zwei"], "funk": "hotspot", "verbindungsfehler": None,
-                                  "kandidat": False, "hotspot_aktiv": False}
+                                  "kandidat": False, "hotspot_aktiv": True}
     assert funk.aufrufe == ["scan"]
 
 
@@ -152,8 +153,9 @@ def test_zustand_antwortet_ohne_offenes_fenster_mit_dem_funk_und_ruehrt_den_funk
 def test_scan_bereinigt_die_netzliste(funk):
     funk.netze = ["gut", "gut", "", "x" * 33, "tab\t", "ä" * 16, 7, "z"] + [f"n{i}" for i in range(100)]
     u = Uebergabe(funk)
+    u.hotspot_ist_quelle(lambda: True)
     u.entscheidung_melden(entscheidung())
-    netze = anfrage(u, art="scan")["zustand"]["netze"]
+    netze =anfrage(u, art="scan")["zustand"]["netze"]
     assert netze[:3] == ["gut", "ä" * 16, "z"] and len(netze) == wlan_uebergabe.NETZE_MAX
 
 
@@ -255,6 +257,7 @@ def test_ein_neuer_versuch_loescht_den_funk_fehler(uebergabe, funk):
     _scheitern_lassen(uebergabe, funk)
     uebergabe.entscheidung_melden(entscheidung())
     funk.verbinden_fehler = None
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)  # der Kandidat des Fehlschlags ist verworfen
     assert anfrage(uebergabe, art="verbinden")["zustand"]["verbindungsfehler"] is None
     uebergabe.versuch_ausfuehren()
     uebergabe.entscheidung_melden(entscheidung())
@@ -272,11 +275,12 @@ def test_profil_wird_erst_nach_erfolg_ersetzt(uebergabe, funk):
     anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
     anfrage(uebergabe, art="verbinden")
     # Der Takt fuehrt den Versuch aus und meldet gleich den Fehlschlag (der Hotspot oeffnet neu): kein Ersetzen, der
-    # Kandidat bleibt fuer einen neuen Versuch
+    # Kandidat ist verworfen
     uebergabe.versuch_ausfuehren()
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_HOTSPOT, fehler=wlan.VERSUCH_PASSWORT_FALSCH))
     assert not any(a[0] == "profil_ersetzen" for a in funk.aufrufe if isinstance(a, tuple))
-    # Neuer Versuch mit demselben Kandidaten, Erfolg: jetzt wird das Profil ersetzt, der Kandidat ist danach weg
+    # Neuer Versuch mit neu gespeichertem Kandidaten, Erfolg: jetzt wird das Profil ersetzt, der Kandidat ist danach weg
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
     assert anfrage(uebergabe, art="verbinden")["ok"] is True
     uebergabe.versuch_ausfuehren()
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
@@ -372,7 +376,7 @@ def test_nach_verbinden_bleibt_das_fenster_zu_bis_der_takt_den_versuch_beendet(u
     assert anfrage(uebergabe, art="verbinden")["grund"] == "kein_fenster"
     assert sum(1 for a in funk.aufrufe if a[0] == "verbinden") == 1
     # Der erste Takt danach meldet den Fehlschlag (Hotspot, vorher schon Hotspot): neues Fenster mit neuem Zaehler,
-    # der Kandidat bleibt.
+    # der Kandidat ist verworfen und wird neu gespeichert.
     uebergabe.entscheidung_melden(entscheidung(fehler=wlan.VERSUCH_PASSWORT_FALSCH))
     assert anfrage(uebergabe, art="scan")["ok"] is True
     assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["ok"] is True
@@ -637,6 +641,45 @@ def test_socket_kein_geheimnis_im_log(server, caplog):
     austausch(server, ("{" + SSID + PASSWORT + "\n").encode())
     for geheim in (SSID, PASSWORT):
         assert geheim not in caplog.text
+
+
+def test_fenster_ohne_offenen_hotspot_lehnt_scan_speichern_und_verbinden_ab(funk):
+    u = Uebergabe(funk)
+    u.hotspot_ist_quelle(lambda: False)  # das Soll ist Hotspot, das Ist nicht
+    u.entscheidung_melden(entscheidung())
+    for art in ("scan", "speichern", "verbinden"):
+        antwort = anfrage(u, art=art, ssid=SSID, passwort=PASSWORT)
+        assert antwort["ok"] is False and antwort["grund"] == "kein_fenster"
+    assert antwort["zustand"]["kandidat"] is False and funk.aufrufe == []
+    u.hotspot_ist_quelle(lambda: True)
+    assert anfrage(u, art="scan")["ok"] is True
+
+
+def test_der_kandidat_faellt_mit_dem_ende_des_fensters(uebergabe):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    assert anfrage(uebergabe, art="zustand")["zustand"]["kandidat"] is True
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    assert anfrage(uebergabe, art="zustand")["zustand"]["kandidat"] is False
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="verbinden")["grund"] == "kein_kandidat"
+
+
+def test_der_kandidat_faellt_nach_einem_fehlschlag(uebergabe, funk):
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung(fehler=wlan.VERSUCH_PASSWORT_FALSCH))
+    assert anfrage(uebergabe, art="zustand")["zustand"]["kandidat"] is False
+    assert anfrage(uebergabe, art="verbinden")["grund"] == "kein_kandidat"
+
+
+def test_der_kandidat_faellt_nach_einem_funk_fehler_des_versuchs(uebergabe, funk):
+    funk.verbinden_fehler = OSError("kein Funk")
+    anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="zustand")["zustand"]["kandidat"] is False
 
 
 def test_hotspot_aktiv_fragt_die_quelle_bei_jeder_antwort_und_ist_ohne_quelle_falsch(funk):

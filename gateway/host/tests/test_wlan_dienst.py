@@ -17,7 +17,7 @@ from smartheat_host.wlan_dienst import (
     probestart_laeuft,
     profil_gespeichert,
 )
-from smartheat_host.wlan_funk import ARBEITSORDNER
+from smartheat_host.wlan_funk import ARBEITSORDNER, SchliessenOffen
 from smartheat_host.wlan_uebergabe import STANDARD_PFAD, Uebergabe
 
 SSID = "Heimnetz Mueller"
@@ -245,6 +245,8 @@ def test_fehlschlag_oeffnet_den_hotspot_wieder(welt):
     antwort = welt.anfrage(art="scan")
     assert antwort["ok"] and antwort["zustand"]["verbindungsfehler"] == wlan.VERSUCH_PASSWORT_FALSCH
     welt.funk.verbinden_ergebnis = wlan.VERSUCH_ERFOLG
+    assert welt.anfrage(art="verbinden")["grund"] == "kein_kandidat"  # der Kandidat des Fehlschlags ist verworfen
+    assert welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)["ok"]
     assert welt.anfrage(art="verbinden")["ok"]
     welt.weiter(1)
     assert welt.funk.verbinden_aufrufe == 2 and welt.funk.profile == [(SSID, PASSWORT)]
@@ -286,13 +288,46 @@ def test_gescheitertes_schliessen_startet_kein_client_und_wird_wiederholt(welt):
     welt.kabel = ["192.168.1.5/24"]
     welt.weiter(1)
     assert not welt.funk.iwd_laeuft
-    welt.weiter(1)  # die Prozesse sind weg, aber der Rest scheiterte: es bleibt Aufgabe, nicht vergessen
+    welt.weiter(OEFFNEN_PAUSE_S)  # die Prozesse sind weg, aber der Rest scheiterte: es bleibt Aufgabe, nicht vergessen
     assert welt.funk.schliessen_aufrufe == 2 and not welt.funk.iwd_laeuft
     welt.funk.schliessen_ok = True
-    welt.weiter(1)
+    welt.weiter(OEFFNEN_PAUSE_S)
     assert welt.funk.schliessen_aufrufe == 3 and welt.funk.iwd_laeuft
-    welt.weiter(1)
+    welt.weiter(OEFFNEN_PAUSE_S)
     assert welt.funk.schliessen_aufrufe == 3  # erledigt
+
+
+def test_das_wiederholte_schliessen_wartet_eine_pause(welt):
+    hotspot_oeffnen(welt)
+    welt.funk.schliessen_ok = False
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    assert welt.funk.schliessen_aufrufe == 1
+    for _ in range(5):
+        welt.weiter(2)  # nicht alle 2 s nft, reload, flush und start iwd
+    assert welt.funk.schliessen_aufrufe == 1
+    welt.weiter(OEFFNEN_PAUSE_S)
+    assert welt.funk.schliessen_aufrufe == 2
+
+
+def test_scheitert_das_oeffnen_samt_aufraeumen_wird_bei_soll_client_erneut_geschlossen(welt):
+    welt.dienst.takt()
+    welt.funk.oeffnen_fehler = SchliessenOffen("iwd laeuft nicht")  # die Prozesse sind weg, aber iwd blieb gestoppt
+    welt.weiter(FENSTER_NACH_S)
+    assert len(welt.funk.oeffnen_aufrufe) == 1 and not welt.funk.offen
+    assert welt.funk.schliessen_aufrufe == 0
+    welt.kabel = ["192.168.1.5/24"]  # Soll Client
+    welt.weiter(1)
+    assert welt.funk.schliessen_aufrufe == 1 and welt.funk.iwd_laeuft
+
+
+def test_scheitert_das_oeffnen_ohne_rest_wird_bei_soll_client_nicht_geschlossen(welt):
+    welt.dienst.takt()
+    welt.funk.oeffnen_fehler = OSError("kein Funk")
+    welt.weiter(FENSTER_NACH_S)
+    welt.kabel = ["192.168.1.5/24"]
+    welt.weiter(1)
+    assert welt.funk.schliessen_aufrufe == 0
 
 
 def test_nach_gescheitertem_schliessen_oeffnet_der_hotspot_nicht_ueber_toten_resten(welt):

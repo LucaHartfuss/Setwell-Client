@@ -214,6 +214,11 @@ def _ssids_aus_iwctl(ausgabe: str) -> list[str]:
     return netze
 
 
+class SchliessenOffen(OSError):
+    """Das Oeffnen scheiterte und auch das Aufraeumen danach: ein Rest (Prozess, Tabelle, Adresse, gestopptes iwd) bleibt,
+    der Aufrufer muss das Schliessen wiederholen."""
+
+
 class FunkAnbindung:
     """Hotspot und Heim-WLAN hinter der Schnittstelle der Uebergabe (`scan`, `verbinden`, `profil_ersetzen`) plus
     `hotspot_oeffnen`/`hotspot_schliessen` fuer die Zeitsteuerung. Nicht threadsicher."""
@@ -264,14 +269,15 @@ class FunkAnbindung:
     def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None:
         """Stoppt iwd, laedt die Firewall-Tabelle des Hotspots, schreibt Konfiguration und networkd-Datei, startet hostapd, danach dnsmasq (die Adresse steht dann am
         laufenden Zugangspunkt) und wartet jeweils auf die Bereitschaft. Scheitert es, ist alles zurueckgenommen (iwd laeuft
-        wieder, sofern beide Prozesse beendet sind) und `OSError` geworfen."""
+        wieder, sofern beide Prozesse beendet sind) und `OSError` geworfen; bleibt beim Aufraeumen ein Rest, ist es die
+        Unterklasse `SchliessenOffen`."""
         if not _ssid_ascii(ssid) or len(pmk_hex) != PMK_HEX or any(z not in _HEX for z in pmk_hex):
             raise ValueError("SSID oder PMK des Hotspots ungueltig")
         if self.hotspot_offen:
             if self.hotspot_lebt():
                 return
             if not self.hotspot_schliessen_still():
-                raise OSError("Hotspot nicht sauber geschlossen")  # ein Altprozess lebt: nie ein zweiter hostapd
+                raise SchliessenOffen("Hotspot nicht sauber geschlossen")  # ein Altprozess lebt: nie ein zweiter hostapd
         with contextlib.suppress(OSError):
             self._station_scan()  # die Liste fuer den Hotspot-Zustand, solange iwd noch laeuft
         try:
@@ -292,9 +298,9 @@ class FunkAnbindung:
             self._dns = self._laeufer.starten(["dnsmasq", "--keep-in-foreground", f"--conf-file={dns_conf}"])
             self._auf_bereit_warten(self._dns, DNSMASQ_BEREIT)
         except Exception:
-            self.hotspot_schliessen_still()
+            sauber = self.hotspot_schliessen_still()
             log.error("Hotspot konnte nicht geoeffnet werden")
-            raise OSError("Hotspot konnte nicht geoeffnet werden") from None
+            raise (OSError if sauber else SchliessenOffen)("Hotspot konnte nicht geoeffnet werden") from None
         self._prozess.verwerfen()
         self._dns.verwerfen()
         log.info("Hotspot offen")
@@ -343,8 +349,11 @@ class FunkAnbindung:
 
     def hotspot_schliessen_still(self) -> bool:
         """Wie `hotspot_schliessen`, aber ohne Ausnahme; True, wenn alle Schritte gelangen. Bleibt ein Prozess am Leben,
-        wird er weiter gemerkt (`hotspot_offen`), und iwd wird nicht gestartet: dnsmasq darf nie neben einer Station laufen."""
+        wird er weiter gemerkt (`hotspot_offen`), und iwd wird nicht gestartet: dnsmasq darf nie neben einer Station laufen.
+        Eine Verbindung im Client-Betrieb bleibt unberuehrt: networkd laedt nur neu, wenn eine Hotspot-Datei oder ein Prozess
+        da war, und von den Adressen faellt nur die des Hotspots (kein `flush`)."""
         ok = True
+        altlast = self._prozess is not None or self._dns is not None or self._netzdatei.exists()
         dns, self._dns = self._dns, None
         hostapd, self._prozess = self._prozess, None
         if dns is not None and not self._beenden(dns):
@@ -361,15 +370,36 @@ class FunkAnbindung:
                 datei.unlink(missing_ok=True)
             except OSError:
                 ok = False
-        befehle = [["networkctl", "reload"], ["ip", "addr", "flush", "dev", SCHNITTSTELLE]]
-        if ok:
-            befehle.append(["systemctl", "start", "iwd"])
-        for argv in befehle:
+        iwd_starten = ok
+        if altlast:
             try:
-                self._befehl(argv)
+                self._befehl(["networkctl", "reload"])
+            except OSError:
+                ok = False
+        if not self._hotspot_adresse_entfernen():
+            ok = False
+        if iwd_starten:
+            try:
+                self._befehl(["systemctl", "start", "iwd"])
             except OSError:
                 ok = False
         return ok
+
+    def _hotspot_adresse_entfernen(self) -> bool:
+        """Entfernt die Adresse des Hotspots von wlan0, wenn sie dort steht (oder nicht lesbar ist); True, wenn danach
+        nichts Eigenes mehr da ist. Andere Adressen (Heim-WLAN) bleiben."""
+        adresse = str(ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).ip)
+        try:
+            da = f" inet {adresse}/" in self._befehl(["ip", "-4", "-o", "addr", "show", "dev", SCHNITTSTELLE, "to", adresse])
+        except OSError:
+            da = True  # nicht lesbar: im Zweifel loeschen, ein Fehler dabei bleibt offen
+        if not da:
+            return True
+        try:
+            self._befehl(["ip", "addr", "del", wlan.HOTSPOT_ADRESSE, "dev", SCHNITTSTELLE])
+        except OSError:
+            return False
+        return True
 
     def _tabelle_loeschen(self) -> bool:
         """True, wenn die Hotspot-Tabelle nachweislich weg ist (auch eine nie geladene); sonst bleibt das Schliessen offen."""
