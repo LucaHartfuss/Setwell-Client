@@ -316,7 +316,8 @@ class FunkAnbindung:
     def _hostapd_conf(self, ssid: str, pmk_hex: str) -> str:
         return "\n".join([
             f"interface={SCHNITTSTELLE}", "driver=nl80211", f"ssid={ssid}", "country_code=DE", "hw_mode=g", "channel=1",
-            "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={pmk_hex}", ""])
+            "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={pmk_hex}",
+            "logger_syslog=0", ""])  # hostapd meldet Clients sonst mit MAC per syslog ins Journal; stdout geht nur in die Pipe
 
     def _auf_bereit_warten(self, prozess: Prozess, marke: str) -> None:
         ende = self._uhr() + HOSTAPD_FRIST_S

@@ -328,7 +328,7 @@ def test_journal_syncs_every_30_seconds_and_is_persistent():
     """Nach hartem Stromverlust fehlen hoechstens die letzten 30 s (Standard 5 min); die Groesse bleibt begrenzt."""
     text = (GW / "host" / "journald.conf.d" / "smartheat.conf").read_text()
     lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-    assert lines == ["[Journal]", "SystemMaxUse=200M", "SyncIntervalSec=30s", "Storage=persistent"]
+    assert lines == ["[Journal]", "SystemMaxUse=200M", "SyncIntervalSec=30s", "Storage=persistent", "MaxRetentionSec=30day"]
 
 
 def test_config_layer_and_hook_fit_together():

@@ -160,6 +160,7 @@ def test_oeffnen_schreibt_hostapd_conf_und_networkd_datei(funk, laeufer, pfade):
                      "wpa=2", "wpa_key_mgmt=WPA-PSK", "rsn_pairwise=CCMP", f"wpa_psk={PMK}"):
         assert erwartet in zeilen
     assert not any(z.startswith("ctrl_interface") for z in zeilen)  # kein Steuersocket: hostapd bleibt ungesteuert
+    assert "logger_syslog=0" in zeilen  # sonst schreibt hostapd "STA <MAC> associated" per syslog ins Journal (HS-34)
     netz = pfade["networkd_datei"].read_text()
     assert netz.splitlines() == ["[Match]", "Name=wlan0", "", "[Network]", "Address=10.213.47.1/24"]
     assert "DHCPServer" not in netz
