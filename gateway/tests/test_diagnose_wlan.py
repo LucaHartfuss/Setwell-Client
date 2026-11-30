@@ -98,6 +98,11 @@ def _anfrage(port, methode, pfad, *, felder=None, cookie=COOKIE, origin=f"http:/
         verbindung.close()
 
 
+def _veraendernd(aufrufe) -> list[tuple]:
+    """Die Aufrufe an den Host ohne das reine Lesen des Zustands (das auch eine Abweisung fuer die Netzliste braucht)."""
+    return [aufruf for aufruf in aufrufe if aufruf[0] != "zustand"]
+
+
 def _post(port, *, ssid="Haus", passwort=GEHEIM, csrf=CSRF, **kwargs):
     felder = {"ssid": ssid, "passwort": passwort}
     if csrf is not None:
@@ -288,7 +293,7 @@ def test_nach_angenommenem_verbinden_steht_der_wechsel_ins_heim_wlan_und_der_rue
     port = starten(FakeWlan())
     text = html.unescape(_anfrage(port, "POST", "/wlan", felder={"ssid": "Haus", "passwort": GEHEIM, "csrf": CSRF},
                                   sprache="de")[1])
-    assert "wechselt" in text and "Heim-WLAN" in text and "öffnet" in text and "Grund" in text
+    assert "schließt" in text and "gewohntes Netz" in text and "öffnet sich" in text and "Grund" in text
 
 
 def test_der_text_zu_host_nicht_erreichbar_deckt_auch_einen_laufenden_versuch_ab():
@@ -301,39 +306,42 @@ def test_ohne_oder_mit_falschem_token_403(starten, csrf):
     wlan = FakeWlan()
     port = starten(wlan)
     status, text, _ = _post(port, csrf=csrf)
-    assert (status, text) == (403, "") and wlan.aufrufe == []
+    assert status == 403 and "<form" in text and _veraendernd(wlan.aufrufe) == []
 
 
 def test_das_token_einer_anderen_sitzung_gilt_nicht(starten):
     wlan = FakeWlan()
     port = starten(wlan)
     fremd = ZUGANG.sitzungen.csrf(ZUGANG.sitzungen.neu())
-    assert _post(port, csrf=fremd)[0] == 403 and wlan.aufrufe == []
+    assert _post(port, csrf=fremd)[0] == 403 and _veraendernd(wlan.aufrufe) == []
 
 
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null", "http://10.0.0.9"])
 def test_ohne_oder_mit_fremdem_origin_403(starten, origin):
     wlan = FakeWlan()
     port = starten(wlan)
-    assert _post(port, origin=origin)[0] == 403 and wlan.aufrufe == []
+    assert _post(port, origin=origin)[0] == 403 and _veraendernd(wlan.aufrufe) == []
 
 
 def test_fremde_seite_im_browser_403(starten):
     wlan = FakeWlan()
     port = starten(wlan)
-    assert _post(port, kopf={"Sec-Fetch-Site": "cross-site"})[0] == 403 and wlan.aufrufe == []
+    assert _post(port, kopf={"Sec-Fetch-Site": "cross-site"})[0] == 403 and _veraendernd(wlan.aufrufe) == []
 
 
 def test_ohne_sitzung_401(starten):
     wlan = FakeWlan()
     port = starten(wlan)
-    assert _post(port, cookie=None)[0] == 401 and wlan.aufrufe == []
+    assert _post(port, cookie=None)[0] == 401 and _veraendernd(wlan.aufrufe) == []
 
 
-def test_aus_dem_hausnetz_404_und_kein_aufruf(starten):
+def test_aus_dem_hausnetz_404_und_kein_aufruf(starten, caplog):
     wlan = FakeWlan()
     port = starten(wlan, hotspot=False)
-    assert _post(port)[0] == 404 and wlan.aufrufe == []
+    for kwargs in ({}, {"csrf": "falsch"}, {"origin": None}):
+        assert _post(port, **kwargs)[:2] == (404, "")  # leer, keine Formularseite
+    assert _post(port, cookie=None)[:2] == (401, "")  # wie bisher: ohne Sitzung zuerst 401, leer
+    assert wlan.aufrufe == [] and "abgewiesen" not in caplog.text
 
 
 def test_falscher_typ_zu_viel_und_doppelte_felder_werden_abgewiesen(starten):
@@ -350,7 +358,7 @@ def test_falscher_typ_zu_viel_und_doppelte_felder_werden_abgewiesen(starten):
         assert doppelt.getresponse().status == 400
     finally:
         doppelt.close()
-    assert wlan.aufrufe == []
+    assert _veraendernd(wlan.aufrufe) == []
 
 
 def test_die_groesste_zulaessige_eingabe_passt_in_die_grenze(starten):
@@ -366,7 +374,7 @@ def test_ein_fehlendes_feld_ist_ein_fehler_ohne_aufruf(starten):
     wlan = FakeWlan()
     port = starten(wlan)
     assert _anfrage(port, "POST", "/wlan", felder={"csrf": CSRF, "ssid": "Haus"})[0] == 400
-    assert wlan.aufrufe == []
+    assert _veraendernd(wlan.aufrufe) == []
 
 
 def test_jede_antwort_traegt_form_action_und_frame_ancestors(starten):
@@ -379,3 +387,136 @@ def test_die_antwort_laeuft_ohne_selbstaktualisierung_und_ohne_formularwert_des_
     port = starten(FakeWlan(speichern=Ergebnis(False, "ssid_ungueltig", _zustand())))
     text = _post(port)[1]
     assert GEHEIM not in text and "http-equiv" not in text
+
+
+# --- Abweisungen als Formularseite mit Grund ---
+
+EIGENE_SSID = "Eingabe-Netz-77"
+
+
+def _formular_fehler(port, art, sprache="en"):
+    """Eine abgewiesene WLAN-Eingabe je Art: (Status, Text, Kopf, Grundschluessel)."""
+    felder = {"ssid": EIGENE_SSID, "passwort": GEHEIM, "csrf": CSRF}
+    kopf = {"Host": HOST, "Accept-Language": sprache}
+    if art == "sitzung":
+        return (*_post(port, ssid=EIGENE_SSID, cookie=None, sprache=sprache), "sitzung")
+    if art in ("origin", "origin_fremd", "csrf", "csrf_fehlt", "cross_site"):
+        kwargs = {"origin": {"origin": None, "origin_fremd": "http://evil.example"}.get(art, f"http://{HOST}")}
+        if art == "csrf":
+            kwargs["csrf"] = "falsch"
+        if art == "csrf_fehlt":
+            kwargs["csrf"] = None
+        if art == "cross_site":
+            kwargs["kopf"] = {"Sec-Fetch-Site": "cross-site"}
+        return (*_post(port, ssid=EIGENE_SSID, sprache=sprache, **kwargs), "herkunft")
+    verbindung = http.client.HTTPConnection(HOST, port, timeout=5)
+    try:
+        kopf = {**kopf, "Cookie": COOKIE, "Origin": f"http://{HOST}", "Content-Type": "application/x-www-form-urlencoded"}
+        if art == "typ":
+            kopf["Content-Type"] = "application/json"
+            koerper = b"{}"
+        elif art == "laenge":
+            kopf["Content-Length"] = "abc"
+            koerper = None
+        elif art == "gross":
+            koerper = urllib.parse.urlencode({**felder, "passwort": "x" * 600}).encode()
+        elif art == "doppelt":
+            koerper = f"csrf={CSRF}&ssid=a&ssid={EIGENE_SSID}&passwort={GEHEIM}".encode()
+        elif art == "format":
+            koerper = b"kein-formular"
+        else:  # fehlendes Feld
+            koerper = urllib.parse.urlencode({"ssid": EIGENE_SSID, "csrf": CSRF}).encode()
+        verbindung.request("POST", "/wlan", body=koerper, headers=kopf)
+        antwort = verbindung.getresponse()
+        return antwort.status, antwort.read().decode(), antwort.headers, "formular"
+    finally:
+        verbindung.close()
+
+
+ABWEISUNGEN = [("sitzung", 401), ("origin", 403), ("origin_fremd", 403), ("csrf", 403), ("csrf_fehlt", 403),
+               ("cross_site", 403), ("typ", 415), ("laenge", 411), ("gross", 413), ("doppelt", 400), ("format", 400),
+               ("feld_fehlt", 400)]
+
+
+@pytest.mark.parametrize(("art", "status"), ABWEISUNGEN)
+@pytest.mark.parametrize("sprache", lokale_texte.SPRACHEN)
+def test_jede_abweisung_ist_eine_formularseite_mit_grund_und_journalzeile(starten, caplog, art, status, sprache):
+    caplog.set_level(logging.DEBUG)
+    wlan = FakeWlan()
+    port = starten(wlan)
+    code, text, kopf, grund = _formular_fehler(port, art, sprache)  # "sitzung": ohne Beitritt, Seite ohne Formular
+    assert code == status and kopf["Content-Type"].startswith("text/html")
+    assert _text(sprache, f"wlan.abweisung.{grund}") in text
+    assert EIGENE_SSID not in text and GEHEIM not in text and urllib.parse.quote(GEHEIM) not in text
+    assert "http-equiv" not in text and "form-action 'self'" in kopf["Content-Security-Policy"]
+    if art != "sitzung":
+        assert f'name="csrf" value="{CSRF}"' in text and 'name="passwort"' in text and "<option" in text
+        assert _text(sprache, f"wlan.abweisung.{grund}") in text.split("<form")[0]  # oben, vor dem Formular
+    zeilen = [satz for satz in caplog.messages if "abgewiesen" in satz]
+    assert zeilen == [f"Geraeteseite: WLAN-Eingabe abgewiesen ({grund})"]
+    assert HOST not in zeilen[0] and TOKEN not in caplog.text and GEHEIM not in caplog.text
+    assert EIGENE_SSID not in caplog.text and CSRF not in caplog.text
+    assert _veraendernd(wlan.aufrufe) == []
+
+
+def test_ohne_sitzung_und_ohne_beitritt_gibt_es_die_seite_ohne_formular_mit_link_zum_neu_laden(starten):
+    port = starten(FakeWlan())
+    status, text, kopf = _post(port, cookie=None)
+    assert status == 401 and "<form" not in text and 'name="csrf"' not in text and "Set-Cookie" not in kopf
+    assert 'href="/wlan"' in text and _text("en", "wlan.neu_laden") in text
+
+
+def test_die_netzliste_der_abweisung_kommt_ohne_neuen_scan_aus_dem_zustand(starten):
+    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(("Haus", "Gast"))))
+    port = starten(wlan)
+    text = _post(port, csrf="falsch")[1]
+    assert '<option value="Haus">' in text and ("scan",) not in wlan.aufrufe and ("zustand",) in wlan.aufrufe
+
+
+def test_ist_der_host_nicht_erreichbar_bleibt_die_liste_der_abweisung_leer(starten):
+    class Wirft(FakeWlan):
+        def zustand(self):
+            raise OSError("Host weg")
+
+    for wlan in (Wirft(), FakeWlan(scan=Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND))):
+        status, text, _ = _post(starten(wlan), csrf="falsch")
+        assert status == 403 and "<option" not in text and _text("en", "wlan.abweisung.herkunft") in text
+
+
+def test_die_abweisung_nennt_nie_die_meldung_zu_anderen_gruenden(starten):
+    text = _post(starten(FakeWlan()), csrf="falsch")[1]
+    assert _text("en", "wlan.abweisung.sitzung") not in text and _text("en", "wlan.abweisung.formular") not in text
+
+
+def test_der_code_weg_bleibt_bei_der_leeren_abweisung(starten):
+    port = starten(FakeWlan(), code_anfordern=lambda: None)
+    status, text, _ = _anfrage(port, "POST", "/code", felder={"csrf": "falsch"})
+    assert (status, text) == (403, "")
+
+
+# --- das Ende des Versuchs ---
+
+def test_ein_vom_host_abgelehntes_speichern_zeigt_die_formularseite_mit_grund_und_frischem_token(starten, caplog):
+    caplog.set_level(logging.DEBUG)
+    wlan = FakeWlan(speichern=Ergebnis(False, "passwort_ungueltig", _zustand()))
+    status, text, kopf = _post(starten(wlan), ssid=EIGENE_SSID)
+    grund = _text("en", "wlan.grund.passwort_ungueltig")
+    assert status == 200 and kopf["Content-Type"].startswith("text/html")
+    assert grund in text.split("<form")[0] and f'name="csrf" value="{CSRF}"' in text
+    assert _text("en", "wlan.ergebnis.ok") not in text and EIGENE_SSID not in text and GEHEIM not in text
+    assert "abgewiesen" not in caplog.text
+
+
+def test_die_erfolgsseite_erklaert_den_ablauf_mit_der_frist_in_beiden_sprachen(starten):
+    port = starten(FakeWlan())
+    for sprache in lokale_texte.SPRACHEN:
+        status, text, _ = _post(port, ssid=EIGENE_SSID, sprache=sprache)
+        t = lokale_texte.alle(sprache)
+        assert status == 200 and "<form" not in text
+        assert _text(sprache, "wlan.ergebnis.ok") in text and _text(sprache, "wlan.ergebnis.hotspot") in text
+        assert html.escape(t["wlan.ergebnis.rueckfall"].replace("{sekunden}", str(diagnose.VERBINDUNG_MAX_S))) in text
+        assert "{sekunden}" not in text and EIGENE_SSID not in text and GEHEIM not in text
+
+
+def test_die_verbindungsfrist_der_erfolgsseite_ist_neunzig_sekunden():
+    assert diagnose.VERBINDUNG_MAX_S == 90

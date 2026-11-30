@@ -46,7 +46,7 @@ import segno
 
 from smartheat_gateway import lokale_texte
 from smartheat_gateway.anmeldung import Sitzungen, Zugang
-from smartheat_gateway.wlan_uebergabe import Ergebnis
+from smartheat_gateway.wlan_uebergabe import LEERER_ZUSTAND, Ergebnis
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,10 @@ HOTSPOT_NETZ = ipaddress.ip_interface(HOTSPOT_ADRESSE).network
 # ein Vertragstest im Host-Testordner haelt beide gleich.
 HOTSPOT_DHCP_VON = HOTSPOT_NETZ.network_address + 10
 HOTSPOT_DHCP_BIS = HOTSPOT_NETZ.network_address + 50
+# So lange dauert ein Verbindungsversuch des Hosts hoechstens (Kopie von VERBINDUNG_MAX_S in smartheat_host.wlan); danach
+# oeffnet sich der Hotspot bei Misserfolg wieder. Die Erfolgsseite nennt die Zahl; ein Vertragstest im Host-Testordner haelt
+# beide gleich.
+VERBINDUNG_MAX_S = 90
 # Ziel der Umleitung fuer Anfragen aus dem Hotspot mit fremdem Host (Erkennungsabfragen von Handys und Browsern, deren Namen
 # der Hotspot-DNS auf das Geraet leitet): nur die Adresse des Geraets, nie ein Wert aus der Anfrage.
 UMLEITUNG = f"http://{ipaddress.ip_interface(HOTSPOT_ADRESSE).ip}/"
@@ -279,16 +283,20 @@ def _wlan_kopf(sprache: str, titel: str) -> str:
             "</style></head>")
 
 
-def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STANDARD) -> str:
+def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STANDARD, abweisung: str | None = None) -> str:
     """Die WLAN-Wahl: Netze aus dem Scan (als Vorschlagsliste, der Netzname bleibt frei tippbar), Passwortfeld (nie
-    vorbelegt), Funkzustand und Grund des letzten Versuchs; ohne Selbstaktualisierung, sonst ginge die Eingabe verloren."""
+    vorbelegt), Funkzustand und Meldung ganz oben: der Grund des Hosts (`ergebnis` nicht ok) oder der Grund einer
+    Abweisung (`abweisung`: sitzung, herkunft oder formular, hat Vorrang); ohne Selbstaktualisierung, sonst ginge die
+    Eingabe verloren. Eingaben des Besuchers stehen nie darin."""
     sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
     t = lokale_texte.alle(sprache)
     zustand = ergebnis.zustand
     fehler = ""
-    if not ergebnis.ok:
+    if abweisung is not None:
+        fehler = f'<p role="alert"><strong>{html.escape(t[f"wlan.abweisung.{abweisung}"])}</strong></p>'
+    elif not ergebnis.ok:
         grund = ergebnis.grund if ergebnis.grund in lokale_texte.gruppe(sprache, "wlan.grund") else "unbekannt"
-        fehler = f"<p>{html.escape(t[f'wlan.grund.{grund}'])}</p>"
+        fehler = f'<p role="alert"><strong>{html.escape(t[f"wlan.grund.{grund}"])}</strong></p>'
     funk_texte = lokale_texte.gruppe(sprache, "wlan.funk")
     funk = funk_texte.get(zustand.funk or "", funk_texte["unbekannt"])
     zeilen = _row(t["wlan.label.funk"], funk, t)
@@ -300,7 +308,7 @@ def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STAND
                        if _ssid_anzeigbar(ssid))
     titel = html.escape(t["wlan.titel"])
     return (
-        f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1><table>{zeilen}</table>{fehler}"
+        f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1>{fehler}<table>{zeilen}</table>"
         f"<p>{html.escape(t['wlan.hinweis'])}</p>"
         f'<form method="post" action="/wlan" autocomplete="off">{_csrf_feld(csrf)}'
         f'<p><label>{html.escape(t["wlan.label.ssid"])} <input type="text" name="ssid" list="netze" required '
@@ -313,21 +321,28 @@ def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STAND
     )
 
 
-def render_wlan_ergebnis(ergebnis: Ergebnis, sprache: str = lokale_texte.STANDARD) -> str:
-    """Die Antwort auf die WLAN-Wahl: bei Erfolg der Hinweis, dass der Hotspot kurz zugeht, sonst der Text zum Grund. Weder
-    Passwort noch Netzname kommen darin vor."""
+def render_wlan_ergebnis(sprache: str = lokale_texte.STANDARD) -> str:
+    """Die Antwort auf eine angenommene WLAN-Wahl: was jetzt folgt (der Hotspot schliesst, das Geraet verbindet sich, das
+    Handy kehrt in sein Netz zurueck) und was bei Misserfolg geschieht (der Hotspot oeffnet nach etwa
+    VERBINDUNG_MAX_S Sekunden wieder und die WLAN-Seite nennt den Grund). Weder Passwort noch Netzname kommen darin vor."""
     sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
     t = lokale_texte.alle(sprache)
     titel = html.escape(t["wlan.titel"])
-    if ergebnis.ok:
-        inhalt = (f"<p>{html.escape(t['wlan.ergebnis.ok'])}</p><p>{html.escape(t['wlan.ergebnis.hotspot'])}</p>"
-                  f'<p><a href="/">{html.escape(t["wlan.zurueck"])}</a></p>')
-    else:
-        gruende = lokale_texte.gruppe(sprache, "wlan.grund")
-        grund = gruende.get(ergebnis.grund or "", gruende["unbekannt"])
-        inhalt = (f"<p>{html.escape(t['wlan.ergebnis.fehler'])}</p><p>{html.escape(grund)}</p>"
-                  f'<p><a href="/wlan">{html.escape(t["wlan.erneut"])}</a></p>')
+    rueckfall = t["wlan.ergebnis.rueckfall"].replace("{sekunden}", str(VERBINDUNG_MAX_S))
+    inhalt = (f"<p>{html.escape(t['wlan.ergebnis.ok'])}</p><p>{html.escape(t['wlan.ergebnis.hotspot'])}</p>"
+              f"<p>{html.escape(rueckfall)}</p>")
     return f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1>{inhalt}</body></html>"
+
+
+def render_wlan_abweisung(abweisung: str, sprache: str = lokale_texte.STANDARD) -> str:
+    """Die Abweisung einer WLAN-Eingabe ohne Formular (es gibt kein gueltiges Token): die Meldung und der Link zum
+    Neuladen der WLAN-Seite."""
+    sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
+    t = lokale_texte.alle(sprache)
+    titel = html.escape(t["wlan.titel"])
+    return (f'{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1>'
+            f'<p role="alert"><strong>{html.escape(t[f"wlan.abweisung.{abweisung}"])}</strong></p>'
+            f'<p><a href="/wlan">{html.escape(t["wlan.neu_laden"])}</a></p></body></html>')
 
 
 def render_anmeldung(ergebnis: str | None = None, sprache: str = lokale_texte.STANDARD) -> str:
@@ -712,7 +727,10 @@ def start_server(
                 return
             treffer = self._sitzung_treffer()
             if treffer is None:
-                self._answer(401)
+                if self.path == "/wlan" and self._wlan_erreichbar():
+                    self._wlan_abweisen(401, "sitzung")
+                else:
+                    self._answer(401)
             elif self.path == "/code" and code_anfordern is not None:
                 self._code(treffer, code_anfordern)
             elif self.path == "/wlan":
@@ -724,43 +742,53 @@ def start_server(
             else:
                 self.send_error(501)
 
-        def _formular(self, max_felder: int, max_bytes: int = ANMELDUNG_MAX_BYTES) -> dict[str, list[str]] | None:
+        def _abgewiesen(self, code: int, grund: str, als_seite: bool) -> None:
+            """Die Abweisung einer Eingabe: bei `als_seite` (die WLAN-Wahl) die Formularseite mit dem Grund, sonst nur der
+            Statuscode ohne Einzelheiten."""
+            if als_seite:
+                self._wlan_abweisen(code, grund)
+            else:
+                self._answer(code)
+
+        def _formular(self, max_felder: int, max_bytes: int = ANMELDUNG_MAX_BYTES,
+                      als_seite: bool = False) -> dict[str, list[str]] | None:
             """Der Koerper eines Formulars (`application/x-www-form-urlencoded`, hoechstens `max_bytes`): Typ und Laenge
             werden vor dem Lesen geprueft. Ist er unbrauchbar, ist die Antwort schon gesendet und das Ergebnis None."""
             self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != FORMULAR_TYP:
-                self._answer(415)
+                self._abgewiesen(415, "formular", als_seite)
                 return None
             laenge = self.headers.get("Content-Length", "")
             if self.headers.get("Transfer-Encoding") is not None or not (laenge.isascii() and laenge.isdigit()):
-                self._answer(411)
+                self._abgewiesen(411, "formular", als_seite)
                 return None
             if len(laenge) > LAENGE_STELLEN_MAX or int(laenge) > max_bytes:  # erst die Stellen, dann int()
-                self._answer(413)
+                self._abgewiesen(413, "formular", als_seite)
                 return None
             try:
                 return urllib.parse.parse_qs(self.rfile.read(int(laenge)).decode(), keep_blank_values=True,
                                              strict_parsing=True, max_num_fields=max_felder, errors="strict")
             except ValueError:
-                self._answer(400)
+                self._abgewiesen(400, "formular", als_seite)
                 return None
 
-        def _geschuetzt(self, treffer: tuple[str, Sitzungen], max_felder: int,
-                        max_bytes: int = ANMELDUNG_MAX_BYTES) -> dict[str, list[str]] | None:
+        def _geschuetzt(self, treffer: tuple[str, Sitzungen], max_felder: int, max_bytes: int = ANMELDUNG_MAX_BYTES,
+                        als_seite: bool = False) -> dict[str, list[str]] | None:
             """Der Koerper eines Formulars hinter der Anmeldung (Sitzung schon geprueft): Origin ist Pflicht (genau einer,
             kein fremder Ursprung), dann der Koerper, dann das CSRF-Token der Sitzung (genau ein Feld `csrf`). Bei jedem
-            Verstoss ist die Antwort ohne Einzelheiten schon gesendet und das Ergebnis None."""
+            Verstoss ist die Antwort schon gesendet und das Ergebnis None: ohne Einzelheiten, bei `als_seite` (die
+            WLAN-Wahl) als Formularseite mit dem Grund."""
             self.close_connection = True
             if len(self.headers.get_all("Origin", [])) != 1 or self._fremder_ursprung():
-                self._answer(403)
+                self._abgewiesen(403, "herkunft", als_seite)
                 return None
-            felder = self._formular(max_felder, max_bytes)
+            felder = self._formular(max_felder, max_bytes, als_seite)
             if felder is None:
                 return None
             eingabe = felder.get("csrf", [])
             sitzung, sitzungen = treffer
             if len(eingabe) != 1 or not sitzungen.csrf_gueltig(sitzung, eingabe[0], self._adresse()):
-                self._answer(403)
+                self._abgewiesen(403, "herkunft", als_seite)
                 return None
             return felder
 
@@ -789,19 +817,44 @@ def start_server(
         def _wlan_wahl(self, treffer: tuple[str, Sitzungen]) -> None:
             """POST /wlan (Sitzung und Hotspot-Netz schon geprueft): Netz und Passwort an den Host, bei Annahme der
             Verbindungsversuch. Das Passwort geht nur dorthin, nie in Antwort oder Log."""
-            felder = self._geschuetzt(treffer, max_felder=3, max_bytes=WLAN_MAX_BYTES)
+            felder = self._geschuetzt(treffer, max_felder=3, max_bytes=WLAN_MAX_BYTES, als_seite=True)
             if felder is None or wlan is None:
                 return
             ssid, passwort = felder.get("ssid", []), felder.get("passwort", [])
             if len(ssid) != 1 or len(passwort) != 1:
-                self._answer(400)
+                self._wlan_abweisen(400, "formular")
                 return
             self._arbeitsfrist()
             with wlan_sperre:
                 ergebnis = wlan.speichern(ssid[0], passwort[0])
                 if ergebnis.ok:
                     ergebnis = wlan.verbinden()
-            self._seite(200, render_wlan_ergebnis(ergebnis, self._sprache()))
+            if ergebnis.ok:
+                self._seite(200, render_wlan_ergebnis(self._sprache()))
+            else:  # der Host lehnt ab: das Formular mit dem Grund oben, frisch, mit dem Token der Sitzung
+                self._seite(200, render_wlan(ergebnis, self._csrf() or "", self._sprache()))
+
+        def _wlan_abweisen(self, code: int, grund: str) -> None:
+            """Eine abgewiesene WLAN-Eingabe (nur fuer Clients im Hotspot-Netz): der Statuscode wie bisher, der Koerper die
+            WLAN-Seite mit dem Grund ganz oben (`wlan.abweisung.<grund>`), eine Journalzeile mit dem festen Schluessel. Das
+            Formular braucht ein gueltiges Token: es gehoert zur Sitzung der Anfrage, oder, wenn der Client jetzt einer
+            Hotspot-Sitzung beitreten darf, zu einer neuen, die diese Antwort mitbringt; sonst bleibt nur die Meldung mit
+            dem Link zum Neuladen. Die Netzliste kommt aus dem Zustand des Hosts (kein Scan), bei nicht erreichbarem Host
+            bleibt sie leer. Eingaben des Besuchers, Adressen und Kopfzeilen kommen weder in die Seite noch ins Journal."""
+            self.close_connection = True  # der Koerper ist ungelesen oder nicht mehr gebraucht
+            logger.warning("Geraeteseite: WLAN-Eingabe abgewiesen (%s)", grund)
+            if zugang is not None and self._hotspot_beitritt():
+                self._neue_sitzung = (zugang.hotspot_sitzungen.neu(self._adresse()), zugang.hotspot_sitzungen)
+            csrf, sprache = self._csrf(), self._sprache()
+            if csrf is None or wlan is None:
+                self._seite(code, render_wlan_abweisung(grund, sprache))
+                return
+            try:
+                zustand = wlan.zustand()
+                netze = Ergebnis(True, None, zustand.zustand if zustand.ok else LEERER_ZUSTAND)
+            except Exception:  # der Host darf die Abweisung nie verhindern
+                netze = Ergebnis(True, None, LEERER_ZUSTAND)
+            self._seite(code, render_wlan(netze, csrf, sprache, abweisung=grund))
 
         def _anmelden(self, zugang: Zugang) -> None:
             """Formular mit nur dem Passwort."""

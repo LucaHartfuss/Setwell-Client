@@ -194,6 +194,26 @@ def test_ohne_passwort_laeuft_der_ganze_weg_der_wlan_wahl(aufbau):
     assert ("speichern", "Haus") in wlan.aufrufe
 
 
+def test_eine_abgewiesene_wlan_eingabe_ohne_sitzung_im_hotspot_gibt_eine_neue_sitzung_mit_der_formularseite(aufbau):
+    """Das Handy hat das Cookie verloren (Captive-Fenster): statt leerer Antwort eine Seite mit Grund, neuer Sitzung und
+    Formular; mit deren Cookie und Token laeuft die Eingabe durch."""
+    port, wlan, _ = aufbau
+    status, seite, kopf = _anfrage(port, "POST", "/wlan", felder={"csrf": "alt", "ssid": "Haus", "passwort": "geheim123"})
+    assert status == 401 and kopf["Content-Type"].startswith("text/html")
+    assert "<form" in seite and "geheim123" not in seite
+    assert [a for a in wlan.aufrufe if a[0] != "zustand"] == []
+    status, _, _ = _anfrage(port, "POST", "/wlan", cookie=_cookie(kopf),
+                            felder={"csrf": _csrf(seite), "ssid": "Haus", "passwort": "geheim123"})
+    assert status == 200 and ("speichern", "Haus") in wlan.aufrufe
+
+
+def test_eine_abgewiesene_wlan_eingabe_ausserhalb_des_bereichs_bekommt_keine_sitzung(aufbau):
+    port, _, _ = aufbau
+    status, seite, kopf = _anfrage(port, "POST", "/wlan", von=AUSSERHALB[0], felder={"csrf": "alt", "ssid": "a",
+                                                                                    "passwort": "geheim123"})
+    assert status == 401 and "<form" not in seite and "Set-Cookie" not in kopf
+
+
 def test_sitzung_ist_an_die_adresse_gebunden(aufbau):
     port, _, _ = aufbau
     cookie = _sitzung_holen(port, von=IM_BEREICH)
@@ -309,7 +329,7 @@ def test_healthz_404_und_post_geben_keine_sitzung(aufbau):
     assert status == 401 and _ohne_sitzung((status, "", kopf))
     status, _, kopf = _anfrage(port, "GET", "/gibt-es-nicht")
     assert status == 303 and kopf["Location"] == "/anmelden" and _ohne_sitzung((status, "", kopf))
-    for pfad in ("/", "/anmelden", "/wlan", "/code"):
+    for pfad in ("/", "/anmelden", "/code"):  # POST /wlan: die abgewiesene Eingabe bringt eine Sitzung mit (eigener Test)
         antwort = _anfrage(port, "POST", pfad, felder={"csrf": "x", "passwort": "falsch"})
         assert antwort[0] in (401, 429, 503) and _ohne_sitzung(antwort), pfad
 

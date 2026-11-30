@@ -755,14 +755,15 @@ def test_schluessel_de_gleich_en_und_nur_einfache_platzhalter():
     for sprache in (de, en):
         for schluessel, text in sprache.items():
             assert text.strip(), schluessel
-            assert "{" not in text and "}" not in text, schluessel  # {produkt} ist eingesetzt, sonst nichts
+            assert "{" not in text.replace("{sekunden}", "") and "}" not in text.replace("{sekunden}", ""), schluessel
+            # {produkt} ist eingesetzt; {sekunden} setzt die Erfolgsseite ein
             assert "<" not in text and "&" not in text, schluessel
     assert "SmartHeat" in de["titel"] and "SmartHeat" in en["titel"]
     rohe = json.loads((Path(lokale_texte.__file__).parent / "lokale_texte.json").read_text(encoding="utf-8"))
     assert set(rohe) == {"de", "en"}
     for sprache in rohe.values():
         for text in sprache.values():
-            assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}"}
+            assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}", "{sekunden}"}
 
 
 def test_jeder_zustand_und_jedes_anmeldeergebnis_hat_einen_text_in_beiden_sprachen():

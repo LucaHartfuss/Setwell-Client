@@ -166,6 +166,14 @@ def test_der_dhcp_bereich_im_container_ist_der_des_hosts():
     assert netz.network_address + wlan_funk.DHCP_BIS == diagnose.HOTSPOT_DHCP_BIS
 
 
+def test_die_frist_der_erfolgsseite_ist_die_des_verbindungsversuchs_im_host():
+    """Die Erfolgsseite sagt, nach etwa wie vielen Sekunden der Hotspot wieder aufgeht: der Host haelt den Versuch so lange."""
+    from smartheat_gateway import diagnose
+    from smartheat_host import wlan
+
+    assert diagnose.VERBINDUNG_MAX_S == wlan.VERBINDUNG_MAX_S
+
+
 def test_der_wlan_client_spricht_mit_dem_echten_host_server():
     """Jede Art einmal: Client (Container) gegen UebergabeServer mit Uebergabe (Host), Funk als Attrappe."""
     import os

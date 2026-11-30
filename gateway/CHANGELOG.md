@@ -2,6 +2,10 @@
 
 ## 1.0.0
 
+- Eine abgewiesene WLAN-Eingabe (Sitzung abgelaufen, veraltete Seite, unlesbare Eingabe) zeigt im Hotspot die WLAN-Seite
+  mit dem Grund ganz oben statt einer leeren Antwort und schreibt eine Journalzeile ohne Eingaben; lehnt der Host ab,
+  steht der Grund über einem frischen Formular, und die Erfolgsseite erklärt den Ablauf samt Wiederöffnung des Hotspots.
+
 - Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
   Im offenen Hotspot entfällt die zweite Anmeldung an der Geräteseite (der Beitritt verlangt das Etikett-Passwort schon);
