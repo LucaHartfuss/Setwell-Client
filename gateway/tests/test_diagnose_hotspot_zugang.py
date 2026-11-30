@@ -214,6 +214,50 @@ def test_eine_abgewiesene_wlan_eingabe_ausserhalb_des_bereichs_bekommt_keine_sit
     assert status == 401 and "<form" not in seite and "Set-Cookie" not in kopf
 
 
+def test_eine_abgewiesene_wlan_eingabe_mit_fremdem_ursprung_ohne_cookie_bekommt_keine_sitzung(aufbau):
+    """Der Beitritt zu einer Hotspot-Sitzung gilt nur ohne fremden Ursprung: die Abweisung bleibt eine Meldung ohne
+    Cookie und ohne Formular."""
+    port, wlan, _ = aufbau
+    status, seite, kopf = _anfrage(port, "POST", "/wlan", kopf={"Origin": "http://fremd.example"},
+                                   felder={"csrf": "alt", "ssid": "Haus", "passwort": "geheim123"})
+    assert status == 401 and "Set-Cookie" not in kopf and "<form" not in seite and "geheim123" not in seite
+    assert [a for a in wlan.aufrufe if a[0] != "zustand"] == []
+
+
+def test_abgewiesene_wlan_eingaben_werden_je_grund_hoechstens_einmal_je_minute_ins_journal_geschrieben(monkeypatch, caplog):
+    monkeypatch.setattr(diagnose, "HOTSPOT_DHCP_VON", ipaddress.IPv4Address("127.0.0.10"))
+    monkeypatch.setattr(diagnose, "HOTSPOT_DHCP_BIS", ipaddress.IPv4Address("127.0.0.50"))
+    monkeypatch.setattr(diagnose, "im_hotspot_netz", lambda adresse: True)
+    uhr = [1000.0]
+    server = start_server(0, lambda: BASIS, zugang=Zugang(Path("/gibt/es/nicht/werk.json")), wlan=FakeWlan(),
+                          jetzt=lambda: uhr[0])
+    port = server.server_address[1]
+    caplog.set_level("INFO", logger=diagnose.logger.name)
+    felder = {"csrf": "alt", "ssid": "Haus", "passwort": "geheim123"}
+
+    def zeilen():
+        return [r.getMessage() for r in caplog.records if "abgewiesen" in r.getMessage()]
+
+    try:
+        for _ in range(3):
+            assert _anfrage(port, "POST", "/wlan", felder=felder)[0] == 401  # Grund "sitzung", ohne Cookie
+        assert zeilen() == ["Geraeteseite: WLAN-Eingabe abgewiesen (sitzung, 1x)"]
+        cookie = _sitzung_holen(port, pfad="/wlan")
+        assert _anfrage(port, "POST", "/wlan", cookie=cookie, felder=felder)[0] == 403  # anderer Grund (Cookie, falsches Token)
+        assert zeilen() == ["Geraeteseite: WLAN-Eingabe abgewiesen (sitzung, 1x)",
+                            "Geraeteseite: WLAN-Eingabe abgewiesen (herkunft, 1x)"]
+        uhr[0] += 59.0
+        _anfrage(port, "POST", "/wlan", felder=felder)
+        assert len(zeilen()) == 2
+        uhr[0] += 1.0
+        _anfrage(port, "POST", "/wlan", felder=felder)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert zeilen()[2:] == ["Geraeteseite: WLAN-Eingabe abgewiesen (sitzung, 4x)"]
+    assert not any(IM_BEREICH in z or "geheim123" in z or "alt" in z.split("(")[1] for z in zeilen())
+
+
 def test_sitzung_ist_an_die_adresse_gebunden(aufbau):
     port, _, _ = aufbau
     cookie = _sitzung_holen(port, von=IM_BEREICH)

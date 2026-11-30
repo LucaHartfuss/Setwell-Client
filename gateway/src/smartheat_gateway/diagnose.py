@@ -458,8 +458,8 @@ def start_server(
     gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
     nur in die Antwort der Seite hinter der Sitzung. `code_anfordern` erzeugt auf den Druck "Code anzeigen" (POST /code)
     den Uebernahme-Code des Geraets; ohne ihn gibt es weder Knopf noch Pfad. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
-    fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link. `jetzt` ist die Uhr des Umleitungszaehlers
-    (monotonic; im Test gefaelscht)."""
+    fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link. `jetzt` ist die Uhr der Journal-Drossel
+    (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im Test gefaelscht)."""
     if zugang is None and not nur_health:
         raise ValueError("Die Diagnoseseite braucht einen Zugang (Anmeldung)")
     allowed = frozenset(hostnames)
@@ -467,17 +467,35 @@ def start_server(
     arbeit_frist = WLAN_ARBEIT_FRIST_SECONDS
     wlan_sperre = threading.Lock()  # ein Kandidat je Zeit: speichern und verbinden zweier Anfragen mischen sich nicht
     zaehler_sperre = threading.Lock()
-    zaehler = {"anzahl": 0, "letzte": None}  # Umleitungen seit der letzten Journalzeile; Zeitpunkt dieser Zeile
+    zaehler: dict[str, list] = {}  # je Schluessel: [Zahl seit der letzten Journalzeile, Zeitpunkt dieser Zeile]
+
+    def gedrosselt_zaehlen(schluessel: str) -> int | None:
+        """Zaehlt ein Ereignis; liefert die Zahl seit der letzten Journalzeile, wenn der Schluessel jetzt eine Zeile
+        bekommt (die erste sofort, danach hoechstens eine je `UMLEITUNG_LOG_SEKUNDEN`), sonst None. Der Schluessel ist
+        ein fester Text, nie ein Wert aus einer Anfrage."""
+        with zaehler_sperre:
+            eintrag = zaehler.setdefault(schluessel, [0, None])
+            eintrag[0] += 1
+            jetzt_ = jetzt()
+            if eintrag[1] is None or jetzt_ - eintrag[1] >= UMLEITUNG_LOG_SEKUNDEN:
+                anzahl = eintrag[0]
+                eintrag[0], eintrag[1] = 0, jetzt_
+                return anzahl
+            return None
 
     def umleitung_zaehlen() -> None:
         """Zaehlt eine Captive-Umleitung; hoechstens eine Journalzeile je Minute mit der Zahl seit der letzten Zeile (nie
         Adresse, Host-Header oder Pfad): so zeigt das Journal eine Schleife, ohne dass jede Abfrage eine Zeile kostet."""
-        with zaehler_sperre:
-            zaehler["anzahl"] += 1
-            jetzt_ = jetzt()
-            if zaehler["letzte"] is None or jetzt_ - zaehler["letzte"] >= UMLEITUNG_LOG_SEKUNDEN:
-                logger.info("Hotspot: %d Erkennungsabfragen umgeleitet", zaehler["anzahl"])
-                zaehler["anzahl"], zaehler["letzte"] = 0, jetzt_
+        anzahl = gedrosselt_zaehlen("umleitung")
+        if anzahl is not None:
+            logger.info("Hotspot: %d Erkennungsabfragen umgeleitet", anzahl)
+
+    def abweisung_zaehlen(grund: str) -> None:
+        """Wie `umleitung_zaehlen` fuer abgewiesene WLAN-Eingaben, je Grund (feste Schluessel der Abweisungen): im
+        Journal nur Grund und Zahl."""
+        anzahl = gedrosselt_zaehlen("abweisung:" + grund)
+        if anzahl is not None:
+            logger.warning("Geraeteseite: WLAN-Eingabe abgewiesen (%s, %dx)", grund, anzahl)
 
     class Handler(BaseHTTPRequestHandler):
         timeout = frist  # je Leseoperation; die Uhr in setup/finish begrenzt die ganze Verbindung
@@ -836,13 +854,14 @@ def start_server(
 
         def _wlan_abweisen(self, code: int, grund: str) -> None:
             """Eine abgewiesene WLAN-Eingabe (nur fuer Clients im Hotspot-Netz): der Statuscode wie bisher, der Koerper die
-            WLAN-Seite mit dem Grund ganz oben (`wlan.abweisung.<grund>`), eine Journalzeile mit dem festen Schluessel. Das
+            WLAN-Seite mit dem Grund ganz oben (`wlan.abweisung.<grund>`), eine Journalzeile mit dem festen Schluessel, je
+            Grund hoechstens eine je Minute (die erste sofort) mit der Zahl der Abweisungen seit der letzten Zeile. Das
             Formular braucht ein gueltiges Token: es gehoert zur Sitzung der Anfrage, oder, wenn der Client jetzt einer
             Hotspot-Sitzung beitreten darf, zu einer neuen, die diese Antwort mitbringt; sonst bleibt nur die Meldung mit
             dem Link zum Neuladen. Die Netzliste kommt aus dem Zustand des Hosts (kein Scan), bei nicht erreichbarem Host
             bleibt sie leer. Eingaben des Besuchers, Adressen und Kopfzeilen kommen weder in die Seite noch ins Journal."""
             self.close_connection = True  # der Koerper ist ungelesen oder nicht mehr gebraucht
-            logger.warning("Geraeteseite: WLAN-Eingabe abgewiesen (%s)", grund)
+            abweisung_zaehlen(grund)
             if zugang is not None and self._hotspot_beitritt():
                 self._neue_sitzung = (zugang.hotspot_sitzungen.neu(self._adresse()), zugang.hotspot_sitzungen)
             csrf, sprache = self._csrf(), self._sprache()

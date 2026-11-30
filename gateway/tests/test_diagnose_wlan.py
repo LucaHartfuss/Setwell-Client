@@ -453,7 +453,7 @@ def test_jede_abweisung_ist_eine_formularseite_mit_grund_und_journalzeile(starte
         assert f'name="csrf" value="{CSRF}"' in text and 'name="passwort"' in text and "<option" in text
         assert _text(sprache, f"wlan.abweisung.{grund}") in text.split("<form")[0]  # oben, vor dem Formular
     zeilen = [satz for satz in caplog.messages if "abgewiesen" in satz]
-    assert zeilen == [f"Geraeteseite: WLAN-Eingabe abgewiesen ({grund})"]
+    assert zeilen == [f"Geraeteseite: WLAN-Eingabe abgewiesen ({grund}, 1x)"]
     assert HOST not in zeilen[0] and TOKEN not in caplog.text and GEHEIM not in caplog.text
     assert EIGENE_SSID not in caplog.text and CSRF not in caplog.text
     assert _veraendernd(wlan.aufrufe) == []
