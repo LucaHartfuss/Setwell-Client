@@ -163,7 +163,7 @@ def werk(tmp_path, echte_kette_vorlage):
     werk = type("Werk", (), {})()
     werk.repo, werk.bin, werk.logs, werk.kette, werk.erlaubt, werk.fremd = repo, bin_dir, logs, kette, erlaubt, fremd
     werk.ablage, werk.test_kette = ablage, test_kette
-    werk.aus = tmp_path / "aus"
+    werk.aus = tmp_path / "labor-aus"
     return werk
 
 
@@ -954,9 +954,9 @@ def test_probe_braucht_die_liste_nicht(werk):
 
 
 # --- Labor-Bau (--labor): wie das echte Release, aber nur Test-Roots, ohne Upload ------------------------------------------
-def _labor_args(werk, *, roots=True, schluessel=None, api=API_URL, portal=PORTAL_URL):
+def _labor_args(werk, *, roots=True, schluessel=None, api=API_URL, portal=PORTAL_URL, aus=None):
     args = ["--labor", "--schluessel", schluessel or str(werk.test_kette / "release.key"),
-            "--zertifikat", str(werk.test_kette / "release.crt"), "--aus", str(werk.aus)]
+            "--zertifikat", str(werk.test_kette / "release.crt"), "--aus", str(aus or werk.aus)]
     if roots is True:
         args += ["--roots", str(werk.test_kette / "root.crt")]
     elif roots:
@@ -995,6 +995,34 @@ def test_labor_baut_mit_system_und_test_roots_ohne_upload(werk_system):
     assert "system" in json.loads((bundle / "manifest.json").read_text())
     assert (aus / "image").is_dir() and (aus / "werk-bundle").is_dir() and (aus / f"gateway-{VERSION}.cdx.json").is_file()
     assert str(aus) in ergebnis.stderr  # die letzte Zeile sagt, wo die Ergebnisse liegen
+
+
+@pytest.mark.parametrize("name", ["0.0.3-test", "aus", "Labor-aus", "xlabor-aus"])
+@pytest.mark.parametrize("schluss", ["", "/"])
+def test_labor_lehnt_einen_ausgabeordner_ohne_labor_praefix_ab(werk_system, name, schluss):
+    # bespielen.py erkennt Labor-Images am Ordnernamen labor-...; ein anderer Name liesse sie als Werks-Image durchgehen.
+    werk = werk_system
+    aus = werk.aus.parent / name
+    ergebnis = _labor_lauf(werk, aus=str(aus) + schluss)
+    assert ergebnis.returncode == 1, ergebnis.stderr
+    assert ergebnis.stdout == "" and "FEHLER:" in ergebnis.stderr and "labor-" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and _log(werk, "make_image.log") == [] and _log(werk, "scp.log") == []
+    assert not aus.exists()
+
+
+def test_labor_verlangt_einen_ausgabeordner(werk_system):
+    werk = werk_system
+    args = [a for a in _labor_args(werk)]
+    i = args.index("--aus")
+    ergebnis = _lauf(werk, *args[:i], *args[i + 2:], ohne_system=False)
+    assert ergebnis.returncode == 1 and "FEHLER:" in ergebnis.stderr and "labor-" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and _log(werk, "make_image.log") == []
+
+
+def test_labor_nimmt_einen_ausgabeordner_mit_labor_praefix_und_schraegstrich_an(werk_system):
+    werk = werk_system
+    ergebnis = _labor_lauf(werk, ohne_system=True, api=None, portal=None, aus=str(werk.aus) + "/")
+    assert ergebnis.returncode == 0, ergebnis.stderr
 
 
 def test_labor_lehnt_eine_produktions_root_vor_dem_bau_ab(werk_system):
