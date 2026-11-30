@@ -31,7 +31,7 @@ PASSWORT_MIN = 12  # Zeichen; das Etikett-Passwort soll mindestens 60 Bit Zufall
 PASSWORT_MAX = 63  # laengste WPA2-Passphrase
 PASSWORT_ZEICHEN = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"  # ohne leicht verwechselbare Zeichen
 PASSWORT_LAENGE = 12  # rund 69 Bit Zufall
-HARDWARE_STANDARD ="Raspberry Pi 5"
+HARDWARE_STANDARD = "Raspberry Pi 5"
 SCRYPT_MAXMEM = 268435456  # 256 MiB; n=131072, r=8 braucht rund 128 MiB
 SALZ_BYTES = 16
 HASH_BYTES = 32
