@@ -101,7 +101,7 @@ def _cookie(antwort_kopf) -> str:
 
 def _sitzung_holen(port, von=IM_BEREICH, pfad="/") -> str:
     status, _, kopf = _anfrage(port, "GET", pfad, von=von)
-    assert status == 303
+    assert status == 200  # die Sitzung kommt mit der Seite, nie per Umleitung
     return _cookie(kopf)
 
 
@@ -131,19 +131,56 @@ def test_dhcp_bereich_des_hotspots(adresse, erwartet):
 
 # --- die Ausgabe der Sitzung ---
 
-@pytest.mark.parametrize(("pfad", "ziel"), [("/", "/"), ("/wlan", "/wlan"), ("/anmelden", "/")])
-def test_im_hotspot_gibt_der_get_eine_sitzung_und_leitet_auf_die_seite(aufbau, pfad, ziel):
+@pytest.mark.parametrize("pfad", ["/", "/wlan"])
+def test_im_hotspot_gibt_der_get_die_sitzung_mit_der_seite(aufbau, pfad):
     port, wlan, _ = aufbau
-    status, _, kopf = _anfrage(port, "GET", pfad)
-    assert status == 303
-    assert kopf["Location"] == ziel
+    status, text, kopf = _anfrage(port, "GET", pfad)
+    assert status == 200 and "Location" not in kopf
     assert kopf["Set-Cookie"].startswith(f"{diagnose.SITZUNG_COOKIE}=")
     assert kopf["Set-Cookie"].split("; ", 1)[1] == diagnose.SITZUNG_ATTRIBUTE
-    cookie = _cookie(kopf)
-    seite_status, text, _ = _anfrage(port, "GET", ziel, cookie=cookie)
-    assert seite_status == 200
-    assert 'name="passwort"' not in text or ziel == "/wlan"  # nicht die Anmeldeseite (die WLAN-Seite hat ein WLAN-Passwort)
+    assert 'name="passwort"' not in text or pfad == "/wlan"  # nicht die Anmeldeseite (die WLAN-Seite hat ein WLAN-Passwort)
     assert wlan.zustand_aufrufe() >= 1
+    assert _anfrage(port, "GET", pfad, cookie=_cookie(kopf))[0] == 200
+
+
+def test_die_seite_traegt_das_csrf_token_der_neuen_sitzung(aufbau):
+    port, wlan, _ = aufbau
+    status, seite, kopf = _anfrage(port, "GET", "/wlan")
+    assert status == 200
+    status, _, _ = _anfrage(port, "POST", "/wlan", cookie=_cookie(kopf),
+                            felder={"csrf": _csrf(seite), "ssid": "Haus", "passwort": "geheim"})
+    assert status == 200
+    assert ("speichern", "Haus") in wlan.aufrufe
+
+
+def test_anmelden_im_hotspot_leitet_ohne_sitzung_auf_die_startseite(aufbau):
+    port, _, _ = aufbau
+    status, _, kopf = _anfrage(port, "GET", "/anmelden")
+    assert (status, kopf["Location"], "Set-Cookie" in kopf) == (303, "/", False)
+
+
+@pytest.mark.parametrize("pfad", ["/", "/wlan"])
+def test_ohne_cookie_gibt_es_nie_eine_umleitung_auf_sich_selbst(aufbau, pfad):
+    """Eine Captive-Umleitung ist cross-site: WebKit und Firefox schicken SameSite=Strict dann nicht. Jede Antwort
+    muss ohne Cookie die Seite sein, sonst liefe die Kette im Kreis."""
+    port, _, _ = aufbau
+    for _ in range(25):
+        status, _, kopf = _anfrage(port, "GET", pfad)
+        assert status == 200 and "Location" not in kopf
+
+
+def test_fremde_seitenaufrufe_verdraengen_die_sitzung_erst_am_limit_des_topfs(aufbau):
+    """Der Topf haelt HOTSPOT_SITZUNG_MAX Sitzungen: Browser A bleibt gueltig, solange zwischen seinem GET und dem POST
+    hoechstens MAX - 1 Seitenaufrufe ohne Cookie liegen (jeder legt eine Sitzung an); der naechste verdraengt ihn."""
+    port, wlan, _ = aufbau
+    _, seite, kopf = _anfrage(port, "GET", "/wlan")
+    a, felder = _cookie(kopf), {"csrf": _csrf(seite), "ssid": "Haus", "passwort": "geheim"}
+    for _ in range(anmeldung.HOTSPOT_SITZUNG_MAX - 1):
+        assert _anfrage(port, "GET", "/")[0] == 200
+    assert _anfrage(port, "POST", "/wlan", cookie=a, felder=felder)[0] == 200
+    for _ in range(anmeldung.HOTSPOT_SITZUNG_MAX):
+        _anfrage(port, "GET", "/")
+    assert _anfrage(port, "POST", "/wlan", cookie=a, felder=felder)[0] == 401
 
 
 def test_ohne_passwort_laeuft_der_ganze_weg_der_wlan_wahl(aufbau):
@@ -163,7 +200,7 @@ def test_sitzung_ist_an_die_adresse_gebunden(aufbau):
     assert _fremd(port, cookie, IM_BEREICH)[0] == 404
     assert _fremd(port, cookie, ZWEITER) == [303, 401, 401]
     status, _, kopf = _anfrage(port, "GET", "/", von=ZWEITER, cookie=cookie)  # ein fremdes Cookie zaehlt nicht:
-    assert status == 303 and _cookie(kopf) != cookie  # der zweite Client bekommt eine eigene Sitzung
+    assert status == 200 and _cookie(kopf) != cookie  # der zweite Client bekommt eine eigene Sitzung
 
 
 def test_gebundene_sitzung_ist_auch_fuer_post_code_und_wlan_nur_fuer_ihre_adresse_gueltig(aufbau):
@@ -182,13 +219,17 @@ def test_ausserhalb_des_dhcp_bereichs_braucht_es_das_passwort(aufbau, von):
     port, wlan, _ = aufbau
     status, _, kopf = _anfrage(port, "GET", "/", von=von)
     assert (status, kopf["Location"], kopf.get("Set-Cookie")) == (303, "/anmelden", None)
+    assert _anfrage(port, "GET", "/wlan", von=von)[2].get("Set-Cookie") is None
+    status, _, kopf = _anfrage(port, "GET", "/anmelden", von=von)
+    assert (status, kopf.get("Set-Cookie")) == (200, None)  # die Anmeldeseite, nie eine Sitzung ohne Passwort
     assert wlan.zustand_aufrufe() == 0  # ein Client im LAN loest keinen Host-Aufruf aus
 
 
 def test_bereichsgrenzen_gehoeren_zum_bereich(aufbau):
     port, _, _ = aufbau
     for von in ("127.0.0.10", "127.0.0.50"):
-        assert _anfrage(port, "GET", "/", von=von)[2]["Location"] == "/"
+        status, _, kopf = _anfrage(port, "GET", "/", von=von)
+        assert status == 200 and "Set-Cookie" in kopf
 
 
 @pytest.mark.parametrize("zustand", ["anderer_funk", "kein_funk", "nicht_ok", "ausnahme"])
@@ -281,7 +322,7 @@ def test_fremde_seite_bekommt_keine_sitzung(aufbau, herkunft):
         assert pfad == "/anmelden" or (status == 303 and kopf["Location"] == "/anmelden"), pfad
         assert "Set-Cookie" not in kopf, pfad
     status, _, kopf = _anfrage(port, "GET", "/", kopf={"Sec-Fetch-Site": "none"})  # der Nutzer tippt die Adresse selbst
-    assert status == 303 and "Set-Cookie" in kopf
+    assert status == 200 and "Set-Cookie" in kopf
 
 
 def test_fremder_origin_bekommt_keine_sitzung(aufbau):
@@ -312,6 +353,33 @@ def test_neun_hotspot_sitzungen_verdraengen_keine_passwort_sitzung(aufbau):
         _sitzung_holen(port)
     assert _anfrage(port, "GET", "/gibt-es-nicht", cookie=passwort)[0] == 404
     assert _anfrage(port, "GET", "/gibt-es-nicht", cookie=erste)[0] == 303  # die aelteste Hotspot-Sitzung ist verdraengt
+
+
+# --- der Zaehler der Captive-Umleitungen ---
+
+def test_captive_umleitungen_werden_hoechstens_einmal_je_minute_gezaehlt(monkeypatch, caplog):
+    monkeypatch.setattr(diagnose, "im_hotspot_netz", lambda adresse: True)
+    uhr = [1000.0]
+    server = start_server(0, lambda: BASIS, zugang=Zugang(Path("/gibt/es/nicht/werk.json")), jetzt=lambda: uhr[0])
+    port = server.server_address[1]
+    caplog.set_level("INFO", logger=diagnose.logger.name)
+    try:
+        for _ in range(3):
+            status, _, kopf = _anfrage(port, "GET", "/hotspot-detect.html", kopf={"Host": "captive.apple.com"})
+            assert (status, kopf["Location"]) == (302, diagnose.UMLEITUNG)
+        zeilen = [r.getMessage() for r in caplog.records if "Erkennungsabfragen" in r.getMessage()]
+        assert zeilen == ["Hotspot: 1 Erkennungsabfragen umgeleitet"]
+        uhr[0] += 59.0
+        _anfrage(port, "GET", "/", kopf={"Host": "captive.apple.com"})
+        assert len([r for r in caplog.records if "Erkennungsabfragen" in r.getMessage()]) == 1
+        uhr[0] += 1.0
+        _anfrage(port, "GET", "/", kopf={"Host": "captive.apple.com"})
+    finally:
+        server.shutdown()
+        server.server_close()
+    zeilen = [r.getMessage() for r in caplog.records if "Erkennungsabfragen" in r.getMessage()]
+    assert zeilen == ["Hotspot: 1 Erkennungsabfragen umgeleitet", "Hotspot: 4 Erkennungsabfragen umgeleitet"]
+    assert not any(IM_BEREICH in z or "captive" in z or "hotspot-detect" in z for z in zeilen)
 
 
 def test_passwort_sitzung_gilt_weiter_von_jeder_adresse(aufbau):

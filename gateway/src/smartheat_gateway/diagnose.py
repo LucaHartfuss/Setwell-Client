@@ -16,6 +16,11 @@ Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit 
 Die WLAN-Wahl (GET und POST /wlan, Text je Grund des Hosts) gibt es nur hinter der Anmeldung und nur fuer einen Client im
 Hotspot-Netz des Geraets (sonst 404, auch der Link auf der Startseite fehlt); das Passwort geht nur an den Host und
 steht nie in Antwort, Log oder Formular.
+Im offenen Hotspot (Client im DHCP-Bereich, Host meldet den offenen Hotspot) bekommt ein GET auf / oder /wlan ohne gueltige
+Sitzung diese mit der Seite selbst (200 mit Set-Cookie), nie per Umleitung auf sich selbst: eine cross-site Kette (die
+Captive-Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis und legte je Runde eine Sitzung an.
+GET /anmelden leitet dort ohne Sitzung auf /. Die Umleitungen der Erkennungsabfragen zaehlt das Journal (eine Zeile je
+Minute, ohne Adresse, Host-Header und Pfad).
 Den Uebernahmestand meldet der Server (claim_state, new_claim_code); bis dahin gilt der Stand des Bootstraps. /healthz
 fuer den Updater.
 
@@ -31,6 +36,7 @@ import logging
 import socket
 import sys
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,6 +53,7 @@ logger = logging.getLogger(__name__)
 REFRESH_SECONDS = 10
 VERBINDUNG_FRIST_SECONDS = 10.0  # Lebensdauer einer Verbindung, auch wenn der Client tropft (Angreifer im LAN)
 WLAN_ARBEIT_FRIST_SECONDS = 40.0  # Lebensdauer einer WLAN-Anfrage nach dem Lesen: Scan 25 s, Speichern plus Verbinden 10 s, Reserve
+UMLEITUNG_LOG_SEKUNDEN = 60.0  # hoechstens eine Journalzeile je Minute ueber die Captive-Umleitungen
 SITZUNG_COOKIE ="shg_sitzung"
 SITZUNG_ATTRIBUTE = "HttpOnly; SameSite=Strict; Path=/; Max-Age=3600"
 ANMELDUNG_MAX_BYTES = 256  # Koerper des Anmeldeformulars; groesser wird nicht gelesen
@@ -425,6 +432,7 @@ def start_server(
     port: int, snapshot_fn: Callable[[], dict], hostnames: Iterable[str] = (),
     *, nur_health: bool = False, zugang: Zugang | None = None, anmeldung: Callable[[], str | None] | None = None,
     code_anfordern: Callable[[], str | None] | None = None, wlan: WlanAnschluss | None = None,
+    jetzt: Callable[[], float] = time.monotonic,
 ) -> ThreadingHTTPServer:
     """`nur_health`: der Gesundheitsserver fuer Compose-Healthcheck und Updater antwortet nur auf /healthz (kein HTML,
     kein Uebernahme-Code, keine Sitzung). Er hat eigene Plaetze und Fristen; die Compose-Datei veroeffentlicht ihn nur
@@ -435,19 +443,33 @@ def start_server(
     gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
     nur in die Antwort der Seite hinter der Sitzung. `code_anfordern` erzeugt auf den Druck "Code anzeigen" (POST /code)
     den Uebernahme-Code des Geraets; ohne ihn gibt es weder Knopf noch Pfad. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
-    fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link."""
+    fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link. `jetzt` ist die Uhr des Umleitungszaehlers
+    (monotonic; im Test gefaelscht)."""
     if zugang is None and not nur_health:
         raise ValueError("Die Diagnoseseite braucht einen Zugang (Anmeldung)")
     allowed = frozenset(hostnames)
     frist = VERBINDUNG_FRIST_SECONDS
     arbeit_frist = WLAN_ARBEIT_FRIST_SECONDS
     wlan_sperre = threading.Lock()  # ein Kandidat je Zeit: speichern und verbinden zweier Anfragen mischen sich nicht
+    zaehler_sperre = threading.Lock()
+    zaehler = {"anzahl": 0, "letzte": None}  # Umleitungen seit der letzten Journalzeile; Zeitpunkt dieser Zeile
+
+    def umleitung_zaehlen() -> None:
+        """Zaehlt eine Captive-Umleitung; hoechstens eine Journalzeile je Minute mit der Zahl seit der letzten Zeile (nie
+        Adresse, Host-Header oder Pfad): so zeigt das Journal eine Schleife, ohne dass jede Abfrage eine Zeile kostet."""
+        with zaehler_sperre:
+            zaehler["anzahl"] += 1
+            jetzt_ = jetzt()
+            if zaehler["letzte"] is None or jetzt_ - zaehler["letzte"] >= UMLEITUNG_LOG_SEKUNDEN:
+                logger.info("Hotspot: %d Erkennungsabfragen umgeleitet", zaehler["anzahl"])
+                zaehler["anzahl"], zaehler["letzte"] = 0, jetzt_
 
     class Handler(BaseHTTPRequestHandler):
         timeout = frist  # je Leseoperation; die Uhr in setup/finish begrenzt die ganze Verbindung
         server_version = ""  # kein Server-Banner (S-13)
         sys_version = ""
         _hotspot_frei: bool | None = None
+        _neue_sitzung: tuple[str, Sitzungen] | None = None
 
         def setup(self):
             super().setup()
@@ -494,6 +516,8 @@ def start_server(
             self.send_header("Content-Security-Policy", SCHUTZ_KOPF)
             for name, value in extra:
                 self.send_header(name, value)
+            if self._neue_sitzung is not None:
+                self.send_header("Set-Cookie", f"{SITZUNG_COOKIE}={self._neue_sitzung[0]}; {SITZUNG_ATTRIBUTE}")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -551,6 +575,7 @@ def start_server(
                     # Captive Portal: ein Handy im Hotspot fragt nach einem fremden Namen, den der Hotspot-DNS auf das
                     # Geraet leitet. Nur diese Umleitung, nie Inhalt und nie eine andere Methode; fuer alles, was Inhalt
                     # liefert, bleibt der Host-Header streng (Schutz gegen DNS-Rebinding).
+                    umleitung_zaehlen()
                     self._answer(302, extra=(("Location", UMLEITUNG),))
                 else:
                     self._answer(403)
@@ -559,6 +584,7 @@ def start_server(
 
         def handle_one_request(self):
             self._hotspot_frei = None  # die Antwort des Hosts gilt fuer eine Anfrage, nie fuer die naechste derselben Verbindung
+            self._neue_sitzung = None  # ebenso die Sitzung, die eine Anfrage selbst angelegt hat
             super().handle_one_request()
 
         def _hotspot_ohne_passwort(self) -> bool:
@@ -587,9 +613,12 @@ def start_server(
 
         def _sitzung_treffer(self) -> tuple[str, Sitzungen] | None:
             """Token und Topf der gueltigen Sitzung aus dem Cookie, sonst None: eine Passwort-Sitzung (jede Adresse) oder
-            eine Hotspot-Sitzung dieser Adresse, solange `_hotspot_ohne_passwort` jetzt gilt."""
+            eine Hotspot-Sitzung dieser Adresse, solange `_hotspot_ohne_passwort` jetzt gilt. Die Sitzung, die diese
+            Anfrage selbst angelegt hat (`_neue_sitzung`), gilt fuer diese Anfrage; ihr Cookie traegt die Antwort."""
             if zugang is None:
                 return None
+            if self._neue_sitzung is not None:
+                return self._neue_sitzung
             for kopf in self.headers.get_all("Cookie", []):
                 for teil in kopf.split(";"):
                     name, _, wert = teil.strip().partition("=")
@@ -615,17 +644,27 @@ def start_server(
             return zugang is None or self._sitzung() is not None  # ohne Zugang: Gesundheitsserver, nur Loopback des Hosts
 
         def _sitzung_ausgeben(self, sitzungen: Sitzungen, ziel: str, adresse: str | None = None) -> None:
-            """Neue Sitzung im Topf `sitzungen`: 303 auf `ziel` mit dem Sitzungs-Cookie."""
+            """Neue Sitzung im Topf `sitzungen`: 303 auf `ziel` mit dem Sitzungs-Cookie (die Passwort-Anmeldung; die
+            Hotspot-Sitzung kommt mit der Seite selbst, nie auf diesem Weg)."""
             token = sitzungen.neu(adresse)
             self._answer(303, extra=(("Location", ziel), ("Set-Cookie", f"{SITZUNG_COOKIE}={token}; {SITZUNG_ATTRIBUTE}")))
+
+        def _hotspot_beitritt(self) -> bool:
+            """Darf diese GET-Anfrage ohne Sitzung im offenen Hotspot eine bekommen (Zugang, kein Gesundheitsserver, kein
+            fremder Ursprung, `_hotspot_ohne_passwort`)?"""
+            return (zugang is not None and not nur_health and self._sitzung() is None
+                    and not self._fremder_ursprung() and self._hotspot_ohne_passwort())
 
         def do_GET(self):
             if not self._zugelassen():
                 return
-            if (zugang is not None and self.path in ("/", "/wlan", "/anmelden") and not nur_health
-                    and self._sitzung() is None and not self._fremder_ursprung() and self._hotspot_ohne_passwort()):
-                self._sitzung_ausgeben(zugang.hotspot_sitzungen, "/" if self.path == "/anmelden" else self.path,
-                                       self._adresse())
+            if self.path in ("/", "/wlan") and self._hotspot_beitritt():
+                # Die Sitzung kommt mit der Antwort, nie per Umleitung auf sich selbst: eine cross-site Kette (Captive-
+                # Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis.
+                assert zugang is not None
+                self._neue_sitzung = (zugang.hotspot_sitzungen.neu(self._adresse()), zugang.hotspot_sitzungen)
+            elif self.path == "/anmelden" and self._hotspot_beitritt():
+                self._answer(303, extra=(("Location", "/"),))  # die Sitzung entsteht erst auf der Startseite
                 return
             if self.path == "/anmelden" and not nur_health:
                 self._seite(200, render_anmeldung(None, self._sprache()))
