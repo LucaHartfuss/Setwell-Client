@@ -157,3 +157,93 @@ def test_ordner_fehlt_nicht_anlegen(tmp_path):
     ziel = tmp_path / "gibt-es-nicht" / "werk.json"
     assert _lauf(ziel) == 2
     assert not (tmp_path / "gibt-es-nicht").exists()
+
+
+def _handweg(ziel, capsys, args=ARGS):
+    """Handweg ohne Eingabefunktion; liefert Rueckgabewert, das angezeigte Passwort (oder None) und die Ausgabe."""
+    capsys.readouterr()
+    rc = werk_erzeugen.main([*args, str(ziel)])
+    ausgabe = capsys.readouterr()
+    zeilen = [z for z in ausgabe.out.splitlines() if z.startswith("Geraetepasswort")]
+    return rc, (zeilen[0].rsplit(" ", 1)[1] if zeilen else None), ausgabe
+
+
+def test_handweg_zeigt_erzeugtes_passwort_das_zur_datei_passt(tmp_path, capsys):
+    ziel = tmp_path / "werk.json"
+    rc, passwort, ausgabe = _handweg(ziel, capsys)
+    assert rc == 0
+    assert passwort is not None
+    assert len(passwort) == werk_erzeugen.PASSWORT_LAENGE == 12
+    assert set(passwort) <= set(werk_erzeugen.PASSWORT_ZEICHEN)
+    daten = werk.lesen(ziel)
+    assert anmeldung.pruefe(daten["passwort"], passwort)
+    assert base64.b64decode(daten["pmk"]) == hashlib.pbkdf2_hmac("sha1", passwort.encode(), b"Setwell-0001", 4096, 32)
+    assert "nirgends gespeichert" in ausgabe.out
+    assert passwort not in ziel.read_text()
+    assert passwort not in ausgabe.err
+
+
+def test_handweg_fragt_nicht_per_getpass(tmp_path, capsys, monkeypatch):
+    import getpass
+
+    def _verboten(*_a, **_k):
+        raise AssertionError("keine Passwortabfrage am Handweg")
+
+    monkeypatch.setattr(getpass, "getpass", _verboten)
+    assert _handweg(tmp_path / "werk.json", capsys)[0] == 0
+
+
+def test_handweg_passwort_je_aufruf_neu(tmp_path, capsys):
+    erstes = _handweg(tmp_path / "a.json", capsys)[1]
+    zweites = _handweg(tmp_path / "b.json", capsys)[1]
+    assert erstes is not None
+    assert erstes != zweites
+
+
+def test_handweg_passwort_nicht_im_log(tmp_path, capsys, caplog):
+    caplog.set_level(logging.DEBUG)
+    rc, passwort, _ = _handweg(tmp_path / "werk.json", capsys)
+    assert rc == 0
+    assert passwort is not None
+    assert passwort not in caplog.text
+
+
+def test_handweg_ordner_fehlt_kein_passwort(tmp_path, capsys):
+    rc, passwort, ausgabe = _handweg(tmp_path / "fehlt" / "werk.json", capsys)
+    assert rc == 2
+    assert passwort is None
+    assert ausgabe.out == ""
+
+
+def test_handweg_ungueltiger_wert_kein_passwort(tmp_path, capsys):
+    rc, passwort, ausgabe = _handweg(tmp_path / "werk.json", capsys, args=[*ARGS, "--seriennummer", "p-0001"])
+    assert rc == 2
+    assert passwort is None
+    assert ausgabe.out == ""
+
+
+def test_handweg_leser_lehnt_ab_kein_passwort(tmp_path, capsys, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    erzeugt = []
+    echt = werk_erzeugen.passwort_erzeugen
+
+    def _merken():
+        erzeugt.append(echt())
+        return erzeugt[-1]
+
+    monkeypatch.setattr(werk_erzeugen, "passwort_erzeugen", _merken)
+    monkeypatch.setattr(werk_erzeugen.werk, "lesen", lambda pfad: None)
+    rc, passwort, ausgabe = _handweg(tmp_path / "werk.json", capsys)
+    assert rc == 1
+    assert passwort is None
+    assert erzeugt
+    assert erzeugt[0] not in ausgabe.out + ausgabe.err + caplog.text
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_passwort_erzeugen_laenge_und_zeichen():
+    for _ in range(50):
+        passwort = werk_erzeugen.passwort_erzeugen()
+        assert len(passwort) == 12
+        assert set(passwort) <= set(werk_erzeugen.PASSWORT_ZEICHEN)
+    assert not set("0O1lI") & set(werk_erzeugen.PASSWORT_ZEICHEN)
