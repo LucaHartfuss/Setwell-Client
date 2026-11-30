@@ -6,8 +6,8 @@
   gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
   Im offenen Hotspot entfällt die zweite Anmeldung an der Geräteseite (der Beitritt verlangt das Etikett-Passwort schon);
   die Firewall verwirft dafür gefälschte Absender aus dem Hotspot-Netz an jeder anderen Schnittstelle.
-  Der Hotspot öffnet von selbst nach einem Zeitplan (nie mit Kabel, nie während eines Probestarts), der DNS-Dienst und die
-  Captive-Portal-Option des Hotspots führen Handys zur Geräteseite, und ein Fehler beim Verbinden öffnet ihn für 10 Minuten neu.
+  Der Hotspot öffnet von selbst nach einem Zeitplan (nie mit Kabel, nie während eines Probestarts), der DNS-Dienst
+  des Hotspots und die Umleitung der Geräteseite führen Handys zur Anmeldeseite, und ein Fehler beim Verbinden öffnet ihn für 10 Minuten neu.
 
 - Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
   den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann

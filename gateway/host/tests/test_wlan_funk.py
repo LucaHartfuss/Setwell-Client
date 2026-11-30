@@ -4,6 +4,7 @@ import logging
 import os
 import stat
 import sys
+import time
 
 import pytest
 from smartheat_core import dateien
@@ -15,6 +16,7 @@ from smartheat_host.wlan_funk import (
     Kindprozess,
     SchliessenOffen,
     SystemLaeufer,
+    dhcp_ereignis,
     profil_dateiname,
 )
 
@@ -43,6 +45,7 @@ class ProzessAttrappe:
         self.beendet = False
         self.ereignisse = []
         self.verworfen = False
+        self.weitergeleitet = None
 
     def poll(self):
         return 0 if self.beendet else None
@@ -52,6 +55,9 @@ class ProzessAttrappe:
 
     def verwerfen(self):
         self.verworfen = True
+
+    def weiterleiten(self, filter_fn):
+        self.weitergeleitet = filter_fn
 
     def terminate(self):
         self.ereignisse.append("terminate")
@@ -181,10 +187,12 @@ def test_oeffnen_schreibt_dnsmasq_conf_ohne_protokollierung_von_geraeten(funk, p
     assert "user=root" not in text  # dnsmasq liest Pakete aus dem Hotspot: Rechte nach dem Start abgeben
     for erwartet in ("interface=wlan0", "bind-interfaces", "listen-address=10.213.47.1", "except-interface=lo", "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", "pid-file=",
                      "address=/#/10.213.47.1", "dhcp-range=10.213.47.10,10.213.47.50,255.255.255.0,5m",
-                     "dhcp-option=3,10.213.47.1", "dhcp-option=6,10.213.47.1", 'dhcp-option=114,"http://10.213.47.1/"',
+                     "dhcp-option=3,10.213.47.1", "dhcp-option=6,10.213.47.1",
                      f"dhcp-leasefile={pfade['arbeitsordner']}/dnsmasq.leases", "log-facility=-"):
         assert erwartet in zeilen
     assert "log-queries" not in text and "log-dhcp" not in text
+    # Option 114 ist die URI der Captive-Portal-API (RFC 8910, JSON); eine HTML-Seite dort laesst iOS das Fenster nicht oeffnen.
+    assert "dhcp-option=114" not in text
 
 
 def test_oeffnen_startet_dnsmasq_nach_adresse_und_hostapd(funk, verlauf):
@@ -250,7 +258,53 @@ def test_oeffnen_stoppt_iwd_zuerst_und_laedt_networkd(funk, verlauf):
 
 def test_oeffnen_gibt_den_ausgabestrom_nach_bereitschaft_frei(funk, laeufer):
     funk.hotspot_oeffnen(WERK_SSID, PMK)
-    assert laeufer.prozess.verworfen and laeufer.dns.verworfen
+    assert laeufer.prozess.verworfen and not laeufer.dns.verworfen
+    assert laeufer.dns.weitergeleitet is dhcp_ereignis and laeufer.prozess.weitergeleitet is None
+
+
+@pytest.mark.parametrize("zeile, art", [
+    ("dnsmasq-dhcp[123]: DHCPACK(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff iPhone", "DHCPACK"),
+    ("dnsmasq-dhcp[123]: DHCPDISCOVER(wlan0) aa:bb:cc:dd:ee:ff", "DHCPDISCOVER"),
+    ("dnsmasq-dhcp[123]: DHCPOFFER(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff", "DHCPOFFER"),
+    ("dnsmasq-dhcp[123]: DHCPREQUEST(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff", "DHCPREQUEST"),
+    ("dnsmasq-dhcp[123]: DHCPNAK(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff wrong network", "DHCPNAK"),
+    ("dnsmasq-dhcp[123]: DHCPDECLINE(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff", "DHCPDECLINE"),
+    ("dnsmasq-dhcp[123]: DHCPRELEASE(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff", "DHCPRELEASE"),
+    ("dnsmasq-dhcp[123]: DHCPINFORM(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff", "DHCPINFORM"),
+])
+def test_dhcp_ereignis_liefert_nur_die_art(zeile, art):
+    assert dhcp_ereignis(zeile) == art
+
+
+@pytest.mark.parametrize("zeile", [
+    "dnsmasq[123]: query[A] geraet-von-anna.local from 10.213.47.34",
+    "dnsmasq-dhcp[123]: read /etc/ethers - 0 addresses",
+    "dnsmasq-dhcp[123]: 1234 client provides name: iPhone-von-Anna",
+    "dnsmasq: started, version 2.90 cachesize 150",
+    "",
+])
+def test_dhcp_ereignis_verwirft_alles_andere(zeile):
+    assert dhcp_ereignis(zeile) is None
+
+
+def test_kindprozess_leitet_gefiltert_weiter_und_schreibt_nur_die_art_ins_journal(caplog):
+    prozess = SystemLaeufer().starten(
+        [sys.executable, "-I", "-u", "-c",
+         "import time; print('dnsmasq-dhcp[1]: DHCPACK(wlan0) 10.213.47.34 aa:bb:cc:dd:ee:ff iPhone-von-Anna'); "
+         "print('dnsmasq[1]: query[A] geheim.example from 10.213.47.34'); time.sleep(30)"])
+    try:
+        with caplog.at_level(logging.INFO):
+            prozess.weiterleiten(dhcp_ereignis)
+            for _ in range(100):
+                if "DHCPACK" in caplog.text:
+                    break
+                time.sleep(0.05)
+    finally:
+        prozess.terminate()
+        prozess.wait(5)
+    assert "Hotspot-DHCP: DHCPACK" in caplog.text
+    for geheim in ("10.213.47", "aa:bb:cc", "iPhone", "Anna", "geheim.example", "query"):
+        assert geheim not in caplog.text
 
 
 def test_oeffnen_ohne_bereit_zeile_raeumt_auf_und_startet_iwd(funk, laeufer, verlauf, pfade):

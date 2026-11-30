@@ -97,11 +97,25 @@ class Prozess(Protocol):
     def verwerfen(self) -> None:
         """Ab jetzt wird die Ausgabe gelesen und verworfen (der Strom darf nie volllaufen)."""
         ...
+    def weiterleiten(self, filter_fn: Callable[[str], str | None]) -> None:
+        """Ab jetzt wird die Ausgabe gelesen; was `filter_fn` je Zeile liefert, geht ins Journal, der Rest wird verworfen."""
+        ...
     def terminate(self) -> None: ...
     def kill(self) -> None: ...
     def wait(self, frist_s: float) -> None:
         """Wartet auf das Ende; wirft `TimeoutError` nach der Frist."""
         ...
+
+
+DHCP_EREIGNISSE = ("DHCPDISCOVER", "DHCPOFFER", "DHCPREQUEST", "DHCPACK", "DHCPNAK", "DHCPDECLINE", "DHCPRELEASE", "DHCPINFORM")
+_DHCP_ZEILE = re.compile(r"^dnsmasq-dhcp\[\d+\]: (" + "|".join(DHCP_EREIGNISSE) + r")\(")
+
+
+def dhcp_ereignis(zeile: str) -> str | None:
+    """Nur die Ereignisart einer dnsmasq-DHCP-Zeile (`DHCPACK`), sonst None. Adresse, MAC und Name bleiben ausserhalb des
+    Ergebnisses; jede andere Zeile (DNS, Namen, Meldungen) wird verworfen."""
+    treffer = _DHCP_ZEILE.match(zeile)
+    return treffer.group(1) if treffer else None
 
 
 class Laeufer(Protocol):
@@ -120,14 +134,21 @@ class Kindprozess:
                                        bufsize=0, env={**os.environ, "LC_ALL": "C"})
         self._zeilen: queue.Queue[str | None] = queue.Queue()
         self._verwerfen = threading.Event()
+        self._filter: Callable[[str], str | None] | None = None
         threading.Thread(target=self._lesen, daemon=True).start()
 
     def _lesen(self) -> None:
         assert self._popen.stdout is not None
         with contextlib.suppress(OSError, ValueError):
             for roh in iter(self._popen.stdout.readline, b""):
-                if not self._verwerfen.is_set():
-                    self._zeilen.put(roh.decode("utf-8", "replace").rstrip("\r\n"))
+                zeile = roh.decode("utf-8", "replace").rstrip("\r\n")
+                filter_fn = self._filter
+                if filter_fn is not None:
+                    art = filter_fn(zeile)
+                    if art:
+                        log.info("Hotspot-DHCP: %s", art)
+                elif not self._verwerfen.is_set():
+                    self._zeilen.put(zeile)
         self._zeilen.put(None)  # Ende des Stroms
 
     def poll(self) -> int | None:
@@ -144,6 +165,9 @@ class Kindprozess:
 
     def verwerfen(self) -> None:
         self._verwerfen.set()
+
+    def weiterleiten(self, filter_fn: Callable[[str], str | None]) -> None:
+        self._filter = filter_fn
 
     def terminate(self) -> None:
         self._popen.terminate()
@@ -308,12 +332,13 @@ class FunkAnbindung:
             log.error("Hotspot konnte nicht geoeffnet werden")
             raise (OSError if sauber else SchliessenOffen)("Hotspot konnte nicht geoeffnet werden") from None
         self._prozess.verwerfen()
-        self._dns.verwerfen()
+        self._dns.weiterleiten(dhcp_ereignis)  # nur die DHCP-Ereignisart ins Journal, nie Adresse, MAC oder Name
         log.info("Hotspot offen")
 
     def _dnsmasq_conf(self) -> str:
-        """DHCP und DNS nur auf der Hotspot-Adresse: jede Namensanfrage wird auf sie beantwortet (Anmeldeseite), `dhcp-option`
-        114 nennt die Seite. `user=nobody`: dnsmasq liest Pakete aus dem Hotspot
+        """DHCP und DNS nur auf der Hotspot-Adresse: jede Namensanfrage wird auf sie beantwortet (Anmeldeseite); die Captive-Portal-Erkennung
+        laeuft nur ueber diesen DNS und die Umleitung der Geraeteseite, ohne `dhcp-option` 114 (RFC 8910: URI der JSON-API,
+        eine HTML-Seite dort hindert iOS am Captive-Fenster). `user=nobody`: dnsmasq liest Pakete aus dem Hotspot
         und gibt nach dem Start die Rechte ab (die Unit erlaubt dafuer CAP_SETUID/CAP_SETGID im Bounding-Set).
         Weder `log-queries` noch `log-dhcp`: keine Geraeteadressen oder Namen im Journal."""
         adresse = str(ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).ip)
@@ -322,7 +347,7 @@ class FunkAnbindung:
             f"interface={SCHNITTSTELLE}", "bind-interfaces", f"listen-address={adresse}", "except-interface=lo",
             "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", "pid-file=", f"address=/#/{adresse}",
             f"dhcp-range={netz.network_address + DHCP_VON},{netz.network_address + DHCP_BIS},{netz.netmask},5m",
-            f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}", f'dhcp-option=114,"http://{adresse}/"',
+            f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}",
             f"dhcp-leasefile={self._arbeit}/dnsmasq.leases", "log-facility=-", ""])
 
     def _hostapd_conf(self, ssid: str, pmk_hex: str) -> str:

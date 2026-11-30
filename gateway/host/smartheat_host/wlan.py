@@ -47,7 +47,7 @@ FEHLSCHLAEGE_MAX = 5  # so viele Fehlschlaege in Folge verlaengern das Fenster, 
 STAND_ALTER_MAX_S = 300  # agent_state.json: aelter gilt als uebernommen
 
 #: Adresse des Geraets im Hotspot (dnsmasq: DHCP .10 bis .50, Router und DNS = diese Adresse, alle Namen zeigen
-#: hierher, Captive Portal per Option 114).
+#: hierher; die Captive-Portal-Erkennung laeuft ueber diesen DNS und die Umleitung der Geraeteseite).
 HOTSPOT_ADRESSE = "10.213.47.1/24"
 
 FUNK_HOTSPOT = "hotspot"  # Zugangspunkt offen
