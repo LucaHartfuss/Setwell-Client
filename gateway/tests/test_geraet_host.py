@@ -22,7 +22,7 @@ from smartheat_device import nachrichten, programm, wire
 from smartheat_device.documents import DocumentStore
 from smartheat_device.geraet_host_basis import EV_RELOAD
 from smartheat_device.host import Anzeige
-from smartheat_gateway import anmeldung, runtime_main
+from smartheat_gateway import anmeldung, betriebsart, runtime_main
 from smartheat_gateway import geraet_host as gh
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.triggers import EV_TARGET_INPUT
@@ -72,6 +72,50 @@ def test_programm_ohne_konfiguration_kann_der_host_es(welt):
     assert welt.host.faehigkeiten()["programm"] is True
     welt.device.konf = leer()
     assert welt.host.faehigkeiten()["programm"] is True
+
+
+def test_locked_the_hello_carries_nur_lesen_and_denies_kaelteschutz_and_programm(welt, monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud"], "zigbee": True, "updater": True,
+                                         "testphase": True, "nur_lesen": True}
+
+
+def test_unlocked_the_hello_has_no_nur_lesen_and_the_rest_unchanged(welt):
+    faehigkeiten = welt.host.faehigkeiten()
+    assert "nur_lesen" not in faehigkeiten
+    assert faehigkeiten["kaelteschutz"] is True and faehigkeiten["programm"] is True
+
+
+def test_nur_lesen_follows_only_the_constant(welt, monkeypatch):
+    """Weder die Konfiguration noch ein Feld der Bindungsparameter gleichen Namens beeinflussen die Faehigkeit."""
+    welt.device.konf = konfiguration()
+    for kreis in welt.device.konf["kreise"]:
+        kreis["bindung"]["parameter"] = {**(kreis["bindung"].get("parameter") or {}), "nur_lesen": True}
+    assert "nur_lesen" not in welt.host.faehigkeiten()
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    assert welt.host.faehigkeiten()["nur_lesen"] is True
+
+
+def test_locked_the_info_goes_once_per_start_to_the_device(welt, monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    welt.host.anzeigen(_anzeige("regelt"))
+    welt.host.anzeigen(_anzeige("regelt"))
+    welt.host.anzeigen(_anzeige("update_noetig"))
+    assert [eintrag for eintrag in welt.device.meldungen if eintrag[0] == "nur_lesen"] == [
+        ("nur_lesen", meldungen.neu("meldung.nur_lesen"), False)]
+
+
+def test_unlocked_no_info_goes_to_the_device(welt):
+    welt.host.anzeigen(_anzeige("regelt"))
+    assert [eintrag for eintrag in welt.device.meldungen if eintrag[0] == "nur_lesen"] == []
+
+
+def test_the_table_knows_the_two_codes_of_the_read_only_mode():
+    nur_lesen = meldungen.TABELLE["meldung.nur_lesen"]
+    ohne_eingriff = meldungen.TABELLE["meldung.kaelteschutz_ohne_eingriff"]
+    assert (nur_lesen.stufe, nur_lesen.params, nur_lesen.optional, nur_lesen.lokal) == ("gelb", (), (), ())
+    assert (ohne_eingriff.stufe, ohne_eingriff.params, ohne_eingriff.optional, ohne_eingriff.lokal) == (
+        "rot", (), (), ())
 
 
 def test_capabilities_are_built_against_the_contract(welt, monkeypatch):

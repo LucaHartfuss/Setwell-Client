@@ -163,6 +163,12 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
             "Dieses Gerät läuft offenbar zweimal (zum Beispiel aus einem Backup oder einem kopierten Datenträger). "
             "Bitte die Kopie stoppen; SmartHeat regelt weiter."),
         "update_noetig": Vorlage("rot", ("ende",), _update_noetig),
+        "nur_lesen": _vorlage(
+            "gelb", (),
+            "SmartHeat liest nur mit und verändert nichts an der Anlage und an den Thermostaten."),
+        "kaelteschutz_ohne_eingriff": _vorlage(
+            "rot", (),
+            "SmartHeat: Raum sehr kalt erkannt. SmartHeat greift nicht ein – bitte die Heizung prüfen."),
         "update_noetig_unbekannt": _vorlage(
             "rot", (), "Das Add-on ist zu alt für den SmartHeat-Dienst. Bitte das Add-on aktualisieren."),
         "update_noetig_mindest": _vorlage(

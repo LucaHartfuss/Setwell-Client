@@ -44,7 +44,7 @@ REGISTER_OPTIONAL = ("werks_nachweis",)  # fehlt = kein Nachweis (Pruefung: eige
 CERTIFICATE_FIELDS = ("csr",)
 CERTIFICATE_OPTIONAL = ("erneuerung",)  # true = Erneuerung auf Anforderung (Befehl zertifikat_erneuern), fehlt = false
 CAPABILITY_FIELDS = ("drivers", "zigbee")
-CAPABILITY_OPTIONAL = ("updater", "programm", "testphase", "kaelteschutz")  # fehlt = false
+CAPABILITY_OPTIONAL = ("updater", "programm", "testphase", "kaelteschutz", "nur_lesen")  # fehlt = false
 BOOTSTRAP_RESPONSE = ("device_state", "certificate", "mqtt_endpoint", "mqtt_port", "mqtt_ca", "anker_signatur",
                       "anker_id")
 BOOTSTRAP_OPTIONAL = ("mqtt_alpn",)  # fehlt = kein Rueckfall auf Port 443 (AN-3)

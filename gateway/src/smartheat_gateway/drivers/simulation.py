@@ -20,7 +20,7 @@ from smartheat_core.levers import LEVER_SETS
 from smartheat_core.verfahren import VERFAHREN
 from smartheat_core.zahlen import ist_endliche_zahl
 from smartheat_core.zeitquelle import fachliche_epoche
-from smartheat_gateway import safety_warnings
+from smartheat_gateway import betriebsart, safety_warnings
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, KIND_LOCAL, LEVER_ROLES, DriverError, erkennung_daten
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.quota import QuotaExhausted
@@ -371,6 +371,7 @@ class SimulationDriver:
             return fallback
 
     def write(self, lever: str, value: float) -> None:
+        betriebsart.pruefen()  # letzte Schranke: bei Schreibsperre aendert nichts die Simulation
         control = self._control()
         if control.get("offline"):
             raise ConnectionError("Simulation offline")
@@ -393,6 +394,7 @@ class SimulationDriver:
         return bool(self._plant().get("vorbereitet"))
 
     def prepare(self) -> bool:
+        betriebsart.pruefen()
         if not self.needs_preparation() or self.is_prepared():
             return False
         plant = self._plant()

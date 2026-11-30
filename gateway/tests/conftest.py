@@ -6,6 +6,7 @@ from fake_vicare.server import GOOD_CODE, FakeVicare
 from fakes import FakeBus, SofortHintergrund
 
 from smartheat_core import write_budget
+from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers.vicare_cloud.driver import ViCareCloudDriver
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.zigbee import ZigbeeMirror
@@ -35,6 +36,12 @@ ANMELDE_PARAMETER = {"client_id": "0123456789abcdef0123456789abcdef", "redirect_
 def _portal_des_baus(monkeypatch):
     """Das Portal kommt aus dem signierten Bau (gateway.env), nicht vom Server; die Anmeldung im Geraet braucht es."""
     monkeypatch.setenv("SHG_PORTAL_BASE_URL", PORTAL_BASIS)
+
+
+@pytest.fixture(autouse=True)
+def _schreibsperre_aus(monkeypatch):
+    """Die Suiten pruefen das Verhalten ohne Sperre; die Sperre setzt ein Test ausdruecklich an (test_betriebsart)."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
 
 
 @pytest.fixture(autouse=True)

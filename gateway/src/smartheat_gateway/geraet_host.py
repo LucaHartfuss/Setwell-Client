@@ -39,14 +39,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from smartheat_core import dateien, zustandspfade
+from smartheat_core import dateien, meldungen, zustandspfade
 from smartheat_core.logtext import lesbar
 from smartheat_core.zeitquelle import echte_epoche, fachliche_epoche
 from smartheat_device import fehler, nachrichten, programm, wire
 from smartheat_device.commands import CommandRegister
 from smartheat_device.geraet_host_basis import GeraetHostBasis
 from smartheat_device.host import Anzeige
-from smartheat_gateway import anmeldung, befehle
+from smartheat_gateway import anmeldung, befehle, betriebsart
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import KIND_CLOUD
@@ -92,11 +92,14 @@ class GeraetZustand:
 
 
 class StatusSink:
-    def __init__(self, zustand: GeraetZustand) -> None:
+    def __init__(self, zustand: GeraetZustand, beobachter: Callable[[dict], None] | None = None) -> None:
         self._zustand = zustand
+        self._beobachter = beobachter
 
     def publish(self, event: dict) -> None:
         self._zustand.status = ohne_kreise(event)
+        if self._beobachter is not None:
+            self._beobachter(event)
 
 
 class ZustandsDatei:
@@ -206,7 +209,11 @@ class GatewayDeviceHost(GeraetHostBasis):
         #: `echt` die Systemzeit, in der der Host-Dienst seine Dateien schreibt (host/status.json, Werksreset-Anfrage)
         self._clock, self._wall, self._echt = clock, wall, echt
         self.zustand = GeraetZustand()
-        self.status_sink = StatusSink(self.zustand)
+        self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
+        self._schutz_gemeldet: set[int] = set()  # Kreise, deren laufender Schutz schon als "ohne Eingriff" gemeldet ist
+        # Kreise mit Ausloesung, die noch auf die Verbindung des Geraetekerns wartet; nur im Speicher: ein Neustart vor der
+        # Verbindung verliert die Meldung (bekannte Grenze, Review c3b Teil 2, K-4)
+        self._schutz_offen: set[int] = set()
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
@@ -220,6 +227,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._reset_offen: tuple[int, str, str] | None = None  # (seq, ts, anlage): abgemeldet, Antwort steht aus
         self._reset_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schritts, schon gemeldet
         self._reset_gemeldet = False  # die Ruecksetzmeldung an den Server ging fuer diesen Reset schon an das Geraet
+        self._nur_lesen_gemeldet = False  # die Info "nur lesen" ging in diesem Prozess schon an den Geraetekern
         self._reset_bestaetigt = False  # die Quittung des Servers steht fuer den Host in data/werksreset_gemeldet.json
 
     def aufraeumen_pfad(self) -> Path:
@@ -256,11 +264,14 @@ class GatewayDeviceHost(GeraetHostBasis):
     def faehigkeiten(self) -> dict:
         """Bei jedem hello und jeder Registrierung neu gerechnet; `programm` nur mit Zonendaten, Uhr-Port und je Kreis
         einem Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
-        wert = {"drivers": list(registry.driver_ids()), "zigbee": True, "updater": True, "testphase": True,
-                "kaelteschutz": True}
-        if programm.angeboten(uhr_port=callable(getattr(self, "uhr_synchron", None)),
-                              soll_quellen=self._soll_quellen_schreibbar()):
-            wert["programm"] = True
+        wert = {"drivers": list(registry.driver_ids()), "zigbee": True, "updater": True, "testphase": True}
+        if betriebsart.schreiben_gesperrt():
+            wert["nur_lesen"] = True  # ohne Schreiben weder Kaelteschutz noch Programm
+        else:
+            wert["kaelteschutz"] = True
+            if programm.angeboten(uhr_port=callable(getattr(self, "uhr_synchron", None)),
+                                  soll_quellen=self._soll_quellen_schreibbar()):
+                wert["programm"] = True
         return nachrichten.pruefen("faehigkeiten", wert, wire.CAPABILITY_FIELDS, wire.CAPABILITY_OPTIONAL)
 
     def _soll_quellen_schreibbar(self) -> list[bool]:
@@ -348,6 +359,7 @@ class GatewayDeviceHost(GeraetHostBasis):
     def anzeigen(self, anzeige: Anzeige) -> None:
         self.letzte_anzeige = anzeige
         self.update_noetig_melden(anzeige)
+        self._nur_lesen_melden()
         self._knopf_pruefen()
         self._reset_pruefen()
         try:
@@ -363,6 +375,35 @@ class GatewayDeviceHost(GeraetHostBasis):
                 logger.info("LED-Datei wieder geschrieben")
                 self._led_fehler = None
         self._software_ergebnisse()
+
+    def _nur_lesen_melden(self) -> None:
+        """Bei Sperre geht die Info "nur lesen" einmal je Prozessstart als Ereignis an den Geraetekern (Server:
+        Push und Mail); erst wenn der Geraetekern verbunden ist, damit sie nicht verloren geht."""
+        if self._nur_lesen_gemeldet or self.device is None or not betriebsart.schreiben_gesperrt():
+            return
+        self._nur_lesen_gemeldet = True
+        self.notify_sink.push("nur_lesen", meldungen.neu("meldung.nur_lesen"))
+
+    def _schutz_beobachten(self, event: dict) -> None:
+        """Bei Sperre loest der Kaelteschutz (beide Ausloeser) und der Notfall-Boost weiter aus, schreiben aber nichts. Je
+        Ausloesung eines Kreises geht einmal die Meldung "ohne Eingriff" an den Geraetekern (nie je Takt). Ist er noch
+        nicht verbunden, bleibt die Ausloesung offen und geht beim naechsten Ereignis mit Verbindung nach, auch wenn der
+        Schutz dann schon vorbei ist. Endet der Schutz, ist der Kreis fuer die naechste Ausloesung wieder frei."""
+        if not betriebsart.schreiben_gesperrt():
+            return
+        for eintrag in event.get("kreise") or []:
+            kreis = eintrag["kreis"]
+            aktiv = eintrag.get("kaelteschutz", "aus") != "aus" or eintrag.get("boost") == "notfall"
+            if aktiv and kreis not in self._schutz_gemeldet:
+                self._schutz_offen.add(kreis)
+            elif not aktiv:
+                self._schutz_gemeldet.discard(kreis)
+            if kreis in self._schutz_offen and self.device is not None:
+                self._schutz_offen.discard(kreis)
+                if aktiv:
+                    self._schutz_gemeldet.add(kreis)
+                self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
+                                      meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
 
     # --- Uebernahme-Code (Knopf) ---
 
@@ -563,7 +604,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         if (status and status.get("status") == STATUS_ABGEMELDET and status.get("tenant_id") == anlage
                 and status.get("grund") is None):
             self._reset_offen = None
-            self._reset_antworten((seq, ts), True)
+            self._reset_antworten((seq, ts), not betriebsart.schreiben_gesperrt())  # bei Sperre wurde nichts zurueckgestellt
 
     # --- Software-Bruecke ---
 

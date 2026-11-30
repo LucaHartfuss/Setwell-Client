@@ -149,10 +149,11 @@ mosq() { docker run --rm --security-opt label=disable --network "${PROJECT}_bus"
 # Anonym abgewiesen, Dienste angemeldet, ACL greift: der Bus traegt nur noch Zigbee2MQTT. Die Abos
 # ignorieren retained Nachrichten (-R): Fake-Zigbee2MQTT haelt bridge/* retained, das kaeme sonst vor der Probe an.
 mosq mosquitto_pub -h mosquitto -t zigbee2mqtt/x/set -m x 2>/dev/null && fail "anonymer Zugriff auf den Bus moeglich"
-# runtime darf Thermostate setzen und die Bruecke anfragen, zigbee2mqtt liest beides (Gegenprobe der ACL).
+# Schreibsperre (betriebsart.GESPERRT, fest im Stand; init.acl_regeln): runtime darf Thermostate nicht setzen, nur die
+# Bruecke zum Koppeln anfragen; zigbee2mqtt liest beides (Gegenprobe der ACL).
 got=$(mosq sh -c "mosquitto_sub -R -h mosquitto -u zigbee2mqtt -P '$(pw zigbee2mqtt)' -t zigbee2mqtt/0x1/set -C 1 -W 6 & sleep 2;
   mosquitto_pub -h mosquitto -u runtime -P '$(pw runtime)' -t zigbee2mqtt/0x1/set -m from-runtime; wait" 2>/dev/null)
-[ "$got" = "from-runtime" ] || fail "runtime kann zigbee2mqtt/+/set nicht schreiben (ACL zu streng)"
+[ "$got" = "from-runtime" ] && fail "runtime kann trotz Schreibsperre zigbee2mqtt/+/set schreiben"
 got=$(mosq sh -c "mosquitto_sub -R -h mosquitto -u zigbee2mqtt -P '$(pw zigbee2mqtt)' -t zigbee2mqtt/bridge/request/permit_join -C 1 -W 6 & sleep 2;
   mosquitto_pub -h mosquitto -u runtime -P '$(pw runtime)' -t zigbee2mqtt/bridge/request/permit_join -m from-runtime; wait" 2>/dev/null)
 [ "$got" = "from-runtime" ] || fail "runtime kann permit_join nicht anfragen (ACL zu streng)"
@@ -170,13 +171,15 @@ for topic in zigbee2mqtt/bridge/state zigbee2mqtt/bridge/devices; do
   [ "$(forged "$topic")" = "forged" ] && fail "runtime darf $topic faelschen"
 done
 # Reason Code des PUBACK (MQTT 5, QoS 1) fuer einen Publish als runtime: 0 erlaubt, 135 nicht autorisiert. Prueft auch
-# Topics, die kein Bus-Dienst lesen darf (ausserhalb von zigbee2mqtt/). Gegenprobe: zigbee2mqtt/+/set ist erlaubt.
+# Topics, die kein Bus-Dienst lesen darf (ausserhalb von zigbee2mqtt/). Gegenprobe: permit_join ist erlaubt, set unter
+# der Schreibsperre nicht.
 puback() {
   mosq mosquitto_pub -d -V mqttv5 -q 1 -h mosquitto -u runtime -P "$(pw runtime)" -t "$1" -m forged 2>&1 \
     | sed -n 's/.*received PUBACK.*RC:\([0-9]*\).*/\1/p'
 }
-[ "$(puback zigbee2mqtt/0x1/set)" = "0" ] || fail "PUBACK-Probe: erlaubter Publish nicht mit RC 0 bestaetigt"
-for topic in zigbee2mqtt/bridge/state zigbee2mqtt/bridge/devices smartheat/x; do
+[ "$(puback zigbee2mqtt/bridge/request/permit_join)" = "0" ] \
+  || fail "PUBACK-Probe: erlaubter Publish nicht mit RC 0 bestaetigt"
+for topic in zigbee2mqtt/0x1/set zigbee2mqtt/bridge/state zigbee2mqtt/bridge/devices smartheat/x; do
   [ "$(puback "$topic")" = "135" ] || fail "runtime darf auf $topic veroeffentlichen (PUBACK nicht 135)"
 done
 # Der Geraetekern im Container runtime schreibt data/device (keine tmpfs-Masken).

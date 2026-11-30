@@ -136,6 +136,15 @@ def _ohne_fsync(monkeypatch):
     monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
+@pytest.fixture(autouse=True)
+def _schreibsperre_aus(monkeypatch):
+    """Die Szenarien pruefen die Regelung mit Schreibzugriffen; das Repo-Default (Betriebsart nur lesen) sperrt sie. Die
+    Sperre selbst pruefen die Tests der Betriebsart."""
+    from smartheat_gateway import betriebsart
+
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+
+
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
     """Die Gateway-Anlage in tmp_path; alles Weitere regelt die Welt."""

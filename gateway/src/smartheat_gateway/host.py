@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from smartheat_core import bindungsparameter, kennung, kreisansicht, wallclock
 from smartheat_core.logtext import lesbar
 from smartheat_core.safety import resolve_local_safety
+from smartheat_gateway import betriebsart
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.bus import Bus
 from smartheat_gateway.drivers import registry
@@ -106,6 +107,10 @@ class GatewayHost:
         self._bedienung_start: float | None = None
         self._angleichen = False
 
+    def _kreiszustand(self) -> str:
+        """Der Kreiszustand des Dokuments, bei Sperre geklemmt (Start und Laden lesen ihn hier, bei jedem Check frisch)."""
+        return betriebsart.zustand_klemmen(kreisansicht.zustand(self._geraet.konfiguration(), self.kreis))
+
     def boot_info(self) -> BootInfo:
         abgemeldet = self._leer_abmelden or gateway_config.abgemeldet(self._paths, self.konfiguration)
         boot = dokument_config.boot_info(
@@ -113,7 +118,7 @@ class GatewayHost:
             backup_path=self._paths.backup(self.kreis), failsafe_path=self._paths.failsafe(self.kreis),
             aufraeumen_path=self._paths.aufraeumen, alter_zustand=self._paths.alter_backup,
             anlage_budget_path=self._paths.anlage_budget, kreis=self.kreis,
-            zustand_source=lambda: kreisansicht.zustand(self._geraet.konfiguration(), self.kreis),
+            zustand_source=self._kreiszustand,
             abgelehnt_source=self._geraet.konfiguration_abgelehnt)
         if not boot.configured and not boot.signed_off:
             logger.info(NOT_CONFIGURED_HINT)
@@ -140,7 +145,9 @@ class GatewayHost:
 
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und das Thermostat fuers Soll-Ende im Ruhezustand (nur lesend, wirft nie): None ohne
-        gemerkten Wunsch oder ohne Thermostat in der Bindung."""
+        gemerkten Wunsch oder ohne Thermostat in der Bindung; bei der Schreibsperre immer None (nichts zu schreiben)."""
+        if betriebsart.schreiben_gesperrt():
+            return None
         try:
             thermostat = gateway_config.bindung(self.konfiguration, self.kreis).thermostat
             wunsch = gespeicherter_wunsch(self._paths.room_target(self.kreis))
@@ -174,7 +181,7 @@ class GatewayHost:
         try:
             runtime, bindung = gateway_config.parse_dokument(
                 self.konfiguration, self._paths, lambda: self._geraet.abo_status(self.kreis), self.kreis,
-                lambda: kreisansicht.zustand(self._geraet.konfiguration(), self.kreis),
+                self._kreiszustand,
                 update_noetig_source=lambda: self._geraet.update_noetig_kritisch(),
                 plan_source=lambda: plan_quelle.eingabe_des_geraets(self._geraet, self.kreis, self._store))
         except ConfigFormError as error:
@@ -265,10 +272,10 @@ class GatewayHost:
             self.raum.publish()
 
     def _create_driver(self, driver_spec: dict, description=None):
-        return registry.create(
+        return betriebsart.huelle(registry.create(
             driver_spec["id"], driver_spec.get("parameter") or {}, self._paths, clock=self._clock, writer=True,
             description=description,
-        )
+        ))
 
     def treiber_stoppen(self) -> None:
         """Beendet den Abfrage-Thread des Treibers dieses Hosts (die Wiederaufnahme des Kreises baut einen neuen)."""

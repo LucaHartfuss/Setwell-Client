@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from smartheat_core.zeitquelle import echte_epoche
-from smartheat_gateway import topics
+from smartheat_gateway import betriebsart, topics
 from smartheat_gateway.bus import Bus, decode
 from smartheat_gateway.thermostat_profil import ThermostatPflege
 
@@ -145,6 +145,7 @@ class ZigbeeMirror:
         self.set(ieee, {"occupied_heating_setpoint": value})
 
     def set(self, ieee: str, payload: dict) -> None:
+        betriebsart.pruefen()  # letzte Schranke: bei Schreibsperre erreicht nichts den Bus
         self._bus.publish(f"{topics.Z2M_BASE}/{ieee}/set", payload)
 
     def permit_join(self, seconds: int) -> None:

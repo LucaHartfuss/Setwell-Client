@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from smartheat_gateway import betriebsart
 from smartheat_runtime.soll_speicher import DEFAULT_RAUM_SOLL
 
 logger = logging.getLogger(__name__)
@@ -60,12 +61,16 @@ def profil(model: str | None) -> ThermostatProfil | None:
 
 
 def modus_setzen(mirror: _Spiegel, ieee: str, p: ThermostatProfil) -> None:
+    if betriebsart.schreiben_gesperrt():
+        return
     for payload in p.modus:
         mirror.set(ieee, payload)
 
 
 def soll_und_heizen(mirror: _Spiegel, ieee: str, p: ThermostatProfil, soll: float) -> None:
     """Soll, dann heizen, je eine Nachricht; der Aufrufer sorgt dafuer, dass das Geraet thermostat_mode ON gemeldet hat."""
+    if betriebsart.schreiben_gesperrt():
+        return
     mirror.write_setpoint(ieee, p.anzeige(soll))
     mirror.set(ieee, p.heizen)
 
