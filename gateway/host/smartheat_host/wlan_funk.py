@@ -13,9 +13,10 @@ Geheimnisse: die Passphrase des Heim-WLANs steht nur im iwd-Profil (0600), der P
 SSID noch Passwort.
 
 Ablauf von `verbinden`: gespeicherte Profile in `<iwd>/.sicherung` kopieren (Ordner 0700, dauerhaft, nicht in `/run`),
-erst dann die Originale loeschen und den Kandidaten schreiben, Hotspot schliessen (falls offen), mit `iwctl` verbinden,
-auf eine IPv4-Adresse an `wlan0` warten. Erfolg: Kandidat bleibt, Ordner weg. Misserfolg: Kandidat weg, Altprofile
-zurueck, Ordner weg; das Ergebnis liefert `ergebnis_abholen` (`wlan.VERSUCH_*`) fuer die Zeitsteuerung. Der Ordner
+erst dann die Originale loeschen und den Kandidaten schreiben (mit `AutoConnect=false`, damit iwd nicht von selbst mit dem
+ungeprueften Profil verbindet), Hotspot schliessen (falls offen), mit `iwctl` verbinden, auf eine IPv4-Adresse an `wlan0`
+warten. Erfolg: Kandidat sofort ohne die Zeile `AutoConnect=false` neu schreiben, dann Ordner weg. Misserfolg: Kandidat
+weg, Altprofile zurueck, Ordner weg; das Ergebnis liefert `ergebnis_abholen` (`wlan.VERSUCH_*`) fuer die Zeitsteuerung. Der Ordner
 `.sicherung` heisst: ein Versuch laeuft oder wurde unterbrochen (Stromausfall); `profile_zurueckspielen` stellt dann beim
 Start den Altstand her."""
 import contextlib
@@ -62,6 +63,8 @@ BEENDEN_FRIST_S = 5.0  # terminate -> kill
 IWD_BEREIT_FRIST_S = 10.0  # nach dem Start von iwd bis die Station antwortet
 NETZ_SUCHE_FRIST_S = 15.0  # danach, bis das gewaehlte Netz im Scan steht
 VERBINDEN_FRIST_S = 30.0  # iwctl connect
+CONNECT_VERSUCHE = 2  # `connect` bei "busy" einmal wiederholen
+CONNECT_BUSY_WARTEN_S = 2.0  # Wartezeit vor der Wiederholung
 ADRESSE_FRIST_S = 20.0  # Verbindung steht bis IPv4 an wlan0
 SCAN_WARTEN_S = 3.0  # nach dem Scan-Auftrag, bis iwd Ergebnisse hat
 HOSTAPD_SSID_MAX = 32
@@ -524,6 +527,9 @@ class FunkAnbindung:
             if ergebnis != wlan.VERSUCH_ERFOLG:
                 self.profile_zurueckspielen()
             else:
+                # Das Netz ist belegt erreichbar: das Profil darf ab jetzt selbst verbinden, bevor die Sicherung faellt (sonst
+                # bliebe `AutoConnect=false` stehen, wenn `profil_ersetzen` scheitert oder der Strom ausfaellt).
+                self._profil_schreiben(ssid, passwort, autoconnect=True)
                 self._sicherung_leeren()  # der Kandidat bleibt, die Altprofile sind bewusst ersetzt
         except OSError:
             log.error("Sicherung nicht aufgeloest")
@@ -638,16 +644,27 @@ class FunkAnbindung:
         return rc == 0
 
     def _versuch(self, ssid: str) -> str:
-        """Das Netz stand vor `connect` im Scan: scheitert `connect` dann mit etwas anderem als "nicht gefunden", hat der
-        Router die Anmeldung abgelehnt (je nach Router und Treiber als "Operation failed", "aborted" oder "busy")."""
+        """Das Netz stand vor `connect` im Scan. Nur "Operation failed" (die Ablehnung der Anmeldung, belegt: SAE-Status 16)
+        gilt als falsches Passwort; "not found" ist `netz_fehlt`. "busy" wird einmal nach kurzer Wartezeit wiederholt, bleibt
+        es so, und bei "aborted" oder einer unbekannten Antwort ist es kein Beleg fuer das Passwort: `OSError` (Funk-Fehler,
+        Altprofile kommen zurueck)."""
         if not self._auf_station_warten() or not self._auf_netz_warten(ssid):
             return wlan.VERSUCH_NETZ_FEHLT
-        rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
-        if rc == 0:
-            return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
-        kategorie = _connect_kategorie(ausgabe)
-        log.info("Antwort von iwctl connect: %s", kategorie)  # feste Kategorie, nie der Text (kann SSID oder MAC nennen)
-        return wlan.VERSUCH_NETZ_FEHLT if kategorie == "not_found" else wlan.VERSUCH_PASSWORT_FALSCH
+        for versuch in range(CONNECT_VERSUCHE):
+            rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
+            if rc == 0:
+                return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
+            kategorie = _connect_kategorie(ausgabe)
+            log.info("Antwort von iwctl connect: %s", kategorie)  # feste Kategorie, nie der Text (kann SSID oder MAC nennen)
+            if kategorie == "not_found":
+                return wlan.VERSUCH_NETZ_FEHLT
+            if kategorie == "operation_failed":
+                return wlan.VERSUCH_PASSWORT_FALSCH
+            if kategorie == "busy" and versuch + 1 < CONNECT_VERSUCHE:
+                self._schlafen(CONNECT_BUSY_WARTEN_S)
+                continue
+            break
+        raise OSError("iwctl connect ohne verwertbare Antwort")
 
     def _auf_station_warten(self) -> bool:
         ende = self._uhr() + IWD_BEREIT_FRIST_S

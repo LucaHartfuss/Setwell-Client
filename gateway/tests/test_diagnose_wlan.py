@@ -202,6 +202,18 @@ def test_die_uebersicht_fragt_den_host_hoechstens_einmal(starten, monkeypatch):
     assert wlan.aufrufe.count(("zustand",)) == 1
 
 
+def test_die_uebersicht_im_hotspot_ohne_sitzung_teilt_eine_hostabfrage_fuer_zugang_und_grund(starten, monkeypatch):
+    # Ohne Cookie fragt der Zugang (Hotspot offen?) und die Zeile "Letzter WLAN-Versuch" denselben Host: nur einmal.
+    monkeypatch.setattr(diagnose, "im_hotspot_dhcp_bereich", lambda adresse: True)
+    wlan = FakeWlan(scan=Ergebnis(True, None, HostZustand(("Haus",), "hotspot", "passwort_falsch", False, True)))
+    port = starten(wlan)
+    status, text, _ = _anfrage(port, "GET", "/", cookie=None)
+    assert status == 200
+    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] in text
+    assert _text("en", "wlan.verbindungsfehler.passwort_falsch") in text
+    assert wlan.aufrufe.count(("zustand",)) == 1
+
+
 def test_ohne_wlan_link_keine_zeile_und_keine_abfrage(starten):
     wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="passwort_falsch")))
     port = starten(wlan, hotspot=False)
