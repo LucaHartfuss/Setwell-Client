@@ -683,8 +683,9 @@ def start_server(
             self._answer(303, extra=(("Location", ziel), ("Set-Cookie", f"{SITZUNG_COOKIE}={token}; {SITZUNG_ATTRIBUTE}")))
 
         def _hotspot_beitritt(self) -> bool:
-            """Darf diese GET-Anfrage ohne Sitzung im offenen Hotspot eine bekommen (Zugang, kein Gesundheitsserver, kein
-            fremder Ursprung, `_hotspot_ohne_passwort`)?"""
+            """Darf diese Anfrage ohne Sitzung im offenen Hotspot eine bekommen (Zugang, kein Gesundheitsserver, kein
+            fremder Ursprung, `_hotspot_ohne_passwort`)? Gefragt bei GET auf Seiten und bei der Antwort auf eine
+            abgewiesene WLAN-Eingabe (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
             return (zugang is not None and not nur_health and self._sitzung() is None
                     and not self._fremder_ursprung() and self._hotspot_ohne_passwort())
 

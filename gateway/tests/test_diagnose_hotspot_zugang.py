@@ -1,5 +1,6 @@
 """Geraeteseite im offenen Hotspot ohne zweite Anmeldung: der Beitritt zum Hotspot verlangte schon das Passwort vom
-Etikett. Eine Sitzung gibt es nur fuer GET auf Seiten, nur an eine Adresse im DHCP-Bereich des Hotspots, nur solange
+Etikett. Eine Sitzung gibt es nur fuer GET auf Seiten und mit der Antwort auf eine abgewiesene WLAN-Eingabe (ohne
+fremden Ursprung), nur an eine Adresse im DHCP-Bereich des Hotspots, nur solange
 der Host jetzt den Hotspot-Funk meldet, und sie gilt nur fuer genau diese Adresse. Im LAN bleibt die Passwort-Anmeldung.
 Die Clients binden ihre Quelladresse an Loopback-Adressen (127.0.0.x); der DHCP-Bereich ist dafuer umgestellt."""
 import http.client
@@ -214,11 +215,13 @@ def test_eine_abgewiesene_wlan_eingabe_ausserhalb_des_bereichs_bekommt_keine_sit
     assert status == 401 and "<form" not in seite and "Set-Cookie" not in kopf
 
 
-def test_eine_abgewiesene_wlan_eingabe_mit_fremdem_ursprung_ohne_cookie_bekommt_keine_sitzung(aufbau):
+@pytest.mark.parametrize("fremd", [{"Origin": "http://fremd.example"}, {"Origin": "null"},
+                                   {"Sec-Fetch-Site": "cross-site"}], ids=["origin", "origin-null", "sec-fetch-site"])
+def test_eine_abgewiesene_wlan_eingabe_mit_fremdem_ursprung_ohne_cookie_bekommt_keine_sitzung(aufbau, fremd):
     """Der Beitritt zu einer Hotspot-Sitzung gilt nur ohne fremden Ursprung: die Abweisung bleibt eine Meldung ohne
     Cookie und ohne Formular."""
     port, wlan, _ = aufbau
-    status, seite, kopf = _anfrage(port, "POST", "/wlan", kopf={"Origin": "http://fremd.example"},
+    status, seite, kopf = _anfrage(port, "POST", "/wlan", kopf=fremd,
                                    felder={"csrf": "alt", "ssid": "Haus", "passwort": "geheim123"})
     assert status == 401 and "Set-Cookie" not in kopf and "<form" not in seite and "geheim123" not in seite
     assert [a for a in wlan.aufrufe if a[0] != "zustand"] == []
