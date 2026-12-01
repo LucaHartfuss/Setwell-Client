@@ -19,16 +19,18 @@ def _ignorieren(_trigger) -> None:
     """Rueckruf on_trigger_event fuer Tests, die keine Ereignisse pruefen."""
 
 
-def _wait_until(predicate, timeout=2.0):
+def _wait_until(predicate, timeout=10.0):
+    # 10 s statt 2 s: unter Last der Gesamtpruefung (xdist, parallele Laeufe) kam der Client-Thread in 2 s nicht zum
+    # dritten Backoff (2026-12-01); die Schleife endet ohnehin, sobald die Bedingung gilt.
     # Polls via a private Event's wait(), not time.sleep(): several tests in this file
     # monkeypatch heizungsbruecke.ha_trigger_client.time.sleep, which -- since `time` is
     # one shared module object -- patches time.sleep globally, not just inside that
     # module. Using time.sleep here too used to let this helper's own polling ticks leak
     # into e.g. test_reconnect_uses_increasing_backoff_and_resubscribes's captured
     # sleep_calls list, making that test's outcome depend on GIL scheduling luck.
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout  # monotonic: ein Sprung der Wanduhr verkuerzt die Frist nicht
     poll_gate = threading.Event()
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         if predicate():
             return
         poll_gate.wait(0.01)
