@@ -59,7 +59,7 @@ _WEISHAUPT_PRAEFIXE = ("hz_operationmode_", "heating_circuit_operation_mode_")
 
 _JE_HEBELSATZ: dict[str, Verfahren] = {v.lever_set.id: v for v in (
     # Vaillant: Zone auf Manuell; die Umschaltung macht den Sollwert unbrauchbar (ohne Quota-Check neu schreiben).
-    # Die Betriebsart der Zone ist der Hilfs-Ursprungswert (mode_select): Abo-Ende, Abmelden und Werksreset stellen alle
+    # Die Betriebsart der Zone ist der Hilfs-Ursprungswert (mode_select): Abo-Ende und Abmelden stellen alle
     # vier Hebel auf ihren Ursprungswert und die Zone zuletzt auf das Zeitprogramm zurueck ("alles wie vor SmartHeat").
     Verfahren(VAILLANT_VRC720, "room_setpoint", True, ("mode_select",), {
         "curve": "Heizkurve", "room_setpoint": "Wunschtemperatur der Zone", "heat_limit": "Heizgrenze",

@@ -23,14 +23,18 @@ class FakeDevice:
         self.dirty = False
         self.meldungen, self.ergebnisse, self.wuensche, self.aus = [], [], [], []
         self.ergebnis_ok = True
-        self.code_ergebnis = "neu"  # Antwort von neuer_uebernahme_code
-        self.code_aufrufe = 0
-        self.reset_aufrufe = 0  # Aufrufe von reset_melden (die Meldung vor dem Loeschen)
-        self.reset_zugestellt = False  # der Server hat die Ruecksetzmeldung quittiert
+        self.code_aufrufe = 0  # Aufrufe von anhaengigen_code_erzeugen
+        self.code_fehler_grund = None  # "abgelehnt" | "frist_abgelaufen" | None
         self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
-        self.uebernahme_code = "ABCDEFGHIJKLMNOP"
+        self.uebernahme_code = None  # wie der Geraetekern: kein Code, bis die Geraeteseite einen erzeugen laesst
+        self.code_angenommen = False  # der Server hat den Hash angenommen; ein neuer Code ist erst wieder anhaengig
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
+
+    @property
+    def code_status(self):
+        """Wie der Geraetekern: (bereit, fehler_grund) in einem Zug; bereit = angenommen und ohne Fehlergrund."""
+        return self.code_angenommen and self.code_fehler_grund is None, self.code_fehler_grund
 
     def konfiguration(self):
         return self.konf
@@ -54,12 +58,13 @@ class FakeDevice:
     def meldung(self, key, meldung, *, offen):
         self.meldungen.append((key, meldung, offen))
 
-    def reset_melden(self):
-        self.reset_aufrufe += 1
-
-    def neuer_uebernahme_code(self):
+    def anhaengigen_code_erzeugen(self):
         self.code_aufrufe += 1
-        return self.code_ergebnis
+        self.code_fehler_grund = None
+        self.code_angenommen = False
+        self.uebernahme_code = "ABCDEFGHIJKLMNOP" if self.code_aufrufe == 1 else f"CODE{self.code_aufrufe:012d}"
+        self.identity.claim_code = self.uebernahme_code
+        return self.uebernahme_code
 
     def ergebnis_software(self, version, ok, grund=None):
         self.ergebnisse.append((version, ok, grund))
@@ -67,14 +72,15 @@ class FakeDevice:
 
 
 class Welt:
-    def __init__(self, tmp_path, clock) -> None:
+    def __init__(self, tmp_path, clock, **host_args) -> None:
         self.paths = Paths(tmp_path / "data")
         self.host_dir = tmp_path / "host"
         self.clock = clock
         self.wall = {"t": WALL}
         self.mirror = ZigbeeMirror(FakeBus(), clock)
         self.host = gh.GatewayDeviceHost(self.paths, self.mirror, host_dir=self.host_dir, clock=clock,
-                                         wall=lambda: self.wall["t"], echt=lambda: self.wall["t"])
+                                         wall=lambda: self.wall["t"], echt=lambda: self.wall["t"],
+                                         **host_args)
         self.device = FakeDevice()
         self.host.verbinden(self.device)
         self.worker = RegulationWorker(clock=clock)

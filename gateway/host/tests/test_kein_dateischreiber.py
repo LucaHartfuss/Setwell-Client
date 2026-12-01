@@ -48,6 +48,10 @@ AUSNAHMEN = {
         1, "schreibe_primaer (um Zeile 100): legt autoboot.txt.neu an, Begruendung wie bei os.replace in derselben Datei"),
     ("startauswahl.py", "O_WRONLY"): (
         1, "schreibe_primaer (um Zeile 100): schreibt autoboot.txt.neu, Begruendung wie bei os.replace in derselben Datei"),
+    ("wlan_funk.py", "os.rename"): (
+        1, "FunkAnbindung._sichern (um Zeile 500): der fertig kopierte Ordner .sicherung.neu wird erst per rename zu "
+           ".sicherung (Ordner da = Versuch laeuft); ein ganzer Ordner ist nicht ueber dateien.schreiben abbildbar, die "
+           "Dateien darin schreibt dateien.schreiben"),
     ("led.py", "write_text"): (
         3, "Led.take/set/restore (um Zeilen 58-65): sysfs-Attribute (trigger, brightness) werden direkt beschrieben; "
            "ein Tausch per .tmp und os.replace ist dort nicht moeglich"),

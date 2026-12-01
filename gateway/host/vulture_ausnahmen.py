@@ -13,5 +13,9 @@ _.https_open  # smartheat_host/updater.py _FetchHTTPSHandler
 _.http_open  # smartheat_host/updater.py _FetchHTTPHandler (nur mit allow_http)
 _.recv_into  # smartheat_host/updater.py _DeadlineSocket, DeadlineSSLSocket (Frist je Leseoperation): SocketIO ruft es
 
+# --- WLAN-Zeitsteuerung ---
+VERBINDUNG_MAX_S  # smartheat_host/wlan.py: Frist eines Verbindungsversuchs, gesetzt von der Funk-Anbindung
+
 # --- Release-Werkzeug: gateway/release/build_bundle.py ist ein anderes vulture-Paket ---
 SYSTEM_COMPATIBLE  # smartheat_host/bundles.py: Wert des Manifest-Felds system.compatible, gelesen von build_bundle.py
+pmk  # smartheat_host/werk.py: PMK des Hotspots fuer die Werksdaten, gerufen von release/werk_erzeugen.py

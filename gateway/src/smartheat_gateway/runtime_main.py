@@ -43,6 +43,7 @@ from smartheat_gateway.geraet_host import GatewayDeviceHost
 from smartheat_gateway.host import GatewayAnlagenHost, GatewayHost
 from smartheat_gateway.paths import Paths, from_env
 from smartheat_gateway.version import GATEWAY_VERSION
+from smartheat_gateway.wlan_uebergabe import WlanUebergabe
 from smartheat_gateway.zigbee import ZigbeeMirror
 from smartheat_runtime import app, kreise
 from smartheat_runtime.aufraeumen import Markierung
@@ -195,7 +196,9 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     """Die Host-Schritte vor laufen; angelegt bekommt den Geraete-Host, sobald es ihn gibt (fuer vor_der_pause)."""
     ausstehend = aufraeumen(paths)  # vor dem Geraetekern: kein Rennen mit driver_login oder inventory nach hello
     host_dir = Path(os.environ.get("SHG_HOST_DIR", "/host"))
-    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir)
+    wlan = WlanUebergabe()  # Socket des Hosts; ein Fehler der Uebernahme geht ueber ihn an die Zeitsteuerung des Hotspots
+    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir, uebernahme_fehler_melden=wlan.uebernahme_fehler)
+    geraet.wlan = wlan
     geraet.start_markierung = ausstehend
     angelegt(geraet)
     device = Device(geraet, paths.data, os.environ["SHG_DEVICE_API_URL"], befehl_fehler=befehle.fehler_uebersetzen)
@@ -206,7 +209,8 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     # Token-Datei des Treibers; der Gesundheitsserver und der Zustand des Geraetekerns kennen sie nicht.
     tokens = oauth.TokenStore(paths.driver_secrets_dir / "vicare.json")
     diagnose.start_server(DIAG_PORT, lambda: diagnose.seite(geraet, device), hostnames,
-                          zugang=Zugang(host_dir / WERK_DATEI), anmeldung=tokens.offene_anmeldung)
+                          zugang=Zugang(host_dir / WERK_DATEI), anmeldung=tokens.offene_anmeldung,
+                          code_anfordern=geraet.code_anfordern, wlan=geraet.wlan)
     # Dieselben erlaubten Host-Namen: der Docker-Test des Updaters fragt den Dienst `runtime` im Test-Netz.
     diagnose.start_server(HEALTH_PORT, lambda: diagnose.seite(geraet, device), hostnames, nur_health=True)
     software_soll_nachholen(geraet, device)  # vor dem Geraete-Thread: kein Rennen mit einer neuen Konfiguration

@@ -25,7 +25,7 @@ def werk_schreiben(host_dir, passwort: str) -> dict:
     """werk.json (Kopie des Hosts) mit dem scrypt-Hash von `passwort`; gibt den Eintrag zurueck (fuer die Log-Pruefung)."""
     eintrag = {"verfahren": "scrypt", **SCRYPT, "salz": base64.b64encode(SALZ).decode(),
                "hash": base64.b64encode(_scrypt(passwort)).decode()}
-    werk = {"format": "smartheat-werk-1", "seriennummer": "AKZ-0001", "hostname": "akzeptanz", "passwort": eintrag,
+    werk = {"format": "smartheat-werk-2", "seriennummer": "AKZ-0001", "hostname": "akzeptanz", "passwort": eintrag,
             "bespielt": "2026-01-01", "hardware": "test"}
     (host_dir / "werk.json").write_text(json.dumps(werk))
     return eintrag

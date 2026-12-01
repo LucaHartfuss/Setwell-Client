@@ -69,6 +69,8 @@ services:
       - ${SHG_ROOT:-/var/lib/smartheat}/data:/data
       - ${SHG_ROOT:-/var/lib/smartheat}/host:/host:ro
       - ${SHG_ROOT:-/var/lib/smartheat}/bus/credentials/runtime:/run/shg-bus:ro
+      # Uebergabe-Socket des WLAN-Dienstes am Host (connect() geht auch auf einem schreibgeschuetzten Mount).
+      - /run/smartheat-wlan:/run/smartheat-wlan:ro
     healthcheck:
       # Seite antwortet (Host 127.0.0.1: fremde Host-Namen bekommen 403) und der Regel-Worker lebt (Wache alle 30 s).
       test: ["CMD", "python", "-c", "import os,sys,time,urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=3); sys.exit(time.time() - os.path.getmtime('/tmp/shg-runtime-alive') > 120)"]

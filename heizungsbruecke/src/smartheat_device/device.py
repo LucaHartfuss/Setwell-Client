@@ -49,10 +49,6 @@ SERVER_DOWN_SECONDS = 300
 PRUEFUNG_WIEDERHOLEN_SECONDS = 30
 #: Ohne PUBACK geht up/entfernt in diesem Abstand erneut hinaus (der Server nimmt Wiederholungen still hin).
 ENTFERNT_WIEDERHOLUNG_SECONDS = 60
-#: Die Ruecksetzmeldung (up/zurueckgesetzt) ist ein letzter Versuch vor dem Loeschen: sie geht ohne PUBACK in diesem
-#: Abstand erneut hinaus (dieselbe signierte Zeichenfolge) und wird nach RESET_FRIST_SECONDS aufgegeben.
-RESET_WIEDERHOLUNG_SECONDS = 2
-RESET_FRIST_SECONDS = 10
 #: Die Kreise mit lokal beendetem Leerstand (Datei im Geraeteordner).
 LEERSTAND_BEENDET_DATEI = "leerstand-beendet.json"
 #: Gruende des lokalen Hinweises `abwesend_abgelehnt` im Statusereignis an HA (kein Draht-Key, nie eine Meldung an den
@@ -74,6 +70,8 @@ _LAUFZEIT_UNBEKANNT = {"status": "startet"}
 _T = TypeVar("_T")
 #: So lange darf die Anmeldung mit dem neuen Zertifikat dauern (Takt-Uhr); danach faellt das Geraet auf das alte Paar zurueck.
 WECHSEL_SEKUNDEN = 90
+#: So lange darf ein erzeugter Uebernahme-Code auf seine Meldung beim Server warten (Takt-Uhr); danach ist er verworfen.
+ANHAENGIG_SEKUNDEN = 3600
 
 
 @dataclass(frozen=True)
@@ -141,7 +139,7 @@ class Device:
                  befehl_fehler: Callable[[Exception], commands.Failed | None] = lambda error: None) -> None:
         self.host = host
         self._dir = data_dir / DEVICE_DIR
-        self._clock, self._wall, self._echt = clock, wall, echt
+        self._clock, self._wall = clock, wall
         # wall ist die fachliche Zeit der Nachrichten; die Signaturzeit des Bootstraps prueft der Server gegen die echte
         self._client_for = bootstrap_client or (
             lambda ident: bootstrap.BootstrapClient(bootstrap_url, ident, now=echt))
@@ -187,6 +185,17 @@ class Device:
         self._code_frei_ab = 0.0  # fruehestens dann meldet _code_erneuern wieder (Takt-Uhr)
         self._code_fehler = 0
         self._code_angenommen = False  # der Server kennt den Hash des Codes im Speicher (nach register bzw. Annahme)
+        # Anhaengiger Code: eine Seite (fremder Thread) erzeugt ihn, der Geraete-Thread meldet ihn; nur im Speicher.
+        self._code_sperre = threading.Lock()  # schuetzt alles Folgende sowie identity und _code_angenommen beim Schreiben
+        self._anhaengig: str | None = None
+        # Der Code der Identitaet wurde einer Seite gezeigt (anhaengigen_code_erzeugen); jeder andere neue Hash (Start,
+        # erste Anmeldung, neuer_uebernahme_code, Identitaetswechsel) setzt das zurueck: ein ungesehener Code ist nicht "bereit".
+        self._code_gezeigt = False
+        self._anhaengig_ab = 0.0  # Takt-Uhr bei der Erzeugung
+        self._anhaengig_in_identitaet = False  # die erste Anmeldung traegt ihn schon als claim_code der Identitaet
+        self._anhaengig_frei_ab = 0.0  # fruehestens dann meldet der Takt den Code wieder (Takt-Uhr)
+        self._anhaengig_fehler = 0
+        self._code_fehler_grund: str | None = None  # "abgelehnt" | "frist_abgelaufen"
         self._kanaele: dict[int, RuntimeChannel] = {}  # je Kreis ein Kanal ueber denselben Link
         self._eigene: dict[str, meldungen.Meldung] = {}  # eigene Meldungen des Geraets: key -> Meldung
         self._abwesend_hinweis: meldungen.Meldung | None = None  # lokal, nie an den Server (nur im Statusereignis an HA)
@@ -197,12 +206,6 @@ class Device:
         self._status_at: float | None = None
         self._entfernt_mid: int | None = None  # mid des gesendeten up/entfernt, solange das PUBACK aussteht
         self._entfernt_frei_ab = 0.0  # frueheste Uhrzeit (Takt-Uhr) fuer die naechste Sendung von up/entfernt
-        self._reset: dict | None = None  # die gebaute Ruecksetzmeldung; einmal je Lauf, nie neu signiert
-        self._reset_offen = False  # solange sie noch hinausgehen soll (bis PUBACK oder Fristende)
-        self._reset_zugestellt = False  # der Server hat sie quittiert (PUBACK)
-        self._reset_ende = 0.0  # Fristende (Takt-Uhr)
-        self._reset_mid: int | None = None  # mid der gesendeten Ruecksetzmeldung, solange das PUBACK aussteht
-        self._reset_frei_ab = 0.0  # frueheste Uhrzeit (Takt-Uhr) fuer die naechste Sendung
         #: Nach hello muss ein Status hinaus; gescheitert der Rueckruf dabei, bleibt der Merker, bis
         #: einer gesendet ist (sonst unterdrueckten Gleichheit und Mindestabstand ihn im naechsten Takt).
         self._status_erzwingen = False
@@ -550,7 +553,6 @@ class Device:
             elif art == GETRENNT:
                 self._bereit = False
                 self._entfernt_mid = None  # ein neuer Client zaehlt mids wieder ab 1
-                self._reset_mid, self._reset_frei_ab = None, 0.0
                 self.wunsch_puffer.verbindung_verloren()
             elif art == ANMELDUNG_SCHEITERT:
                 self._rettung = True
@@ -562,9 +564,6 @@ class Device:
                     if ok and mid == self._entfernt_mid:
                         self._entfernt_mid = None
                         self._host_wert("entfernen_erledigt", self.host.entfernen_erledigt)
-                    if ok and mid == self._reset_mid:
-                        self._reset_offen, self._reset_mid = False, None
-                        self._reset_zugestellt = True
                     if ok:
                         self.wunsch_puffer.bestaetigt(mid)
                         self.befehle.inventur_bestaetigt(mid)
@@ -586,8 +585,6 @@ class Device:
             self._meldung_merken(item[1])
         elif quelle == "aufgabe":
             item[1]()
-        elif quelle == "reset_melden":
-            self._reset_vormerken()
 
     def _neue_identitaet(self, payload: dict) -> commands.Outcome:
         """Befehl neue_identitaet (Server, nach der Freigabe): Schluessel, Zertifikat, Endpunkt und Status werden
@@ -612,8 +609,12 @@ class Device:
         link, self.link, self._bereit = self.link, None, False
         if link is not None:
             link.stop()
-        self.identity = identity.load_or_create(self._dir)
-        self._code_angenommen, self._code_fehler, self._code_frei_ab = False, 0, 0.0
+        with self._code_sperre:
+            self.identity = identity.load_or_create(self._dir)
+            self._code_angenommen, self._code_fehler, self._code_frei_ab = False, 0, 0.0
+            self._code_gezeigt = False
+            # Ein anhaengiger Code gehoert zum alten Geraet (der Hash enthaelt die Geraete-ID).
+            self._anhaengig, self._anhaengig_in_identitaet, self._code_fehler_grund = None, False, None
         self._rettung = False
         self._hello_offen = False
         self._bootstrap.gesperrt = False
@@ -623,6 +624,7 @@ class Device:
         now = self._clock()
         if self._identitaet_erneuern:
             self._identitaet_wechseln()
+        self._anhaengigen_code_melden()  # vor jedem anderen Verkehr
         if self._rettung:
             if self._bootstrap.faellig():
                 self._retten()
@@ -645,7 +647,6 @@ class Device:
         self._wunsch_senden()
         self._status_senden(now, force=self._status_erzwingen)
         self._entfernt_senden(now)
-        self._reset_senden(now)
         self._meldungen_senden(now)
         self._host_wert("anzeigen", self.host.anzeigen, self.anzeige())  # gescheitert: diese Anzeige entfaellt
 
@@ -674,15 +675,106 @@ class Device:
             if zugang is None:
                 return
             # Die erste Anmeldung meldet den Code im Speicher gleich mit; der Server hat ihn mit der Antwort.
-            self._code_angenommen = True
+            with self._code_sperre:
+                self._code_angenommen = True
+                if self._anhaengig_in_identitaet:  # sonst kam waehrend der Anfrage ein neuer Code: er bleibt anhaengig
+                    self._anhaengig, self._anhaengig_in_identitaet = None, False
         self._link_starten(zugang)
+
+    def anhaengigen_code_erzeugen(self) -> str:
+        """Erzeugt einen Uebernahme-Code nur im Speicher und gibt ihn sofort zurueck, ohne Netzaufruf; der Geraete-Thread
+        meldet seinen Hash im naechsten Takt als ersten Schritt (_anhaengigen_code_melden). Hoechstens ANHAENGIG_SEKUNDEN
+        anhaengig; ein neuer Code ersetzt einen anhaengigen und loescht den Fehlergrund. Aus jedem Thread aufrufbar."""
+        code = identity.new_claim_code()
+        with self._code_sperre:
+            self._anhaengig, self._anhaengig_ab = code, self._clock()
+            self._code_gezeigt = True
+            self._anhaengig_in_identitaet = False
+            self._anhaengig_frei_ab, self._anhaengig_fehler = 0.0, 0
+            self._code_fehler_grund = None
+        return code
+
+    @property
+    def code_fehler_grund(self) -> str | None:
+        """Warum der zuletzt erzeugte Code nicht gilt: "abgelehnt" (der Server hat die Anmeldung des Hashes abgewiesen)
+        oder "frist_abgelaufen" (die Stunde verging ohne Meldung); sonst None. Ein neuer Code loescht ihn."""
+        with self._code_sperre:
+            return self._code_fehler_grund
+
+    def _anhaengigen_code_melden(self) -> None:
+        """Geraete-Thread, erster Schritt des Takts: den anhaengigen Code genau einmal beim Server melden. Ohne Zugang
+        traegt ihn die erste Anmeldung (_link_aufbauen) mit. Nicht erreichbar oder nicht angemeldet: spaeter erneut, mit
+        eigener Pause und ohne Fehlergrund; abgelehnt oder nach der Frist: verworfen mit Grund."""
+        with self._code_sperre:
+            code, ab = self._anhaengig, self._anhaengig_ab
+        if code is None:
+            return
+        jetzt = self._clock()
+        if jetzt - ab >= ANHAENGIG_SEKUNDEN:
+            self._anhaengigen_verwerfen(code, "frist_abgelaufen")
+            return
+        if bootstrap.laden(self._dir) is None:
+            with self._code_sperre:
+                if self._anhaengig == code and not self._anhaengig_in_identitaet:
+                    self.identity = replace(self.identity, claim_code=code)
+                    self._code_angenommen = False
+                    self._anhaengig_in_identitaet = True
+            return
+        if jetzt < self._anhaengig_frei_ab:
+            return
+        faehigkeiten, gescheitert = self._host_wert("faehigkeiten", self.host.faehigkeiten)
+        if gescheitert:
+            return self._anhaengig_spaeter(code)
+        kandidat = replace(self.identity, claim_code=code)
+        try:
+            antwort = self._client_for(kandidat).register(**self._register_args(faehigkeiten))
+        except bootstrap.Rejected as error:
+            logger.warning("Anhaengiger Uebernahme-Code abgelehnt (%s)", error)
+            return self._anhaengigen_verwerfen(code, "abgelehnt")
+        except bootstrap.BootstrapError as error:
+            logger.warning("Anhaengiger Uebernahme-Code nicht gemeldet (%s)", error)
+            return self._anhaengig_spaeter(code)
+        except Exception as error:  # nur Art und Ort, nie der Text
+            logger.error("Anhaengiger Uebernahme-Code nicht gemeldet (%s)%s", type(error).__name__,
+                         commands.fehlerort(error))
+            return self._anhaengig_spaeter(code)
+        bootstrap.device_state_speichern(self._dir, antwort.device_state)
+        if antwort.device_state != "nicht_uebernommen":  # uebernommen oder gesperrt: der Code wird nicht gebraucht
+            return self._anhaengigen_verwerfen(code, None)
+        with self._code_sperre:
+            self.identity, self._code_angenommen = kandidat, True
+            if self._anhaengig == code:
+                self._anhaengig, self._anhaengig_in_identitaet = None, False
+        return None
+
+    def _anhaengig_spaeter(self, code: str) -> None:
+        with self._code_sperre:
+            if self._anhaengig != code:
+                return
+            self._anhaengig_fehler += 1
+            self._anhaengig_frei_ab = self._clock() + min(
+                bootstrap.RETRY_MAX_SECONDS, bootstrap.RETRY_MIN_SECONDS * 2 ** min(self._anhaengig_fehler - 1, 5))
+
+    def _anhaengigen_verwerfen(self, code: str, grund: str | None) -> None:
+        """Verwirft den anhaengigen Code (grund None: ohne Fehler). Steckt er schon in der Identitaet der ersten Anmeldung,
+        ersetzt ein frischer Code ihn, damit dessen Hash nie mehr hinausgeht."""
+        with self._code_sperre:
+            if self._anhaengig != code:
+                return
+            if self._anhaengig_in_identitaet:
+                self.identity = replace(self.identity, claim_code=identity.new_claim_code())
+            self._anhaengig, self._anhaengig_in_identitaet = None, False
+            self._code_fehler_grund, self._code_gezeigt = grund, False
 
     def _code_erneuern(self) -> None:
         """Nach jedem Start kennt der Server nur den Hash des Codes vom letzten Start; ein registriertes, nicht
         uebernommenes Geraet meldet den neuen Code im Speicher ueber register (neuer_uebernahme_code), bis der Server
         ihn angenommen hat. Eigene Pause, damit ein erreichbarer Server den Bootstrap-Backoff nicht beruehrt und ein
-        ausfallender nicht jeden Takt gefragt wird."""
-        if self._code_angenommen or self._clock() < self._code_frei_ab:
+        ausfallender nicht jeden Takt gefragt wird. Ein anhaengiger Code geht vor (_anhaengigen_code_melden): sein
+        Hash ist der, den der Server bekommen soll."""
+        with self._code_sperre:
+            anhaengig = self._anhaengig is not None
+        if anhaengig or self._code_angenommen or self._clock() < self._code_frei_ab:
             return
         if bootstrap.device_state(self._dir) == "uebernommen":  # braucht den Code nicht
             self._code_frei_ab = self._clock() + bootstrap.RETRY_MAX_SECONDS
@@ -1056,15 +1148,41 @@ class Device:
         bootstrap.device_state_speichern(self._dir, antwort.device_state)
         if antwort.device_state != "nicht_uebernommen":
             return "uebernommen"
-        self.identity = kandidat
-        self._code_angenommen = True
+        with self._code_sperre:
+            self.identity = kandidat
+            self._code_angenommen = True
+            # Der Server kennt nur den neuesten Hash: ein anhaengiger Code (und sein Fehlergrund) ist damit erledigt.
+            self._anhaengig, self._anhaengig_in_identitaet, self._code_fehler_grund = None, False, None
+            self._code_gezeigt = False  # dieser Code wurde keiner Seite gezeigt
         return "neu"
 
     @property
     def uebernahme_code(self) -> str | None:
-        """Der Uebernahme-Code, sobald der Server dessen Hash kennt, sonst None: kein Host zeigt einen Code, der beim
-        Server noch nicht gilt."""
-        return self.identity.claim_code if self._code_angenommen else None
+        """Der Code, den ein Host zeigen darf: ein anhaengiger (die Seite zeigt ihn sofort, sein Hash geht beim ersten
+        Netz an den Server), sonst der, dessen Hash der Server angenommen hat; None ohne Code oder nach einem
+        Fehlergrund (code_fehler_grund). Aus jedem Thread lesbar."""
+        with self._code_sperre:
+            if self._code_fehler_grund is not None:
+                return None
+            if self._anhaengig is not None:
+                return self._anhaengig
+            return self.identity.claim_code if self._code_angenommen else None
+
+    @property
+    def code_angenommen(self) -> bool:
+        """Wahr nur, wenn der Server den Hash des Codes angenommen hat: ohne Fehlergrund, ohne anhaengigen Code (dessen
+        Hash der Server noch nicht kennt). Aus jedem Thread lesbar."""
+        with self._code_sperre:
+            return self._code_fehler_grund is None and self._anhaengig is None and self._code_angenommen
+
+    @property
+    def code_status(self) -> tuple[bool, str | None]:
+        """(bereit, fehler_grund) in einem Zug unter der Sperre. bereit = der Server hat den Hash angenommen, der Code wurde
+        einer Seite gezeigt (anhaengigen_code_erzeugen), kein Fehlergrund und kein anhaengiger Code; ein Code, den nach
+        Start, erster Anmeldung oder neuer_uebernahme_code niemand gesehen hat, ist nie bereit."""
+        with self._code_sperre:
+            grund = self._code_fehler_grund
+            return (grund is None and self._anhaengig is None and self._code_angenommen and self._code_gezeigt), grund
 
     def _new_claim_code(self, payload: dict) -> commands.Outcome:
         """Befehl new_claim_code (HA und Server): dieselbe Methode wie der Knopfdruck des Gateways."""
@@ -1172,46 +1290,6 @@ class Device:
         self._entfernt_mid = self._publish("up/entfernt", body)
         if self._entfernt_mid is not None:
             self._entfernt_frei_ab = now + ENTFERNT_WIEDERHOLUNG_SECONDS
-
-    def reset_melden(self) -> None:
-        """Der Host loescht das Geraet gleich (Werksreset): eine letzte, mit dem Geraeteschluessel signierte Meldung
-        up/zurueckgesetzt an den Server, damit er das Geraet sperrt. Hoechstens RESET_FRIST_SECONDS lang, aus jedem
-        Thread; ein zweiter Aufruf aendert nichts. Kommt die Meldung nicht durch, loescht der Host trotzdem."""
-        self._inbox.put(("reset_melden",))
-
-    @property
-    def reset_zugestellt(self) -> bool:
-        """Der Server hat die Ruecksetzmeldung quittiert (PUBACK); aus jedem Thread lesbar. Der Host wartet vor dem
-        Loeschen darauf (hoechstens seine Frist)."""
-        return self._reset_zugestellt
-
-    def _reset_vormerken(self) -> None:
-        if self._reset is not None:
-            return
-        try:
-            ts = str(int(self._echt()))  # echte Zeit wie im Bootstrap: der Server prueft die Signatur gegen seine Uhr
-            signatur = identity.sign(self.identity.signing_key, *wire.ZURUECKGESETZT_SIGNATUR, int(ts),
-                                     self.identity.device_id.encode())
-            self._reset = nachrichten.zurueckgesetzt(ts=ts, signatur=signatur)
-        except Exception as error:  # nie ein Wert im Log (Regel 6)
-            logger.error("Ruecksetzmeldung nicht gebaut (%s)", type(error).__name__)
-            return
-        self._reset_offen = True
-        self._reset_ende = self._clock() + RESET_FRIST_SECONDS
-
-    def _reset_senden(self, now: float) -> None:
-        """Nach hello hinaus, ohne PUBACK im Abstand RESET_WIEDERHOLUNG_SECONDS erneut; nach der Frist wird aufgegeben."""
-        if not self._reset_offen or self._reset is None:
-            return
-        if now >= self._reset_ende:
-            self._reset_offen = False
-            logger.warning("Ruecksetzmeldung nicht zugestellt, Frist abgelaufen")
-            return
-        if not self._bereit or now < self._reset_frei_ab:
-            return
-        self._reset_mid = self._publish("up/zurueckgesetzt", self._reset)
-        if self._reset_mid is not None:
-            self._reset_frei_ab = now + RESET_WIEDERHOLUNG_SECONDS
 
     def _eigene_meldung(self, key: str, meldung: meldungen.Meldung | None) -> None:
         if key not in wire.MELDUNGEN:

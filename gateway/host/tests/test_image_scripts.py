@@ -328,7 +328,7 @@ def test_journal_syncs_every_30_seconds_and_is_persistent():
     """Nach hartem Stromverlust fehlen hoechstens die letzten 30 s (Standard 5 min); die Groesse bleibt begrenzt."""
     text = (GW / "host" / "journald.conf.d" / "smartheat.conf").read_text()
     lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-    assert lines == ["[Journal]", "SystemMaxUse=200M", "SyncIntervalSec=30s", "Storage=persistent"]
+    assert lines == ["[Journal]", "SystemMaxUse=200M", "SyncIntervalSec=30s", "Storage=persistent", "MaxRetentionSec=30day"]
 
 
 def test_config_layer_and_hook_fit_together():
@@ -339,7 +339,7 @@ def test_config_layer_and_hook_fit_together():
     assert re.search(r"^# X-Env-VarPrefix: shg$", layer, re.MULTILINE)
     assert "$IGconf_shg_stage/installer/gateway/image/customize.sh" in layer
     last = layer.index('- bash "$IGconf_shg_stage/installer/gateway/image/customize.sh"')
-    for hook in ("locale_default.sh", "wlan_off.sh", "eth_dhcp.sh", "ab_system.sh", "hostname_default.sh"):
+    for hook in ("locale_default.sh", "wlan_iwd.sh", "eth_dhcp.sh", "ab_system.sh", "hostname_default.sh"):
         assert (IMAGE / hook).stat().st_mode & stat.S_IXUSR, hook
         assert layer.index(f'- bash "$SRCROOT/{hook}" "$1"') < last, hook
     for gone in ("usbboot.sh", "initramfs_check.sh", "post-build.sh"):
@@ -660,7 +660,7 @@ def test_overlay_declares_the_shared_paths_the_watchdog_and_the_werk_mount():
     shared = [ln for ln in (overlay / "rpi-image-gen/slot-shared.d/smartheat.conf").read_text().splitlines()
               if ln and not ln.startswith("#")]
     assert shared == ["Version=1", "Path=/var/lib/smartheat", "Path=/var/lib/docker", "Path=/var/lib/containerd",
-                      "Path=/var/lib/rauc", "Path=/var/lib/systemd/timesync"]
+                      "Path=/var/lib/rauc", "Path=/var/lib/systemd/timesync", "Path=/var/lib/iwd"]
     watchdog = [ln for ln in (overlay / "systemd/system.conf.d/smartheat-watchdog.conf").read_text().splitlines()
                 if ln and not ln.startswith("#")]
     # GW 6.3 (21): Watchdog 10 s; Neustart-Watchdog 5 min (Rueckfall hoechstens 20 min Frist + 5 min Shutdown, R9)
@@ -673,12 +673,13 @@ def test_overlay_declares_the_shared_paths_the_watchdog_and_the_werk_mount():
     assert not any(ln.startswith(("Requires", "Before=local-fs")) for ln in mount)
 
 
-def test_kernel_and_firmware_fragments_set_panic_and_switch_off_wifi_and_bluetooth():
+def test_kernel_and_firmware_fragments_set_panic_regdom_and_switch_off_bluetooth_only():
     fragments = IMAGE / "layer" / "smartheat-gateway.d" / "for"
     assert (fragments / "linux-base/cmdline.d/80-smartheat-panic").read_text() == "panic=10\n"
+    assert (fragments / "linux-base/cmdline.d/80-smartheat-regdom").read_text() == "cfg80211.ieee80211_regdom=DE\n"
     config = [ln for ln in (fragments / "rpi-boot-firmware/config.txt.d/80-smartheat-funk").read_text().splitlines()
               if ln and not ln.startswith("#")]
-    assert config == ["[pi5]", "dtoverlay=disable-wifi-pi5", "dtoverlay=disable-bt-pi5", "dtoverlay="]
+    assert config == ["[pi5]", "dtoverlay=disable-bt-pi5", "dtoverlay="]  # der WLAN-Chip bleibt an
 
 
 def test_system_conf_is_laid_down_by_customize():
@@ -858,13 +859,15 @@ def test_layer_runs_the_locale_hook_before_customize():
 
 
 FAKE_SYSTEMCTL_CHROOT = """#!/bin/bash
-# chroot-Attrappe fuer wlan_off.sh: protokolliert den Befehl und spielt systemctl disable/mask im Root-Dateisystem nach.
+# chroot-Attrappe fuer wlan_iwd.sh: protokolliert den Befehl und spielt systemctl enable/disable im Root-Dateisystem nach.
 root="$1"; shift
 echo "$*" >>"$SHG_FAKE_CHROOT_LOG"
 [ "${SHG_FAKE_CHROOT_RC:-0}" = 0 ] || exit "$SHG_FAKE_CHROOT_RC"
 [ "$1" = systemctl ] || exit 0
 case "$2" in
   disable) rm -f "$root"/etc/systemd/system/*.wants/"$3" ;;
+  enable) mkdir -p "$root/etc/systemd/system/multi-user.target.wants"
+          ln -sf "/usr/lib/systemd/system/$3" "$root/etc/systemd/system/multi-user.target.wants/$3" ;;
   mask) ln -sf /dev/null "$root/etc/systemd/system/$3" ;;
 esac
 """
@@ -885,34 +888,36 @@ def _wlan_root(tmp_path: Path) -> Path:
     return root
 
 
-def _wlan_off(tmp_path: Path, root: Path, rc: int = 0) -> subprocess.CompletedProcess:
+def _wlan_iwd(tmp_path: Path, root: Path, rc: int = 0) -> subprocess.CompletedProcess:
     bindir = tmp_path / "wlanbin"
     bindir.mkdir(exist_ok=True)
     (bindir / "chroot").write_text(FAKE_SYSTEMCTL_CHROOT)
     (bindir / "chroot").chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "SHG_FAKE_CHROOT_LOG": str(tmp_path / "wlan.log"),
            "SHG_FAKE_CHROOT_RC": str(rc)}
-    return subprocess.run(["bash", str(IMAGE / "wlan_off.sh"), str(root)], capture_output=True, text=True,
+    return subprocess.run(["bash", str(IMAGE / "wlan_iwd.sh"), str(root)], capture_output=True, text=True,
                           check=False, env=env)
 
 
-def test_wlan_off_masks_iwd_and_drops_the_wlan_network(tmp_path):
+def test_wlan_iwd_enables_iwd_keeps_hostapd_off_and_drops_the_wlan_network(tmp_path):
     root = _wlan_root(tmp_path)
-    result = _wlan_off(tmp_path, root)
+    wants = root / "etc/systemd/system/multi-user.target.wants"
+    (wants / "hostapd.service").symlink_to("/usr/lib/systemd/system/hostapd.service")
+    result = _wlan_iwd(tmp_path, root)
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "wlan.log").read_text().splitlines()
-    assert calls == ["systemctl disable iwd.service", "systemctl mask iwd.service"]
-    assert os.readlink(root / "etc/systemd/system/iwd.service") == "/dev/null"
-    assert not (root / "etc/systemd/system/multi-user.target.wants/iwd.service").is_symlink()
-    assert (root / "etc/systemd/system/multi-user.target.wants/ssh.service").is_symlink()
+    assert calls == ["systemctl enable iwd.service", "systemctl disable hostapd.service"]
+    assert (wants / "iwd.service").is_symlink() and not (root / "etc/systemd/system/iwd.service").exists()
+    assert not (wants / "hostapd.service").is_symlink()  # den Zugangspunkt startet der WLAN-Dienst selbst
+    assert (wants / "ssh.service").is_symlink()
     assert sorted(p.name for p in (root / "etc/systemd/network").iterdir()) == ["01-eth0.network"]
-    # config.txt gibt es hier nicht und der Hook legt keine an: den Chip schaltet das Fragment 80-smartheat-funk ab
-    assert not (root / "boot").exists()
-    assert _wlan_off(tmp_path, root).returncode == 0  # ein zweiter Lauf ist harmlos
+    # config.txt gibt es hier nicht und der Hook legt keine an; Profile legt der Betrieb auf der Datenpartition an
+    assert not (root / "boot").exists() and not (root / "var/lib/iwd").exists()
+    assert _wlan_iwd(tmp_path, root).returncode == 0  # ein zweiter Lauf ist harmlos
 
 
-def test_wlan_off_fails_when_systemctl_fails(tmp_path):
-    assert _wlan_off(tmp_path, _wlan_root(tmp_path), rc=1).returncode != 0
+def test_wlan_iwd_fails_when_systemctl_fails(tmp_path):
+    assert _wlan_iwd(tmp_path, _wlan_root(tmp_path), rc=1).returncode != 0
 
 
 def _eth_dhcp(root: Path) -> subprocess.CompletedProcess:
@@ -951,9 +956,23 @@ def test_layer_runs_the_eth_dhcp_hook_before_customize():
 
 def test_layer_runs_the_wlan_hook_before_customize():
     layer = (IMAGE / "layer" / "smartheat-gateway.yaml").read_text()
-    assert '- bash "$SRCROOT/wlan_off.sh" "$1"' in layer
-    assert layer.index('- bash "$SRCROOT/wlan_off.sh"') < layer.index(
+    assert '- bash "$SRCROOT/wlan_iwd.sh" "$1"' in layer and "wlan_off" not in layer
+    assert layer.index('- bash "$SRCROOT/wlan_iwd.sh"') < layer.index(
         '- bash "$IGconf_shg_stage/installer/gateway/image/customize.sh"')
+
+
+def test_layer_installs_iwd_hostapd_iw_and_the_wlan_firmware():
+    layer = (IMAGE / "layer" / "smartheat-gateway.yaml").read_text()
+    for package in ("iwd", "hostapd", "iw", "firmware-brcm80211", "wireless-regdb", "dnsmasq-base"):
+        assert f"    - {package}\n" in layer, package
+    assert not (IMAGE / "wlan_off.sh").exists()
+
+
+def test_overlay_lets_iwd_configure_the_network_and_ships_no_profile():
+    overlay = IMAGE / "layer" / "smartheat-gateway.d" / "customize.overlay"
+    conf = [ln for ln in (overlay / "etc/iwd/main.conf").read_text().splitlines() if ln and not ln.startswith("#")]
+    assert conf == ["[General]", "EnableNetworkConfiguration=true"]
+    assert not (overlay / "var/lib/iwd").exists()  # Profile legt der Betrieb auf der Datenpartition an
 
 
 def _roots_pem(path: Path, *namen: str) -> Path:

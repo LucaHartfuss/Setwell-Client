@@ -21,11 +21,14 @@ _.userdata  # smartheat_device/link.py: Parameter der paho-Callback-Signatur
 # --- Testeinstiege mit Namen (Tests und Szenarien treiben den Code ohne Threads) ---
 _.schritt  # smartheat_device/device.py Device.schritt: ein Durchlauf ohne Warten (gateway/tests/world.py, Szenarien)
 _.run_pending  # smartheat_runtime/worker.py RegulationWorker.run_pending: Takt mit Fake-Uhr (Tests im Add-on und Gateway)
+_.code_angenommen  # smartheat_device/device.py: Zwischenstand "Server kennt den Hash" ohne "gezeigt"; Hosts lesen code_status, die Tests beide (test_device_device.py)
 
 # --- Vertragskopie V1 (smartheat_device/wire.py, woertlich wie geraete/device_protocol.py des Servers): Leser im Server ---
 _.MAX_CLOCK_SKEW_SECONDS  # Server: geraete/device_auth.py (Zeitfenster der Signatur); Geraet wertet nur den Status 401
 _.UNAUTHENTICATED_ERROR  # Server: geraete/devices_api.py (Text der 401-Antwort); das Geraet wertet nur den Status 401
 _.ENERGIE_EINHEITEN  # Server: einrichtung/ha_pruefung.py, einrichtung/ha.py, geraete/device_config.py; im Geraet nur gepinnt (bindungsparameter.EINHEITEN)
+_.ZURUECKGESETZT_FIELDS  # Server: Felder der Meldung up/zurueckgesetzt, die er weiter annimmt; das Geraet sendet sie nicht mehr
+_.ZURUECKGESETZT_SIGNATUR  # Server: Signaturbasis der Meldung up/zurueckgesetzt, die er weiter annimmt; das Geraet sendet sie nicht mehr
 _.WEG_ERGEBNISSE  # Server: geraete/device_protocol.py (Ergebnisse von weg_pruefen); das Geraet lehnt den Befehl noch ab
 _.expires_rule  # Feld von wire.Command: Server geraete/device_protocol.py wertet die Regel aus (expires_seconds None)
 

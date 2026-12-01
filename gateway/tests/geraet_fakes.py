@@ -31,7 +31,7 @@ def werk_ablegen(host_dir: Path, seriennummer: str = "SHG-0001", **felder) -> No
     passwort = {"verfahren": "scrypt", "n": anmeldung.SCRYPT_N, "r": anmeldung.SCRYPT_R, "p": anmeldung.SCRYPT_P,
                 "salz": base64.b64encode(bytes(anmeldung.SALZ_BYTES)).decode(),
                 "hash": base64.b64encode(bytes(anmeldung.HASH_BYTES)).decode()}
-    werk = {"format": "smartheat-werk-1", "seriennummer": seriennummer, "hostname": "smartheat-0001",
+    werk = {"format": "smartheat-werk-2", "seriennummer": seriennummer, "hostname": "smartheat-0001",
             "passwort": passwort, "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"} | felder
     (host_dir / anmeldung.WERK_DATEI).write_text(json.dumps(werk))
 
@@ -96,6 +96,7 @@ class FakeDeviceSicht:
         self.konf, self.bed, self.dirty = konf, bedienung, dirty
         self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
         self.uebernahme_code = "ABCDEFGHIJKLMNOP"
+        self.code_fehler_grund = None
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
         self.wuensche: list = []

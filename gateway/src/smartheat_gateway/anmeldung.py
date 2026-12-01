@@ -45,10 +45,11 @@ SPERRE_ERSTE = 60.0
 SPERRE_MAX = 3600.0
 SITZUNG_SEKUNDEN = 3600.0
 SITZUNG_MAX = 16
+HOTSPOT_SITZUNG_MAX = 8  # eigener Topf der Hotspot-Sitzungen (ohne Passwort): sie verdraengen keine Passwort-Sitzung
 
 WERK_DATEI = "werk.json"
 WERK_MAX_BYTES = 4096
-_FORMAT = "smartheat-werk-1"
+_FORMAT = "smartheat-werk-2"
 _FELDER = {"format", "seriennummer", "hostname", "passwort", "bespielt", "hardware"}
 _PASSWORT = {"verfahren", "n", "r", "p", "salz", "hash"}
 _SERIENNUMMER = re.compile(r"[A-Z0-9-]{4,32}", re.ASCII)
@@ -237,32 +238,48 @@ class Pruefstelle:
 
 
 class Sitzungen:
-    """Angemeldete Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens 16 (die aelteste faellt)."""
+    """Angemeldete Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens `hoechstens` (die aelteste faellt). Jede
+    Sitzung traegt ein eigenes CSRF-Token fuer die Formulare hinter der Anmeldung; es lebt und stirbt mit ihr. Eine an
+    eine Client-Adresse gebundene Sitzung (`neu(adresse)`) gilt nur fuer Anfragen von genau dieser Adresse; eine
+    ungebundene gilt fuer jede."""
 
-    def __init__(self, jetzt: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, jetzt: Callable[[], float] = time.monotonic, hoechstens: int = SITZUNG_MAX) -> None:
         self._jetzt = jetzt
+        self._hoechstens = hoechstens
         self._lock = threading.Lock()
-        self._ablauf: OrderedDict[str, float] = OrderedDict()
+        # Sitzung -> (Ablauf, CSRF-Token, gebundene Adresse oder None)
+        self._ablauf: OrderedDict[str, tuple[float, str, str | None]] = OrderedDict()
 
-    def neu(self) -> str:
+    def neu(self, adresse: str | None = None) -> str:
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._ablauf[token] = self._jetzt() + SITZUNG_SEKUNDEN
-            while len(self._ablauf) > SITZUNG_MAX:
+            self._ablauf[token] = (self._jetzt() + SITZUNG_SEKUNDEN, secrets.token_urlsafe(32), adresse)
+            while len(self._ablauf) > self._hoechstens:
                 self._ablauf.popitem(last=False)
         return token
 
-    def gueltig(self, token: str | None) -> bool:
+    def csrf(self, token: str | None, adresse: str | None = None) -> str | None:
+        """Das CSRF-Token der gueltigen Sitzung `token` fuer eine Anfrage von `adresse`, sonst None (eine gebundene
+        Sitzung gilt nur fuer ihre Adresse)."""
         if not token:
-            return False
+            return None
         with self._lock:
             jetzt = self._jetzt()
-            for abgelaufen in [name for name, ablauf in self._ablauf.items() if jetzt >= ablauf]:
+            for abgelaufen in [name for name, (ablauf, _, _) in self._ablauf.items() if jetzt >= ablauf]:
                 del self._ablauf[abgelaufen]
-            treffer = False
-            for name in self._ablauf:  # ueber alle, in konstanter Zeit je Eintrag
-                treffer |= hmac.compare_digest(name.encode(), token.encode())
+            treffer = None
+            for name, (_, csrf, gebunden) in self._ablauf.items():  # ueber alle, in konstanter Zeit je Eintrag
+                if hmac.compare_digest(name.encode(), token.encode()) and (gebunden is None or gebunden == adresse):
+                    treffer = csrf
             return treffer
+
+    def gueltig(self, token: str | None, adresse: str | None = None) -> bool:
+        return self.csrf(token, adresse) is not None
+
+    def csrf_gueltig(self, token: str | None, eingabe: str | None, adresse: str | None = None) -> bool:
+        """Gehoert `eingabe` zum CSRF-Token der gueltigen Sitzung `token` (fuer `adresse`)? Vergleich in konstanter Zeit."""
+        erwartet = self.csrf(token, adresse)
+        return erwartet is not None and eingabe is not None and hmac.compare_digest(erwartet.encode(), eingabe.encode())
 
 
 class Zugang:
@@ -272,6 +289,7 @@ class Zugang:
         self._werk_pfad = werk_pfad
         self.pruefstelle = Pruefstelle(self._eintrag, jetzt)
         self.sitzungen = Sitzungen(jetzt)
+        self.hotspot_sitzungen = Sitzungen(jetzt, HOTSPOT_SITZUNG_MAX)  # ohne Passwort, an die Adresse gebunden
 
     def werk(self) -> dict | None:
         return werk_lesen(self._werk_pfad)

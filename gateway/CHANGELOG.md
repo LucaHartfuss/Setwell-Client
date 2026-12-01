@@ -2,6 +2,53 @@
 
 ## 1.0.0
 
+- Eine abgewiesene WLAN-Eingabe (Sitzung abgelaufen, veraltete Seite, unlesbare Eingabe) zeigt im Hotspot die WLAN-Seite
+  mit dem Grund ganz oben statt einer leeren Antwort und schreibt eine Journalzeile ohne Eingaben; lehnt der Host ab,
+  steht der Grund über einem frischen Formular, und die Erfolgsseite erklärt den Ablauf samt Wiederöffnung des Hotspots.
+
+- Das WLAN richtet der Kunde ueber den Hotspot `Setwell-<nnnn>` des Geraets und die Geraeteseite ein; die Anmeldung dort
+  gelingt mit dem Passwort vom Etikett, und die WLAN-Wahl ist nur aus dem Hotspot erreichbar, nicht aus dem Heimnetz.
+  Im offenen Hotspot entfällt die zweite Anmeldung an der Geräteseite (der Beitritt verlangt das Etikett-Passwort schon);
+  die Firewall verwirft dafür gefälschte Absender aus dem Hotspot-Netz an jeder anderen Schnittstelle.
+  Der Hotspot öffnet von selbst nach einem Zeitplan (nie mit Kabel, nie während eines Probestarts), der DNS-Dienst
+  des Hotspots und die Umleitung der Geräteseite führen Handys zur Anmeldeseite, und ein Fehler beim Verbinden öffnet ihn für 10 Minuten neu.
+
+- Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
+  den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann
+  dunkel), wenn der Server ihn abgelehnt hat oder die Frist abgelaufen ist. Der offene Hotspot blinkt kurz-lang. Die
+  Meldung „WLAN geändert“ kommt nicht für eine Einrichtung vor der Übernahme.
+
+- Das Gateway-Image schaltet das WLAN nicht mehr ab, sondern richtet es fuer die Einrichtung ein: `iwd` (Heim-WLAN,
+  aktiviert), `hostapd` und `dnsmasq-base` (Hotspot; ihre Units bleiben aus, der WLAN-Dienst startet sie selbst), `iw`,
+  `wireless-regdb` und `firmware-brcm80211`, Land DE auf der Kernel-Kommandozeile; Profile liegen auf der
+  Datenpartition (`/var/lib/iwd`), nie im Image. Nur Bluetooth bleibt per Overlay aus. Die Image-Pruefungen verlangen
+  das und weisen ein abgeschaltetes WLAN, ein Profil im Image oder aktive hostapd-/dnsmasq-Units ab.
+
+- „Code anzeigen“ auf der Geraeteseite ersetzt den Knopf fuer den Uebernahme-Code; der Code erscheint erst auf diese
+  Anforderung.
+
+- Der Werksreset per Taste entfaellt: die Taste des Pi bleibt ohne Wirkung, es gibt keinen Dienst, der sie liest, und das
+  Geraet meldet keine Ruecksetzung mehr. Die Ursprungswerte setzt nur die Abmeldung durch den Server zurueck.
+
+- Die Geraeteseite schuetzt ihre Aktionen gegen fremde Aufrufe (CSRF-Token, Pruefung des Origin-Kopfs).
+
+- Aendert sich das WLAN des Geraets, meldet es das als Meldung „WLAN geaendert“ an den Server.
+
+- **Aenderung, die ein Neubespielen verlangt:** Die Werksdaten haben jetzt Format 2 und enthalten den Schluessel des
+  Hotspots; Format 1 wird abgelehnt, bereits bespielte Geraete muessen mit Format 2 neu bespielt werden.
+
+- Fuer den Hotspot gibt es eine eigene Firewall-Tabelle, die nur waehrend der WLAN-Einrichtung die noetigen Zugriffe
+  erlaubt. Fehlt sie bei offenem Hotspot, schliesst der Hotspot sofort und oeffnet erst nach einer Pause wieder.
+
+- Das Heim-WLAN geht bei einem unterbrochenen Verbindungsversuch (Stromausfall, Absturz) nicht mehr verloren: die
+  Sicherung der Profile liegt auf dem Datentraeger, der Start stellt den Stand vor dem Versuch wieder her. Passwoerter mit
+  `\` oder Leerzeichen am Anfang oder Ende kommen richtig bei iwd an.
+
+- Ein gescheiterter Verbindungsversuch verlaengert das Hotspot-Fenster hoechstens fuenfmal; ist das Heim-WLAN inzwischen
+  verbunden, oeffnet er keinen Hotspot. Reagiert das WLAN des Gateways beim Verbinden nicht, nennt die Seite das als Grund;
+  waehrend des Versuchs zeigt die Leuchte den Hotspot schon als zu. Ein WLAN-Wechsel zaehlt nur, wenn das Geraet
+  ausdruecklich als uebernommen gilt. Der WLAN-Dienst laeuft zusaetzlich gehaertet (systemd).
+
 - Das geplante Vorab-Release 0.9.1 wurde nie veroeffentlicht; sein Inhalt geht in 1.0.0 auf.
 
 - Betriebsart „nur lesen“: Dieser Stand schreibt nie an Therme oder Thermostate. Die Sperre ist ein fester Wert im
@@ -11,7 +58,7 @@
   Kreiszustand `in_betrieb` gilt als `testphase_ohne`; Kaelteschutz und Notfall-Boost loesen aus, schreiben aber nichts
   und melden je Ausloesung einmal `meldung.kaelteschutz_ohne_eingriff` (rot). Das `hello` traegt die Faehigkeit
   `nur_lesen` ohne `kaelteschutz` und `programm`, je Start geht einmal die Info `meldung.nur_lesen`. Die Rueckstellung
-  meldet `zurueckgesetzt: false`, der Werksreset `ursprungswerte: false`. Ein Test-Image ohne Sperre entsteht nur ueber
+  meldet `zurueckgesetzt: false`. Ein Test-Image ohne Sperre entsteht nur ueber
   ein Bau-Argument; die Pruefung vor dem Signieren verlangt die Sperre im fertigen Image.
 
 - Erstes Release mit der echten Release-Root im Schluesselbund (statt des Platzhalters): das Geraet nimmt Updates an,
@@ -24,8 +71,8 @@
 - Ein Systemupdate meldet seine Fehler mit eigenen Gruenden (`system_download`, `system_installation`, `system_fehlstart`,
   `system_ungesund`, `system_netzprobe`); das Update der Container behaelt seine bisherigen Gruende.
 
-- Der Uebernahme-Code erscheint erst nach dem Knopfdruck am Geraet und liegt nur im Speicher; nach einem Neustart gibt
-  es einen neuen Code, eine alte Datei `claim_code` wird beim Start geloescht.
+- Der Uebernahme-Code liegt nur im Speicher; nach einem Neustart gibt es einen neuen Code, eine alte Datei
+  `claim_code` wird beim Start geloescht.
 
 - Der Abschnitt „Anmelden beim Hersteller“ der LAN-Seite zeigt neben dem Link einen QR-Code derselben Adresse
   (Inline-SVG, offline mit `segno` 1.6.6 erzeugt, gepinnt in der Lock). Er erscheint unter denselben Bedingungen wie der
@@ -41,7 +88,7 @@
   oeffentlichen Schluessel.
 
 - Der Uebernahme-Code hat 16 Zeichen (80 Bit) statt 12 und gilt am Gateway 1 Stunde; eine vorhandene Datei mit dem alten
-  Code wird beim Start durch einen neuen ersetzt. Das Code-Fenster nach dem Knopfdruck bleibt bei 15 Minuten.
+  Code wird beim Start durch einen neuen ersetzt. Das Code-Fenster nach „Code anzeigen“ bleibt bei 15 Minuten.
 
 - Die LAN-Seite zeigt bei uebernommenem Geraet die Zeile „uebernommen“ mit der maskierten Adresse des Kontos
   (`a***@e***.com`), sobald der Server sie kennt. Der LED-Zustand `wartet_auf_einrichtung` blinkt jetzt gleichmaessig

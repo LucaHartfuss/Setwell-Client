@@ -663,7 +663,7 @@ def test_a_persistently_failing_led_write_is_logged_once_per_error_type_and_on_r
     einen ERROR und bei der Erholung eine INFO (nur Typnamen, Regel 6)."""
     fehler: list[Exception] = [OSError("platte voll")]
 
-    def update(zustand, code_fenster=False):
+    def update(zustand, code_fenster=False, **felder):
         if fehler:
             raise fehler[0]
 
@@ -715,3 +715,131 @@ def test_das_gateway_hat_kein_ereignis_der_integration_und_meldet_nie_push_nicht
     assert not hasattr(gh.GatewayDeviceHost, "push_stand")
     quellen = Path(gh.__file__).parent
     assert not [p.name for p in quellen.rglob("*.py") if "push_nicht_zugestellt" in p.read_text()]
+
+
+# --- WLAN-Wechsel: der Host schreibt host/wlan_wechsel.json, der Container meldet jeden Wechsel einmal ---
+
+def _wechsel(welt, zaehler):
+    (welt.host_dir / gh.WECHSEL_DATEI).parent.mkdir(parents=True, exist_ok=True)
+    dateien.schreiben_json(welt.host_dir / gh.WECHSEL_DATEI, {"zaehler": zaehler, "ts": "2027-01-15T07:00:00+00:00"},
+                           modus=dateien.LESBAR)
+
+
+def _wlan_meldungen(welt):
+    return [eintrag for eintrag in welt.device.meldungen if eintrag[0] == "wlan_geaendert"]
+
+
+def _neuer_host(welt, clock):
+    """Neustart des Containers: neuer Geraete-Host auf demselben Datenordner und Host-Ordner."""
+    host = gh.GatewayDeviceHost(welt.paths, welt.mirror, host_dir=welt.host_dir, clock=clock,
+                                wall=lambda: welt.wall["t"], echt=lambda: welt.wall["t"])
+    host.verbinden(welt.device)
+    return host
+
+
+def test_ein_wlan_wechsel_wird_einmal_gemeldet_nicht_je_takt(welt):
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []  # keine Datei, kein Wechsel
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == [("wlan_geaendert", meldungen.neu("meldung.wlan_geaendert"), False)]
+    _wechsel(welt, 2)
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 2
+
+
+def test_mehrere_wechsel_zwischen_zwei_takten_sind_eine_meldung(welt):
+    welt.host.anzeigen(_anzeige())  # Stand 0 ist gesehen
+    _wechsel(welt, 4)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_ein_gesehener_wechsel_wird_nach_dem_neustart_nicht_erneut_gemeldet(welt, clock):
+    welt.host.anzeigen(_anzeige())
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige())
+    neu = _neuer_host(welt, clock)
+    neu.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+    _wechsel(welt, 2)
+    neu.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 2
+
+
+def test_ein_wechsel_vor_der_uebernahme_wird_nie_gemeldet(welt):
+    """Die Einrichtung des WLANs vor der Uebernahme (oder vor einem Besitzerwechsel) ist kein "WLAN geaendert": der Stand
+    gilt bei der Uebernahme als gesehen; erst der naechste Wechsel danach wird gemeldet."""
+    _wechsel(welt, 1)
+    for stand in ("nicht_uebernommen", None):
+        welt.host.anzeigen(_anzeige("nicht_uebernommen", device_state=stand, eingerichtet=False))
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+    _wechsel(welt, 2)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_ohne_verbindung_des_geraetekerns_wird_der_wlan_wechsel_nachgeholt(welt):
+    welt.host.anzeigen(_anzeige())  # Stand 0 ist gesehen
+    _wechsel(welt, 1)
+    geraet, welt.host.device = welt.host.device, None
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+    welt.host.verbinden(geraet)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_bei_sperre_wird_der_wlan_wechsel_trotzdem_gemeldet(welt, monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    welt.host.anzeigen(_anzeige("gesperrt"))
+    _wechsel(welt, 1)
+    welt.host.anzeigen(_anzeige("gesperrt"))
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+@pytest.mark.parametrize("inhalt", ['{"zaehler": -1}', '{"zaehler": "3"}', '{"zaehler": 2.5}', '{"zaehler": true}',
+                                    '{"zaehler": null}', '{"ts": "x"}', "[1]", "kaputt{", ""])
+def test_ein_ungueltiger_inhalt_der_wechseldatei_wird_ignoriert(welt, inhalt):
+    (welt.host_dir / gh.WECHSEL_DATEI).parent.mkdir(parents=True, exist_ok=True)
+    (welt.host_dir / gh.WECHSEL_DATEI).write_text(inhalt)
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+
+
+def test_ein_anderer_zaehler_als_gesehen_wird_gemeldet_auch_ein_kleinerer(welt):
+    """Verliert der Host die Datei, beginnt sein Zaehler wieder bei 0: jede Abweichung ist ein Wechsel."""
+    welt.host.anzeigen(_anzeige())
+    _wechsel(welt, 5)
+    welt.host.anzeigen(_anzeige())
+    _wechsel(welt, 1)  # Host-Datei verloren, der naechste Wechsel zaehlt wieder ab 1
+    welt.host.anzeigen(_anzeige())
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 2
+
+
+@pytest.mark.parametrize("inhalt", [None, "kaputt{", '{"zaehler": -1}'])
+def test_ein_fehlender_oder_unlesbarer_gesehen_stand_uebernimmt_den_aktuellen_ohne_meldung(welt, inhalt):
+    welt.paths.wlan_gesehen.parent.mkdir(parents=True, exist_ok=True)
+    if inhalt is not None:
+        welt.paths.wlan_gesehen.write_text(inhalt)
+    _wechsel(welt, 7)
+    welt.host.anzeigen(_anzeige())
+    assert _wlan_meldungen(welt) == []
+    assert dateien.lesen_json(welt.paths.wlan_gesehen) == {"zaehler": 7}
+    _wechsel(welt, 8)
+    welt.host.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1
+
+
+def test_ohne_wechseldatei_und_ohne_gesehen_stand_gilt_null_als_gesehen(welt, clock):
+    welt.host.anzeigen(_anzeige())
+    assert dateien.lesen_json(welt.paths.wlan_gesehen) == {"zaehler": 0}
+    neu = _neuer_host(welt, clock)
+    _wechsel(welt, 1)  # nach dem Neustart: der Stand 0 blieb auf der Platte, der erste Wechsel wird gemeldet
+    neu.anzeigen(_anzeige())
+    assert len(_wlan_meldungen(welt)) == 1

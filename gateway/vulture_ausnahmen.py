@@ -9,6 +9,7 @@ _.zigbee_devices  # smartheat_gateway/befehle.py
 _.driver_login  # smartheat_gateway/befehle.py
 _.sign_off  # smartheat_gateway/befehle.py
 _.neue_identitaet  # smartheat_gateway/befehle.py
+_.new_claim_code  # smartheat_gateway/befehle.py
 
 # --- paho-mqtt: Callback-Attribute und Callback-Signaturen (lokaler Bus, CallbackAPIVersion.VERSION2) ---
 _.on_connect  # smartheat_gateway/bus.py: paho ruft client.on_connect
@@ -18,7 +19,7 @@ _.userdata  # smartheat_gateway/bus.py: Parameter der paho-Callback-Signatur
 
 # --- http.server: BaseHTTPRequestHandler ruft die Methoden ueber ihren Namen ---
 _.do_GET  # smartheat_gateway/diagnose.py: Antwort auf GET
-_.do_POST  # smartheat_gateway/diagnose.py: Antwort auf POST (nur /anmelden)
+_.do_POST  # smartheat_gateway/diagnose.py: Antwort auf POST (/anmelden, /code)
 _.log_message  # smartheat_gateway/diagnose.py: ueberschreibt das Zugriffslog (still)
 _.send_response  # smartheat_gateway/diagnose.py: ueberschreibt die Antwort ohne Server-Kopf (kein Banner, S-13)
 _.send_error  # smartheat_gateway/diagnose.py: ueberschreibt die Fehlerseite der Basisklasse (nennt Methode und Version)

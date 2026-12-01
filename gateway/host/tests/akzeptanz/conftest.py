@@ -3,7 +3,7 @@ tests/akzeptanz): ohne das lade pytest die Fixtures und Hilfen der uebrigen Test
 unabhaengig von ihnen. Maschinell geprueft werden: jede ID aus IDS hat genau einen Test, kein Test ohne Marker oder mit
 unbekannter ID, kein skip und kein xfail (auch nicht zur Laufzeit), jeder Test laeuft und besteht (kein -k, --deselect,
 -m, --co: ein unvollstaendiger Lauf endet mit Exit 1), keine Importe ausser Standardbibliothek, pytest, cryptography und
-dem Produkt, und die Attrappen der Welt gleichen in ihrer Form den echten Rueckrufen (subprocess.run, werksreset.warten)."""
+dem Produkt, und die Attrappen der Welt gleichen in ihrer Form den echten Rueckrufen (subprocess.run, Startauswahl)."""
 import ast
 import inspect
 import subprocess
@@ -14,7 +14,7 @@ import pytest
 
 ORDNER = Path(__file__).resolve().parent
 #: alle Szenarien dieser Suite; jede ID hat genau einen Test mit @pytest.mark.akzeptanz("<ID>")
-IDS = ("AK-G4-04", "AK-G9-03", "AK-G9-04", "AK-G10-03")
+IDS = ("AK-G4-04", "AK-G9-04", "AK-G10-03")
 #: Tests der Suite (Node-ID) und die, die bestanden haben; die Deckung der Laeufe prueft pytest_sessionfinish
 GESAMMELT: set[str] = set()
 BESTANDEN: set[str] = set()
@@ -54,20 +54,16 @@ def _importfehler() -> list[str]:
 
 def _signaturfehler() -> list[str]:
     """Die Attrappen nehmen nur Parameter, die das Gegenstueck kennt (subprocess.run reicht den Rest an Popen)."""
-    from welt import Docker, Welt
+    from welt import Docker
     from welt_release import AufzeichnendeStartauswahl
 
-    from smartheat_host import startauswahl, werksreset
+    from smartheat_host import startauswahl
 
     erlaubt = set(inspect.signature(subprocess.run).parameters) | set(inspect.signature(subprocess.Popen).parameters)
     fehler = []
     for name in list(inspect.signature(Docker.__call__).parameters)[2:]:
         if name not in erlaubt:
             fehler.append(f"Docker.__call__: Parameter {name!r} kennt subprocess.run nicht")
-    echt = list(inspect.signature(werksreset.warten).parameters)[:2]
-    attrappe = list(inspect.signature(Welt.warte).parameters)[1:]
-    if attrappe != echt:
-        fehler.append(f"warte{tuple(attrappe)} weicht von werksreset.warten{tuple(echt)} ab")
     protokoll = {n: list(inspect.signature(f).parameters)[1:] for n, f in vars(startauswahl.Startauswahl).items()
                  if callable(f) and not n.startswith("_")}
     attrappe_methoden = {n: list(inspect.signature(f).parameters)[1:] for n, f in vars(AufzeichnendeStartauswahl).items()

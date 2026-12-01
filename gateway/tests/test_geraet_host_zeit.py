@@ -1,6 +1,6 @@
 """Der Gateway-Host trennt die fachliche von der echten Zeit: Zeitstempel der Nachrichten laufen auf fachlicher Zeit
-(mit Zeitraffer-Versatz), was der Host-Dienst auf der Platte mit echter Zeit schreibt (Alter von host/status.json,
-Zeitstempel einer Werksreset-Anfrage) wird gegen die echte Zeit gelesen und beantwortet."""
+(mit Zeitraffer-Versatz), was der Host-Dienst auf der Platte mit echter Zeit schreibt (Alter von host/status.json)
+wird gegen die echte Zeit gelesen."""
 import json
 import os
 import subprocess
@@ -48,16 +48,6 @@ def test_ein_hoststatus_auf_fachlicher_zeit_gilt_als_veraltet(tmp_path, clock):
     host, host_dir = _host(tmp_path, clock, wall=lambda: ECHT + VERSATZ, echt=lambda: ECHT)
     _hoststatus(host_dir, ECHT + VERSATZ)
     assert host.uhr_synchron() is None
-
-
-def test_die_antwort_auf_den_werksreset_traegt_die_echte_zeit(tmp_path, clock):
-    host, _ = _host(tmp_path, clock, wall=lambda: ECHT + VERSATZ, echt=lambda: ECHT)
-    host.paths.data.mkdir(parents=True, exist_ok=True)
-    host._reset_antworten((7, _iso(ECHT - 5)), True)
-    antwort = json.loads(host.paths.werksreset_bereit.read_text())
-    assert antwort["ts"] == _iso(ECHT)
-    assert host._reset_beantwortet((7, _iso(ECHT - 5))) is True
-    assert host._reset_beantwortet((7, _iso(ECHT + 5))) is False  # eine Anfrage nach der Antwort bleibt offen
 
 
 def test_zeitstempel_der_nachrichten_bleiben_fachlich(tmp_path, clock):

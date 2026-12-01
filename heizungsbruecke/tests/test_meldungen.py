@@ -66,6 +66,16 @@ def test_die_meldung_unter_update_noetig_folgt_dem_kritischen_eintrag_und_dem_da
     assert (meldung.code, meldung.stufe) == (code, stufe)
 
 
+def test_wlan_geaendert_ist_ein_gelber_hinweis_ohne_parameter_und_ohne_netzname():
+    meldung = meldungen.neu("meldung.wlan_geaendert")
+    assert meldung.stufe == "gelb" and meldung.params == {}
+    text = meldungen.text(meldung)
+    assert "WLAN" in text and "{" not in text
+    assert meldungen.aus_dict(meldungen.zu_dict(meldung)) == meldung
+    with pytest.raises(ValueError):
+        meldungen.neu("meldung.wlan_geaendert", ssid="Netz")  # kein Netzname auf dem Draht
+
+
 def test_integration_veraltet_ist_orange_ohne_parameter():
     meldung = meldungen.neu("meldung.integration_veraltet")
     assert meldung.stufe == "orange" and meldung.params == {}

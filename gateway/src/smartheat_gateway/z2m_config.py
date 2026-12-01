@@ -33,6 +33,7 @@ advanced:
   network_key: GENERATE
   pan_id: GENERATE
   ext_pan_id: GENERATE
+  channel: 20
   last_seen: ISO_8601
   log_level: warning
 """

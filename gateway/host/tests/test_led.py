@@ -26,12 +26,11 @@ def test_known_states_have_patterns(tmp_path, zustand):
 
 @pytest.mark.parametrize("inhalt", [pytest.param("[" * 60000, id="listen"),
                                     pytest.param('{"a":' * 12000, id="objekte")])
-def test_eine_tief_geschachtelte_datei_zeigt_stoerung_bzw_kein_knopf_muster(tmp_path, inhalt):
+def test_eine_tief_geschachtelte_datei_zeigt_stoerung(tmp_path, inhalt):
     """Der Container schreibt die Zustandsdatei; der LED-Dienst darf an einer tiefen Schachtelung nicht abbrechen."""
     path = tmp_path / "agent_state.json"
     path.write_text(inhalt)
     assert led.state_from_file(path) == "stoerung"
-    assert led.knopf_muster(path) is None
 
 
 def test_patterns_cover_exactly_the_device_states():
@@ -45,14 +44,36 @@ def test_blocked_and_update_needed_are_distinct_from_each_other_and_from_stoerun
 
 
 def test_all_patterns_are_pairwise_distinct():
-    """F-1: der Kunde unterscheidet die Muster mit dem Auge, vor allem `reset_bereit` und `reset_laeuft` (Regel 4) von
-    `startet`, `keine_verbindung` und `regelt`. Jeder Zustand hat sein eigenes Muster."""
+    """Der Kunde unterscheidet die Muster mit dem Auge. Jeder Zustand und `code_sichtbar` haben ihr eigenes Muster."""
     gleiche: dict[tuple, set[str]] = {}
     for name, muster in led.MUSTER.items():
         gleiche.setdefault(muster, set()).add(name)
     doppelt = [namen for namen in gleiche.values() if len(namen) > 1]
     assert doppelt == []
-    assert len(led.MUSTER) == len(led.PATTERNS) + len(led.KNOPF_MUSTER)  # kein Knopf-Muster ueberschreibt einen Zustand
+    # code_sichtbar, hotspot_offen, uebernahme_bereit und uebernahme_fehler ueberschreiben keinen Zustand
+    assert len(led.MUSTER) == len(led.PATTERNS) + 4
+
+
+def _signatur(muster):
+    """Folge der Pulsklassen der An-Phasen: k (kurz, hoechstens 0,2 s), m (mittel), l (lang, mindestens 0,6 s)."""
+    return "".join("k" if dauer <= 0.2 else "l" if dauer >= 0.6 else "m" for an, dauer in muster if an)
+
+
+def test_die_muster_der_uebernahme_und_des_hotspots_haben_eine_eigene_signatur():
+    """Der Kunde sieht Pulsklassen und Zahl der Pulse, nicht Zehntelsekunden: hotspot_offen (kurz, lang),
+    uebernahme_bereit (dreimal lang) und uebernahme_fehler (fuenfmal kurz) kommen in keinem anderen Muster vor."""
+    eigene = {"hotspot_offen": "kl", "uebernahme_bereit": "lll", "uebernahme_fehler": "kkkkk"}
+    for name, signatur in eigene.items():
+        assert _signatur(led.MUSTER[name]) == signatur, name
+        andere = {n for n, m in led.MUSTER.items() if n != name and _signatur(m) == signatur}
+        assert andere == set(), (name, andere)
+
+
+def test_uebernahme_bereit_hat_nach_dem_dritten_puls_eine_lange_pause():
+    muster = led.UEBERNAHME_BEREIT
+    assert muster[-1] == (False, 1.6) and [on for on, _ in muster].count(True) == 3
+    assert round(sum(d for _, d in muster), 1) == 4.8
+    assert round(sum(d for _, d in led.HOTSPOT_OFFEN), 1) == 3.0
 
 
 def test_stale_unreadable_or_unknown_state_is_stoerung(tmp_path):
@@ -238,13 +259,7 @@ def test_sigterm_right_after_taking_the_trigger_still_gives_it_back(tmp_path, mo
     assert (led_dir / "trigger").read_text() == "mmc0"
 
 
-# --- Knopf (GP8): Muster und Vorrang ---------------------------------------------------------------------------------
-
-def _knopf_datei(tmp_path, muster, bis):
-    pfad = tmp_path / "led_knopf.json"
-    pfad.write_text(json.dumps({"muster": muster, "bis": bis}))
-    return pfad
-
+# --- Code-Fenster: Muster und Vorrang --------------------------------------------------------------------------------
 
 def _state_mit_fenster(tmp_path, zustand, fenster):
     path = tmp_path / "agent_state.json"
@@ -252,33 +267,18 @@ def _state_mit_fenster(tmp_path, zustand, fenster):
     return path
 
 
-def test_knopf_muster_sind_nur_fuer_den_host_und_nicht_im_geraetekern():
+def test_code_sichtbar_ist_nur_fuer_den_host_und_nicht_im_geraetekern():
     from smartheat_device import wire
 
-    assert set(led.KNOPF_MUSTER) == {"reset_bereit", "reset_laeuft", "code_sichtbar"}
-    assert not set(led.KNOPF_MUSTER) & set(wire.ZUSTAENDE)
-    assert led.KNOPF_MUSTER["reset_bereit"] == ((True, 0.1), (False, 0.1), (True, 0.1), (False, 0.7))
-    assert led.KNOPF_MUSTER["reset_laeuft"] == ((True, 0.25), (False, 0.25))
-    assert led.KNOPF_MUSTER["code_sichtbar"] == ((True, 0.2), (False, 0.8))
+    assert "code_sichtbar" not in wire.ZUSTAENDE
+    assert led.MUSTER["code_sichtbar"] == ((True, 0.2), (False, 0.8))
 
 
 def test_led_vorrang(tmp_path):
-    """led_knopf.json > code_fenster in agent_state.json > Zustand."""
-    jetzt = time.time()
-    state = _state_mit_fenster(tmp_path, "regelt", True)
-    knopf = _knopf_datei(tmp_path, "reset_bereit", jetzt + 30)
-    assert led.muster_waehlen(state, knopf) == "reset_bereit"  # Knopf vor Code-Fenster
-    knopf = _knopf_datei(tmp_path, "reset_laeuft", jetzt + 30)
-    assert led.muster_waehlen(state, knopf) == "reset_laeuft"
-    knopf = _knopf_datei(tmp_path, "stoerung", jetzt + 30)
-    assert led.muster_waehlen(state, knopf) == "stoerung"
-    # abgelaufen oder ohne Datei: das Code-Fenster
-    knopf = _knopf_datei(tmp_path, "reset_bereit", jetzt - 1)
-    assert led.muster_waehlen(state, knopf) == "code_sichtbar"
-    assert led.muster_waehlen(state, tmp_path / "fehlt.json") == "code_sichtbar"
-    # ohne Fenster: der Zustand
-    assert led.muster_waehlen(_state_mit_fenster(tmp_path, "regelt", False), tmp_path / "fehlt.json") == "regelt"
-    assert led.muster_waehlen(_state(tmp_path, "keine_verbindung"), tmp_path / "fehlt.json") == "keine_verbindung"
+    """code_fenster in agent_state.json > Zustand."""
+    assert led.state_from_file(_state_mit_fenster(tmp_path, "regelt", True)) == "code_sichtbar"
+    assert led.state_from_file(_state_mit_fenster(tmp_path, "regelt", False)) == "regelt"
+    assert led.state_from_file(_state(tmp_path, "keine_verbindung")) == "keine_verbindung"
 
 
 def test_nur_ein_echtes_true_oeffnet_das_code_fenster(tmp_path):
@@ -295,60 +295,27 @@ def test_ein_veralteter_oder_unbekannter_zustand_bleibt_stoerung_auch_mit_fenste
     assert led.state_from_file(_state_mit_fenster(tmp_path, "unbekannt", True)) == "stoerung"
 
 
-@pytest.mark.parametrize("inhalt", [
-    "kaputt{", "[]", "{}", '{"muster": "reset_bereit"}', '{"bis": 99999999999}',
-    '{"muster": "regelt", "bis": 99999999999}',  # kein Muster der Knopf-Datei
-    '{"muster": "code_sichtbar", "bis": 99999999999}',  # kommt nur aus agent_state.json
-    '{"muster": ["reset_bereit"], "bis": 99999999999}', '{"muster": "reset_bereit", "bis": "99999999999"}',
-    '{"muster": "reset_bereit", "bis": true}', '{"muster": "reset_bereit", "bis": null}',
-])
-def test_unbrauchbare_knopf_datei_gilt_nicht(tmp_path, inhalt):
-    knopf = tmp_path / "led_knopf.json"
-    knopf.write_text(inhalt)
-    assert led.muster_waehlen(_state(tmp_path, "regelt"), knopf) == "regelt"
-
-
-def test_knopf_datei_als_symlink_oder_fifo_gilt_nicht_und_blockiert_nicht(tmp_path):
-    ziel = tmp_path / "ziel.json"
-    ziel.write_text(json.dumps({"muster": "reset_bereit", "bis": time.time() + 30}))
-    link = tmp_path / "link.json"
-    link.symlink_to(ziel)
-    assert led.muster_waehlen(_state(tmp_path, "regelt"), link) == "regelt"
-    fifo = tmp_path / "fifo.json"
-    os.mkfifo(fifo)
-    assert led.muster_waehlen(_state(tmp_path, "regelt"), fifo) == "regelt"
-
-
-def test_knopf_datei_endet_genau_bei_bis(tmp_path):
-    knopf = _knopf_datei(tmp_path, "reset_bereit", 1000.0)
-    state = _state(tmp_path, "regelt")
-    assert led.muster_waehlen(state, knopf, now=lambda: 999.99) == "reset_bereit"
-    assert led.muster_waehlen(state, knopf, now=lambda: 1000.0) == "regelt"
-
-
-@pytest.mark.parametrize("muster", ["reset_bereit", "reset_laeuft", "code_sichtbar"])
-def test_play_spielt_die_knopf_muster(tmp_path, muster):
+def test_play_spielt_das_muster_code_sichtbar(tmp_path):
     base = tmp_path / "ACT"
     base.mkdir()
     writes = []
     device = led.Led(base)
     device.set = lambda on: writes.append(on)  # type: ignore[method-assign]
     clock = [0.0]
-    pattern = led.KNOPF_MUSTER[muster]
-    led.play(device, lambda: muster, lambda: clock[0], lambda s: clock.__setitem__(0, clock[0] + s), steps=len(pattern))
+    pattern = led.MUSTER["code_sichtbar"]
+    led.play(device, lambda: "code_sichtbar", lambda: clock[0], lambda s: clock.__setitem__(0, clock[0] + s),
+             steps=len(pattern))
     assert writes == [on for on, _ in pattern]
 
 
-def test_main_waehlt_das_muster_mit_vorrang_des_knopfs(tmp_path, monkeypatch):
-    """`main` liest led_knopf.json (KNOPF_DATEI) vor agent_state.json."""
+def test_main_liest_den_zustand_aus_agent_state(tmp_path, monkeypatch):
+    """`main` wertet agent_state.json einschliesslich code_fenster aus."""
     led_dir = tmp_path / "ACT"
     led_dir.mkdir()
     (led_dir / "trigger").write_text("none [mmc0]\n")
     (tmp_path / "data").mkdir()
-    _state(tmp_path / "data", "regelt")
-    knopf = _knopf_datei(tmp_path, "reset_laeuft", time.time() + 60)
+    _state_mit_fenster(tmp_path / "data", "regelt", True)
     monkeypatch.setattr(led, "find_led", lambda: led_dir)
-    monkeypatch.setattr(led, "KNOPF_DATEI", knopf)
     monkeypatch.setenv("SHG_ROOT", str(tmp_path))
     gesehen = []
 
@@ -357,10 +324,136 @@ def test_main_waehlt_das_muster_mit_vorrang_des_knopfs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(led, "play", spielen)
     led.main()
-    assert gesehen == ["reset_laeuft"]
+    assert gesehen == ["code_sichtbar"]
 
 
 def test_wartet_auf_einrichtung_blinkt_anders_als_nicht_uebernommen():
     """Wer das Gateway uebernommen hat, soll an der LED sehen, dass es nicht mehr auf einen Code wartet."""
     assert led.PATTERNS["wartet_auf_einrichtung"] != led.PATTERNS["nicht_uebernommen"]
     assert led.MUSTER["wartet_auf_einrichtung"] not in [m for n, m in led.MUSTER.items() if n != "wartet_auf_einrichtung"]
+
+
+def _wlan(tmp_path, offen, age=0, inhalt=None):
+    path = tmp_path / "led_wlan.json"
+    path.write_text(json.dumps({"hotspot_offen": offen} if inhalt is None else inhalt))
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_hotspot_offen_hat_ein_eigenes_muster():
+    assert led.MUSTER["hotspot_offen"] == ((True, 0.2), (False, 0.4), (True, 1.2), (False, 1.2))
+    assert "hotspot_offen" not in led.PATTERNS
+
+
+@pytest.mark.parametrize("zustand", ["regelt", "stoerung", "update_noetig"])
+def test_offener_hotspot_hat_vorrang_vor_dem_zustand_und_dem_code_fenster(tmp_path, zustand):
+    wlan = _wlan(tmp_path, True)
+    assert led.state_from_file(_state_mit_fenster(tmp_path, zustand, True), wlan_datei=wlan) == "hotspot_offen"
+
+
+def test_offener_hotspot_zeigt_sich_auch_bei_veraltetem_oder_fehlendem_zustand(tmp_path):
+    wlan = _wlan(tmp_path, True)
+    assert led.state_from_file(_state(tmp_path, "regelt", age=10_000), wlan_datei=wlan) == "hotspot_offen"
+    assert led.state_from_file(tmp_path / "fehlt.json", wlan_datei=wlan) == "hotspot_offen"
+
+
+def test_geschlossener_hotspot_aendert_nichts(tmp_path):
+    wlan = _wlan(tmp_path, False)
+    assert led.state_from_file(_state(tmp_path, "regelt"), wlan_datei=wlan) == "regelt"
+
+
+def test_eine_alte_wlan_datei_gilt_nicht(tmp_path):
+    state = _state(tmp_path, "regelt")
+    assert led.state_from_file(state, wlan_datei=_wlan(tmp_path, True, age=55)) == "hotspot_offen"
+    assert led.state_from_file(state, wlan_datei=_wlan(tmp_path, True, age=65)) == "regelt"
+
+
+@pytest.mark.parametrize("inhalt", [{"hotspot_offen": "ja"}, {"hotspot_offen": 1}, {}, [True], "x"])
+def test_nur_ein_echtes_true_in_der_wlan_datei_zaehlt(tmp_path, inhalt):
+    assert led.state_from_file(_state(tmp_path, "regelt"),
+                               wlan_datei=_wlan(tmp_path, True, inhalt=inhalt)) == "regelt"
+
+
+def test_eine_fehlende_oder_kaputte_wlan_datei_aendert_nichts(tmp_path):
+    state = _state(tmp_path, "regelt")
+    assert led.state_from_file(state, wlan_datei=tmp_path / "fehlt.json") == "regelt"
+    kaputt = tmp_path / "kaputt.json"
+    kaputt.write_text("{")
+    assert led.state_from_file(state, wlan_datei=kaputt) == "regelt"
+
+
+def _state_uebernahme(tmp_path, zustand="nicht_uebernommen", age=0, **felder):
+    path = tmp_path / "agent_state.json"
+    path.write_text(json.dumps({"zustand": zustand, "seit": "x", "ts": "x", **felder}))
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_die_uebernahme_muster_sind_nur_am_host_und_liegen_in_den_vorgegebenen_zeiten():
+    from smartheat_device import wire
+
+    assert "uebernahme_bereit" not in wire.ZUSTAENDE and "uebernahme_fehler" not in wire.ZUSTAENDE
+    # bereit: dreimal lang (0,8 s), dann 1,6 s dunkel; fehler: fuenf schnelle Pulse (0,1 s), dann eine Sekunde dunkel.
+    assert led.MUSTER["uebernahme_bereit"] == ((True, 0.8), (False, 0.4)) * 2 + ((True, 0.8), (False, 1.6))
+    assert led.MUSTER["uebernahme_fehler"] == ((True, 0.1), (False, 0.1)) * 4 + ((True, 0.1), (False, 1.1))
+    for name in ("uebernahme_bereit", "uebernahme_fehler"):
+        assert sum(sekunden for _, sekunden in led.MUSTER[name]) == pytest.approx(
+            4.8 if name == "uebernahme_bereit" else 2.0)
+
+
+def test_bereit_zur_uebernahme_zeigt_sich_nur_im_zustand_nicht_uebernommen(tmp_path):
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_bereit=True)) == "uebernahme_bereit"
+    for zustand in ("regelt", "startet", "wartet_auf_einrichtung", "keine_verbindung", "gesperrt", "stoerung"):
+        assert led.state_from_file(_state_uebernahme(tmp_path, zustand, code_bereit=True)) == zustand
+
+
+def test_uebernahme_fehler_zeigt_sich_nur_im_zustand_nicht_uebernommen(tmp_path):
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_fehler=True)) == "uebernahme_fehler"
+    for zustand in ("regelt", "startet", "wartet_auf_einrichtung", "keine_verbindung", "gesperrt", "stoerung"):
+        assert led.state_from_file(_state_uebernahme(tmp_path, zustand, code_fehler=True)) == zustand
+
+
+def test_vorrang_hotspot_vor_fehler_vor_bereit_vor_code_sichtbar_vor_zustand(tmp_path):
+    felder = dict(code_fehler=True, code_bereit=True, code_fenster=True)
+    assert led.state_from_file(_state_uebernahme(tmp_path, **felder), wlan_datei=_wlan(tmp_path, True)) == "hotspot_offen"
+    assert led.state_from_file(_state_uebernahme(tmp_path, **felder), wlan_datei=_wlan(tmp_path, False)) \
+        == "uebernahme_fehler"
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_bereit=True, code_fenster=True)) == "uebernahme_bereit"
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_fenster=True)) == "code_sichtbar"
+    assert led.state_from_file(_state_uebernahme(tmp_path, code_bereit=False, code_fehler=False)) == "nicht_uebernommen"
+
+
+@pytest.mark.parametrize("name", ["code_bereit", "code_fehler"])
+@pytest.mark.parametrize("wert", ["ja", 1, None, [True], "true"])
+def test_nur_ein_echtes_true_zeigt_ein_uebernahme_muster(tmp_path, name, wert):
+    assert led.state_from_file(_state_uebernahme(tmp_path, **{name: wert})) == "nicht_uebernommen"
+
+
+def test_ohne_die_felder_zeigt_nicht_uebernommen_wie_bisher(tmp_path):
+    assert led.state_from_file(_state_uebernahme(tmp_path)) == "nicht_uebernommen"
+
+
+@pytest.mark.parametrize("name", ["code_bereit", "code_fehler"])
+def test_eine_veraltete_datei_bleibt_stoerung_auch_mit_uebernahme_feld(tmp_path, name):
+    assert led.state_from_file(_state_uebernahme(tmp_path, age=301, **{name: True})) == "stoerung"
+    assert led.state_from_file(_state_uebernahme(tmp_path, "unbekannt", **{name: True})) == "stoerung"
+
+
+def test_main_liest_die_wlan_datei_unter_run_smartheat(tmp_path, monkeypatch):
+    led_dir = tmp_path / "ACT"
+    led_dir.mkdir()
+    (led_dir / "trigger").write_text("none [mmc0]\n")
+    monkeypatch.setattr(led, "find_led", lambda: led_dir)
+    monkeypatch.setenv("SHG_ROOT", str(tmp_path))
+    gesehen = []
+
+    def zustand(pfad, now=time.time, wlan_datei=None):
+        gesehen.append(wlan_datei)
+        return "regelt"
+
+    monkeypatch.setattr(led, "state_from_file", zustand)
+    monkeypatch.setattr(led, "play", lambda device, read_state, *args, **kwargs: read_state())
+    led.main()
+    assert gesehen == [led.Path("/run/smartheat/led_wlan.json")]

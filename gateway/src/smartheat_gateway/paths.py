@@ -1,6 +1,6 @@
 """Dateien unter /data. Ein Schreiber je Datei: Geraetekern = device/ (Identitaet,
 Zertifikat, Dokumente, Befehle); Laufzeit = runtime/, agent_state.json (LED), inventur.json,
-aufraeumen.json, werksreset_bereit.json, werksreset_abmeldung.json, software_soll.json, updates_soll.json, software_quittung.json, secrets/drivers/ (Treiber-Anmeldungen); Host-Updater =
+aufraeumen.json, software_soll.json, updates_soll.json, software_quittung.json, secrets/drivers/ (Treiber-Anmeldungen); Host-Updater =
 software_meldungen.json, updates_veraltet.json; quota/ unter einem Lock je Pfad im Prozess."""
 import os
 from dataclasses import dataclass
@@ -23,17 +23,13 @@ class Paths:
     device_dir = property(lambda self: self.data / "device")
     rastung = property(lambda self: self.data / "device" / "sicherheitssatz.json")  # = device_dir / rastung.DATEI
     agent_state = property(lambda self: self.data / "agent_state.json")
+    wlan_gesehen = property(lambda self: self.data / "wlan_gesehen.json")  # zuletzt gemeldeter Stand von host/wlan_wechsel.json
     runtime_dir = property(lambda self: self.data / "runtime")
     inventur = property(lambda self: self.data / "inventur.json")
     #: Sicherung im Format vor der Kreisordnung; die Laufzeit liest sie nie, nur ihr Vorhandensein stoppt den Start
     alter_backup = property(lambda self: self.data / "runtime" / "backup.json")
     anlage_budget = property(lambda self: self.runtime_dir / _ANLAGE_BUDGET)
     abgemeldet = property(lambda self: self.data / "runtime" / "abgemeldet.json")
-    werksreset_bereit = property(lambda self: self.data / "werksreset_bereit.json")
-    #: Die Ruecksetzmeldung ist beim Server quittiert; der Host wartet vor dem Loeschen darauf (hoechstens 10 s)
-    werksreset_gemeldet = property(lambda self: self.data / "werksreset_gemeldet.json")
-    #: Vermerk des Geraete-Hosts: diese Abmeldung (abgemeldet.json) stammt von einer Reset-Anfrage {seq, ts, anlage}
-    werksreset_abmeldung = property(lambda self: self.data / "werksreset_abmeldung.json")
     aufraeumen = property(lambda self: self.data / "aufraeumen.json")
     software_soll = property(lambda self: self.data / "software_soll.json")
     software_meldungen = property(lambda self: self.data / "software_meldungen.json")

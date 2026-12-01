@@ -35,8 +35,6 @@ def _host(name: str, body: dict, feld: str = "host") -> None:
 HELLO_NUR_HA = ("auto_update", "integration_version")
 _INTEGRATION_VERSION = re.compile(r"[0-9A-Za-z.+-]{1,32}")  # die Form, die der Server annimmt
 _SERIENNUMMER = re.compile(r"[A-Z0-9-]{4,32}")  # die Form, die der Server annimmt
-_SIGNATUR = re.compile(r"[A-Za-z0-9_-]{1,512}")  # base64url ohne Auffuellung (wire.SIGNATURE_ENCODING)
-_ZEITSTEMPEL = re.compile(r"[0-9]{1,12}")  # Sekunden seit der Epoche als Ziffernfolge, wie sie signiert wird
 
 
 def integration_version_gueltig(wert) -> bool:
@@ -152,18 +150,6 @@ def entfernt(*, wahl: str, ts: str) -> dict:
     body = pruefen("entfernt", {"schema": wire.SCHEMA, "wahl": wahl, "ts": ts}, wire.ENTFERNT_FIELDS)
     if wahl not in wire.ENTFERNT_WAHLEN:
         raise Vertragsfehler("entfernt: wahl steht nicht in ENTFERNT_WAHLEN")
-    return body
-
-
-def zurueckgesetzt(*, ts: str, signatur: str) -> dict:
-    """up/zurueckgesetzt: das Geraet wurde auf Werkszustand zurueckgesetzt und meldet es mit dem alten Schluessel.
-    `signatur` deckt Methode, Pfad, `ts` und die Geraete-ID ab (wire.ZURUECKGESETZT_SIGNATUR); `ts` sind die Sekunden seit
-    der Epoche als Ziffernfolge."""
-    body = pruefen("zurueckgesetzt", {"schema": wire.SCHEMA, "ts": ts, "signatur": signatur}, wire.ZURUECKGESETZT_FIELDS)
-    if not isinstance(ts, str) or _ZEITSTEMPEL.fullmatch(ts) is None:
-        raise Vertragsfehler("zurueckgesetzt: ts ist keine Ziffernfolge")
-    if not isinstance(signatur, str) or _SIGNATUR.fullmatch(signatur) is None:
-        raise Vertragsfehler("zurueckgesetzt: signatur ist kein base64url-Text")
     return body
 
 

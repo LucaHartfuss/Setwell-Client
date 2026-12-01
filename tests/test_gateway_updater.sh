@@ -148,7 +148,7 @@ printf 'SHG_ROOT=%s\nSHG_DEVICE_API_URL=http://%s:8090\nSHG_DIAG_HOSTNAMES=runti
 py 'import base64, json, sys
 null = lambda n: base64.b64encode(bytes(n)).decode()
 passwort = {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": null(16), "hash": null(32)}
-json.dump({"format": "smartheat-werk-1", "seriennummer": "SHG-0001", "hostname": "smartheat-0001", "passwort": passwort,
+json.dump({"format": "smartheat-werk-2", "seriennummer": "SHG-0001", "hostname": "smartheat-0001", "passwort": passwort,
            "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"}, open(sys.argv[1], "w"))' "$DATA/host/werk.json" \
   || die "werk.json"
 # Die Test-PKI bleibt 0700/0600 (gateway_lib.sh): ihre Leser laufen als PKI_USER.

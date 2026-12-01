@@ -1,5 +1,5 @@
 """Diagnoseseite auf dem Geraetekern - Zustand statt Uebernahmestatus, Hinweise, eigene Meldungen,
-abgelehnte Konfiguration, Code nur solange nicht eingerichtet und nach einem Knopfdruck. Schutz gegen DNS-Rebinding und
+abgelehnte Konfiguration, Code nur solange nicht eingerichtet und nach der Anforderung der Seite. Schutz gegen DNS-Rebinding und
 fremde Clients. Die Seite verlangt eine Sitzung (Anmeldung: test_anmeldung.py); die Tests hier fragen mit einer
 gueltigen Sitzung (COOKIE), der Gesundheitsserver braucht keine."""
 import contextlib
@@ -139,7 +139,7 @@ def test_healthz_and_page_over_http():
 
 
 def test_the_code_is_on_the_page_only_while_not_claimed(geraet):
-    """Auch bei offenem Code-Fenster (nach einem Knopfdruck) zeigt die Seite den Code nur an einem nicht uebernommenen
+    """Auch bei offenem Code-Fenster (nach der Anforderung der Seite) zeigt die Seite den Code nur an einem nicht uebernommenen
     Geraet; ohne Fenster nie (test_geraet_host_code.py)."""
     sicht = geraet.device
     geraet.code_fenster_bis = geraet._clock() + 100.0
@@ -256,6 +256,103 @@ def test_dns_rebinding_host_is_refused_on_every_route(path):
 ])
 def test_host_allowed(header, allowed):
     assert host_allowed(header, parse_hostnames(" shg.lan , ,")) is allowed
+
+
+# --- Captive Portal: Handys fragen nach festen Adressen; im Hotspot fuehrt jeder fremde Host auf die Seite des Geraets ---
+
+PROBE_HOSTS = [
+    "captive.apple.com", "connectivitycheck.gstatic.com", "www.msftconnecttest.com", "detectportal.firefox.com",
+    "clients3.google.com", "irgendwas.example",
+]
+PROBE_PFADE = ["/hotspot-detect.html", "/generate_204", "/connecttest.txt", "/canonical.html", "/", "/healthz", "/wlan"]
+
+
+def _anfrage_mit_host(port: int, method: str, path: str, host: str, cookie: bool = False, body: bytes | None = None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.putrequest(method, path, skip_host=True)
+        connection.putheader("Host", host)
+        if cookie:
+            connection.putheader("Cookie", COOKIE)
+        if body is not None:
+            connection.putheader("Content-Type", "application/x-www-form-urlencoded")
+            connection.putheader("Content-Length", str(len(body)))
+        connection.endheaders(body)
+        response = connection.getresponse()
+        return response.status, response.read(), response.headers
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def portal_server(monkeypatch):
+    """Server fuer Clients aus dem Hotspot-Netz (der Test-Client ist Loopback; die Netzpruefung wird gesetzt)."""
+    zustand = {"hotspot": True}
+    monkeypatch.setattr(diagnostics, "im_hotspot_netz", lambda adresse: zustand["hotspot"])
+    server = start_server(0, lambda: SNAPSHOT, parse_hostnames("shg.lan"), zugang=ZUGANG)
+    try:
+        yield server.server_address[1], zustand
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("host", PROBE_HOSTS)
+@pytest.mark.parametrize("pfad", PROBE_PFADE)
+def test_hotspot_client_with_a_foreign_host_is_redirected_to_the_device_without_content(portal_server, host, pfad):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, "GET", pfad, host)
+    assert status == 302 and body == b""
+    assert headers["Location"] == "http://10.213.47.1/"
+    assert headers["Cache-Control"] == "no-store" and "Set-Cookie" not in headers
+
+
+def test_the_redirect_target_is_the_hotspot_address_of_the_device():
+    assert diagnostics.UMLEITUNG == f"http://{diagnostics.HOTSPOT_NETZ[1]}/" == "http://10.213.47.1/"
+
+
+def test_a_session_does_not_change_the_redirect_and_leaks_nothing(portal_server):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, "GET", "/", "captive.apple.com", cookie=True)
+    assert (status, body, headers["Location"]) == (302, b"", "http://10.213.47.1/")
+
+
+@pytest.mark.parametrize("host", ["10.213.47.1", "10.213.47.1:80", "192.168.2.40", "localhost", "shg.lan"])
+def test_hotspot_client_with_an_own_host_gets_the_page_as_before(portal_server, host):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, "GET", "/healthz", host, cookie=True)
+    assert status == 200 and "Location" not in headers
+
+
+@pytest.mark.parametrize("methode", ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+def test_a_foreign_host_is_never_redirected_for_other_methods_than_get(portal_server, methode):
+    port, _ = portal_server
+    status, body, headers = _anfrage_mit_host(port, methode, "/anmelden", "captive.apple.com",
+                                              body=b"passwort=x" if methode == "POST" else None)
+    assert status == (403 if methode == "POST" else 501) and body == b"" and "Location" not in headers
+
+
+def test_a_post_with_a_foreign_host_does_not_reach_the_login(portal_server, monkeypatch):
+    port, _ = portal_server
+    versuche = []
+    monkeypatch.setattr(ZUGANG.pruefstelle, "anmelden", lambda passwort: versuche.append(passwort) or "falsch")
+    status, _, _ = _anfrage_mit_host(port, "POST", "/anmelden", "evil.example", body=b"passwort=x")
+    assert status == 403 and versuche == []
+
+
+def test_from_the_house_network_a_foreign_host_stays_refused_without_redirect(portal_server):
+    port, zustand = portal_server
+    zustand["hotspot"] = False
+    for pfad in PROBE_PFADE:
+        status, body, headers = _anfrage_mit_host(port, "GET", pfad, "captive.apple.com")
+        assert (status, body) == (403, b"") and "Location" not in headers, pfad
+
+
+def test_a_non_local_client_gets_no_redirect_either(portal_server, monkeypatch):
+    port, _ = portal_server
+    monkeypatch.setattr(diagnostics, "client_allowed", lambda adresse: False)
+    status, body, headers = _anfrage_mit_host(port, "GET", "/", "captive.apple.com")
+    assert (status, body) == (403, b"") and "Location" not in headers
 
 
 # --- Angreifer im LAN: nur lesend, kein Zustand aendert sich, langsame und viele Verbindungen blockieren nicht ---
@@ -658,14 +755,15 @@ def test_schluessel_de_gleich_en_und_nur_einfache_platzhalter():
     for sprache in (de, en):
         for schluessel, text in sprache.items():
             assert text.strip(), schluessel
-            assert "{" not in text and "}" not in text, schluessel  # {produkt} ist eingesetzt, sonst nichts
+            assert "{" not in text.replace("{sekunden}", "") and "}" not in text.replace("{sekunden}", ""), schluessel
+            # {produkt} ist eingesetzt; {sekunden} setzt die Erfolgsseite ein
             assert "<" not in text and "&" not in text, schluessel
     assert "SmartHeat" in de["titel"] and "SmartHeat" in en["titel"]
     rohe = json.loads((Path(lokale_texte.__file__).parent / "lokale_texte.json").read_text(encoding="utf-8"))
     assert set(rohe) == {"de", "en"}
     for sprache in rohe.values():
         for text in sprache.values():
-            assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}"}
+            assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}", "{sekunden}"}
 
 
 def test_jeder_zustand_und_jedes_anmeldeergebnis_hat_einen_text_in_beiden_sprachen():
@@ -751,7 +849,7 @@ def test_der_sprachkopf_wird_nie_ausgegeben(lan_server, fremd):
     assert "Accept-Language" not in page
 
 
-# --- Hinweis auf das uebernehmende Konto: dauerhaft, nicht nur im Fenster des Knopfs ---
+# --- Hinweis auf das uebernehmende Konto: dauerhaft, nicht nur im Fenster nach "Code anzeigen" ---
 
 def test_die_seite_zeigt_uebernommen_und_die_maske_dauerhaft_ohne_offenes_fenster(geraet):
     geraet.code_fenster_bis = None

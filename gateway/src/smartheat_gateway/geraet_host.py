@@ -13,27 +13,18 @@ Aufraeumen, das der naechste Start ausfuehrt (vergessen). Die Software-Bruecke s
 Updaters (software_meldungen.json, fortlaufende seq) als up/result mit dokument software und quittiert die zuletzt
 gesendete seq in software_quittung.json.
 
-Der Uebernahme-Code entsteht nur nach einem Knopfdruck am Geraet (SG-02, GPC21, S-2): der Knopf-Dienst des Hosts schreibt
-host/knopf.json {seq, ts}; ein Druck ist eine Aenderung dieses Paars gegenueber dem zuletzt gesehenen (nicht "seq
-groesser": der Host setzt eine zerstoerte Datei auf seq 1 zurueck). Die erste nach dem Start lesbare Datei (oder ihr
-Fehlen) ist nur Grundlinie, ein Neustart oeffnet kein Fenster. Ein Druck ruft Device.neuer_uebernahme_code; "neu" oeffnet
-das Code-Fenster fuer 15 min, ein Druck binnen 60 s nach dem letzten neuen Code verlaengert es nur. Fenster und Drossel
-stehen nur im Speicher (monotone Uhr); die LED-Datei meldet das offene Fenster als code_fenster.
+Der Uebernahme-Code entsteht nur auf Anforderung der Geraeteseite nach der Anmeldung dort (S-2): code_anfordern laeuft im
+Seiten-Thread und erzeugt ueber Device.anhaengigen_code_erzeugen einen Code, nie fuer ein uebernommenes oder gesperrtes
+Geraet; binnen 60 s nach der letzten Erzeugung liefert es denselben Code (Device.uebernahme_code). Jeder Aufruf oeffnet das
+Code-Fenster fuer 15 min neu. Fenster und Drossel stehen nur im Speicher (monotone Uhr). Die LED-Datei meldet das offene Fenster
+als code_fenster, dazu uebernommen, code_bereit (der Server hat den Hash des Codes angenommen, das Geraet ist nicht
+uebernommen) und code_fehler (der Geraetekern nennt einen Fehlergrund). Ein Wechsel auf einen Fehlergrund geht einmal an uebernahme_fehler_melden.
 
-Der Werksreset (GP8, GPC9) kommt vom Knopf-Dienst des Hosts, nie von hier: eine neue Anfrage (Paar seq, ts) in
-host/werksreset.json mit Phase angefordert setzt die Ursprungswerte zurueck wie sign_off (Abmelde-Markierung, Neustart der
-Laufzeit) und antwortet mit data/werksreset_bereit.json {seq, ts, ursprungswerte}, sobald die Laufzeit abgemeldet ohne Grund
-zeigt; ein nicht eingerichtetes Geraet antwortet sofort mit false. Die Anfrage beim Start gilt nur dann als neu, wenn die
-Datei sie noch nicht beantwortet (gleiche seq, ts nicht frueher); die Loeschung selbst macht der Host.
-Ein verworfener Reset (Anfrage verschwindet, ohne dass der Host die Phase loeschen erreichte) hebt die Abmeldung wieder auf,
-aber nur eine, die diese Anfragen gesetzt haben (Vermerk data/werksreset_abmeldung.json {seq, ts, anlage}, nach einem Neustart
-des Containers weiter gueltig); eine Abmeldung durch sign_off bleibt (Vermerk dann weg). Danach startet die Laufzeit neu.
-Erst in der Phase loeschen ruft der Host-Adapter einmal Device.reset_melden (letzte, signierte Meldung an den Server, best
-effort); in angefordert und bei einem verworfenen Reset meldet er nichts. Nach dem PUBACK legt er data/werksreset_gemeldet.json
-an, auf die der Host vor dem Loeschen hoechstens 10 s wartet. Das hello traegt die Seriennummer aus host/werk.json."""
-import json
+Einen Werksreset am Geraet gibt es nicht; die Ursprungswerte setzt nur die Abmeldung (sign_off) zurueck. Das hello traegt die
+Seriennummer aus host/werk.json."""
 import logging
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -42,7 +33,7 @@ from pathlib import Path
 from smartheat_core import dateien, meldungen, zustandspfade
 from smartheat_core.logtext import lesbar
 from smartheat_core.zeitquelle import echte_epoche, fachliche_epoche
-from smartheat_device import fehler, nachrichten, programm, wire
+from smartheat_device import bootstrap, fehler, nachrichten, programm, wire
 from smartheat_device.commands import CommandRegister
 from smartheat_device.geraet_host_basis import GeraetHostBasis
 from smartheat_device.host import Anzeige
@@ -53,9 +44,10 @@ from smartheat_gateway.drivers.base import KIND_CLOUD
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.texts import SHG_TEXTS
 from smartheat_gateway.version import GATEWAY_VERSION
+from smartheat_gateway.wlan_uebergabe import WlanUebergabe
 from smartheat_gateway.zigbee import ZigbeeMirror
 from smartheat_runtime import dokument_config
-from smartheat_runtime.status import STATUS_ABGEMELDET, ohne_kreise
+from smartheat_runtime.status import ohne_kreise
 
 logger = logging.getLogger(__name__)
 
@@ -63,13 +55,11 @@ logger = logging.getLogger(__name__)
 WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"}
 
 UHR_MAX_ALTER_SECONDS = 300
+WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
 SOFTWARE_SECONDS = 10
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
 CODE_FENSTER_SEKUNDEN = 900.0  # der Code ist 15 min sichtbar (GPC21)
 CODE_ABSTAND_SEKUNDEN = 60.0  # hoechstens ein neuer Code je 60 s (GPC21)
-KNOPF_DATEI = "knopf.json"  # im Host-Ordner, geschrieben vom Knopf-Dienst (smartheat_host.knopf)
-WERKSRESET_DATEI = "werksreset.json"  # im Host-Ordner, geschrieben vom Werksreset des Hosts (smartheat_host.werksreset)
-_UNBEKANNT = object()  # noch keine Datei gelesen
 
 
 def _iso(wall: float) -> str:
@@ -103,27 +93,31 @@ class StatusSink:
 
 
 class ZustandsDatei:
-    """LED-Datei: {zustand, seit, ts, code_fenster}; bei einem Wechsel von Zustand oder Code-Fenster sofort, sonst
-    mindestens alle `every` s (der LED-Dienst zeigt eine Datei aelter als 5 min als stoerung). Der LED-Dienst liest
-    `code_fenster` (nur ein echtes true zaehlt, smartheat_host.led.state_from_file). Wird hier nie gelesen, nur
-    ueberschrieben."""
+    """LED-Datei: {zustand, seit, ts, code_fenster, uebernommen, code_bereit, code_fehler}; bei einem Wechsel eines Felds
+    sofort, sonst mindestens alle `every` s (der LED-Dienst zeigt eine Datei aelter als 5 min als stoerung). Der
+    LED-Dienst liest `code_fenster` (nur ein echtes true zaehlt, smartheat_host.led.state_from_file). Wird hier nie
+    gelesen, nur ueberschrieben."""
 
     def __init__(self, path: Path, now_iso: Callable[[], str], clock: Callable[[], float],
                  every: float = 60.0) -> None:
         self._path, self._now_iso, self._clock, self._every = path, now_iso, clock, every
-        self._last: tuple[str, bool, float] | None = None
+        self._last: tuple[str, bool, bool, bool, bool] | None = None
+        self._last_at = 0.0
         self._since: str | None = None
 
-    def update(self, zustand: str, code_fenster: bool = False) -> None:
+    def update(self, zustand: str, code_fenster: bool = False, *, uebernommen: bool = True,
+               code_bereit: bool = False, code_fehler: bool = False) -> None:
         now = self._clock()
-        if (self._last is not None and self._last[:2] == (zustand, code_fenster)
-                and now - self._last[2] < self._every):
+        stand = (zustand, code_fenster, uebernommen, code_bereit, code_fehler)
+        if self._last == stand and now - self._last_at < self._every:
             return
         if self._last is None or self._last[0] != zustand:
             self._since = self._now_iso()
         dateien.schreiben_json(self._path, {"zustand": zustand, "seit": self._since, "ts": self._now_iso(),
-                                            "code_fenster": code_fenster}, modus=dateien.LESBAR)
-        self._last = (zustand, code_fenster, now)
+                                            "code_fenster": code_fenster, "uebernommen": uebernommen,
+                                            "code_bereit": code_bereit, "code_fehler": code_fehler},
+                               modus=dateien.LESBAR)
+        self._last, self._last_at = stand, now
 
 
 def vergessen(paths: Paths) -> bool:
@@ -200,13 +194,14 @@ class GatewayDeviceHost(GeraetHostBasis):
     def __init__(self, paths: Paths, mirror: ZigbeeMirror, *, host_dir: Path,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
-                 neustart: Callable[[], None] | None = None) -> None:
+                 neustart: Callable[[], None] | None = None,
+                 uebernahme_fehler_melden: Callable[[str], object] | None = None) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
-        #: Neustart der Laufzeit nach dem Markieren (sign_off und Werksreset); Standard: EV_RELOAD an den Worker
+        #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
         self._neustart_weg = neustart if neustart is not None else self.neustart_anfordern
         #: `wall` ist die fachliche Zeit (Zeitstempel der Nachrichten und des Zustands, kann im Test versetzt sein);
-        #: `echt` die Systemzeit, in der der Host-Dienst seine Dateien schreibt (host/status.json, Werksreset-Anfrage)
+        #: `echt` die Systemzeit, in der der Host-Dienst seine Dateien schreibt (host/status.json)
         self._clock, self._wall, self._echt = clock, wall, echt
         self.zustand = GeraetZustand()
         self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
@@ -220,15 +215,14 @@ class GatewayDeviceHost(GeraetHostBasis):
         #: Ende des Code-Fensters und Zeitpunkt des letzten neuen Codes (monotone Uhr, nur im Speicher)
         self.code_fenster_bis: float | None = None
         self.letzter_code: float | None = None
-        self._code_hinweis: tuple[str, float] | None = None  # (keine_verbindung|uebernommen, bis) des letzten Drucks
-        self._knopf_stand: object = _UNBEKANNT  # zuletzt gesehenes Paar (seq, ts), None = keine Datei
-        self._knopf_fehler = False  # knopf.json unlesbar und schon gemeldet
-        self._reset_gesehen: tuple[int, str] | None = None  # zuletzt bearbeitete Anfrage (seq, ts) des Werksresets
-        self._reset_offen: tuple[int, str, str] | None = None  # (seq, ts, anlage): abgemeldet, Antwort steht aus
-        self._reset_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schritts, schon gemeldet
-        self._reset_gemeldet = False  # die Ruecksetzmeldung an den Server ging fuer diesen Reset schon an das Geraet
+        self._code_hinweis: tuple[str, float] | None = None  # (keine_verbindung|uebernommen, bis) des letzten Hinweises
+        self._code_sperre = threading.Lock()  # code_anfordern laeuft im Seiten-Thread, anzeigen im Geraete-Thread
+        self._uebernahme_fehler_melden = uebernahme_fehler_melden
+        #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
+        self.wlan: WlanUebergabe | None = None
+        self._fehler_gemeldet: str | None = None  # Fehlergrund des Geraetekerns, der schon an den Rueckruf ging
+        self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
         self._nur_lesen_gemeldet = False  # die Info "nur lesen" ging in diesem Prozess schon an den Geraetekern
-        self._reset_bestaetigt = False  # die Quittung des Servers steht fuer den Host in data/werksreset_gemeldet.json
 
     def aufraeumen_pfad(self) -> Path:
         return self.paths.aufraeumen
@@ -360,10 +354,16 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.letzte_anzeige = anzeige
         self.update_noetig_melden(anzeige)
         self._nur_lesen_melden()
-        self._knopf_pruefen()
-        self._reset_pruefen()
+        self._wlan_wechsel_melden(anzeige)
+        self._code_fehler_melden()
+        device = self.device
+        uebernommen = self._uebernommen(anzeige)
+        bereit, fehler_grund = device.code_status if device is not None else (False, None)  # eine Sperre, ein Stand
+        code_bereit = bereit and not uebernommen
+        code_fehler = fehler_grund is not None
         try:
-            self._datei.update(anzeige.zustand, self.code_sichtbar())
+            self._datei.update(anzeige.zustand, self.code_sichtbar(), uebernommen=uebernommen,
+                               code_bereit=code_bereit, code_fehler=code_fehler)
         except Exception as error:  # die Software-Bruecke haengt nicht an der LED-Datei
             # Die Anzeige kommt jeden Takt: nur beim Wechsel der Fehlerart loggen, nicht jeden Takt.
             art = type(error).__name__
@@ -376,6 +376,18 @@ class GatewayDeviceHost(GeraetHostBasis):
                 self._led_fehler = None
         self._software_ergebnisse()
 
+    def _uebernommen(self, anzeige: Anzeige) -> bool:
+        """Das Feld `uebernommen` der LED-Datei, das der Host-Dienst fuer das Erststart-Fenster des Hotspots liest: nur ein sicher
+        bekanntes `nicht_uebernommen` ergibt False. Gesperrt (nur im Speicher; auf der Platte bleibt `nicht_uebernommen`) und
+        ein eingerichtetes Geraet zaehlen als uebernommen. Ohne bekannten Stand (`device_state` None): fehlt die Stand-Datei,
+        ist es ein Neugeraet vor dem ersten Serverkontakt und braucht das Fenster (nicht uebernommen); ist sie da, aber
+        unlesbar oder mit unbekanntem Wert, ist der Stand unbekannt, und unbekannt zaehlt als uebernommen (kein Zykeln)."""
+        if anzeige.zustand == "gesperrt" or anzeige.eingerichtet:
+            return True
+        if anzeige.device_state is None:
+            return (self.paths.device_dir / bootstrap.STATE_FILE).exists()
+        return anzeige.device_state != "nicht_uebernommen"
+
     def _nur_lesen_melden(self) -> None:
         """Bei Sperre geht die Info "nur lesen" einmal je Prozessstart als Ereignis an den Geraetekern (Server:
         Push und Mail); erst wenn der Geraetekern verbunden ist, damit sie nicht verloren geht."""
@@ -383,6 +395,41 @@ class GatewayDeviceHost(GeraetHostBasis):
             return
         self._nur_lesen_gemeldet = True
         self.notify_sink.push("nur_lesen", meldungen.neu("meldung.nur_lesen"))
+
+    @staticmethod
+    def _zaehler(inhalt: object) -> int | None:
+        """`zaehler` einer Datei (ganze Zahl >= 0), sonst None."""
+        wert = inhalt.get("zaehler") if isinstance(inhalt, dict) else None
+        return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0 else None
+
+    def _wlan_wechsel_melden(self, anzeige: Anzeige) -> None:
+        """Hat der Host ein anderes WLAN des uebernommenen Geraets eingetragen (host/wlan_wechsel.json, Zaehler anders als
+        der gemeldete; fehlt dieser Stand, gilt der aktuelle als gesehen), geht die Meldung "WLAN geaendert" einmal als Ereignis an den Geraetekern, egal wie viele Wechsel
+        seit dem letzten Takt kamen. Erst wenn das Geraet uebernommen und der Geraetekern verbunden ist (sonst wird es
+        spaeter nachgeholt); der gemeldete Stand bleibt im Datenordner, damit ein Neustart nichts doppelt meldet."""
+        if self.device is None or anzeige.device_state != "uebernommen":
+            return
+        stand = self._zaehler(dateien.lesen_json(self._host_dir / WECHSEL_DATEI))
+        if self._wlan_gesehen is None:
+            gesehen = self._zaehler(dateien.lesen_json(self.paths.wlan_gesehen))
+            if gesehen is None:
+                # Kein (lesbarer) gemeldeter Stand: ein Wechsel vor der Uebernahme oder dem Besitzerwechsel ist keine
+                # Meldung wert; der aktuelle Stand (ohne Wechseldatei 0) gilt als gesehen.
+                self._wlan_gesehen = stand or 0
+                self._wlan_gesehen_speichern()
+                return
+            self._wlan_gesehen = gesehen
+        if stand is None or stand == self._wlan_gesehen:  # != statt >: der Host-Zaehler beginnt nach Verlust der Datei bei 0
+            return
+        self._wlan_gesehen = stand
+        self.notify_sink.push("wlan_geaendert", meldungen.neu("meldung.wlan_geaendert"))
+        self._wlan_gesehen_speichern()
+
+    def _wlan_gesehen_speichern(self) -> None:
+        try:
+            dateien.schreiben_json(self.paths.wlan_gesehen, {"zaehler": self._wlan_gesehen}, modus=dateien.PRIVAT)
+        except OSError as error:
+            logger.warning("Stand der WLAN-Meldung nicht gespeichert (%s)", type(error).__name__)
 
     def _schutz_beobachten(self, event: dict) -> None:
         """Bei Sperre loest der Kaelteschutz (beide Ausloeser) und der Notfall-Boost weiter aus, schreiben aber nichts. Je
@@ -405,7 +452,7 @@ class GatewayDeviceHost(GeraetHostBasis):
                 self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
                                       meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
 
-    # --- Uebernahme-Code (Knopf) ---
+    # --- Uebernahme-Code (Anforderung der Geraeteseite) ---
 
     def code_sichtbar(self) -> bool:
         """Code-Fenster offen und das Geraet fuer die Anzeige des Codes frei (Anzeige.code_zeigen)."""
@@ -414,197 +461,47 @@ class GatewayDeviceHost(GeraetHostBasis):
                 and self._clock() < self.code_fenster_bis)
 
     def code_hinweis(self) -> str | None:
-        """Ergebnis des letzten Drucks ohne neuen Code (keine_verbindung, uebernommen), 15 min lang; sonst None."""
+        """Hinweis statt Code (keine_verbindung, uebernommen), 15 min lang; sonst None."""
         hinweis = self._code_hinweis
         return hinweis[0] if hinweis is not None and self._clock() < hinweis[1] else None
 
-    def _knopf_paar(self) -> tuple[bool, tuple[int, str] | None]:
-        """(lesbar, Paar (seq, ts) oder None ohne Datei). Unlesbar (kaputt, falscher Aufbau): ein Druck ist das nicht;
-        gemeldet wird einmal je Stoerung, der Takt kommt jede Sekunde."""
-        try:
-            roh = json.loads((self._host_dir / KNOPF_DATEI).read_text())
-        except FileNotFoundError:
-            self._knopf_fehler = False
-            return True, None
-        except (OSError, ValueError) as error:
-            self._knopf_melden(type(error).__name__)
-            return False, None
-        seq, ts = (roh.get("seq"), roh.get("ts")) if isinstance(roh, dict) else (None, None)
-        if not (isinstance(seq, int) and not isinstance(seq, bool) and isinstance(ts, str)):
-            self._knopf_melden("Aufbau")
-            return False, None
-        self._knopf_fehler = False
-        return True, (seq, ts)
-
-    def _knopf_melden(self, art: str) -> None:
-        if not self._knopf_fehler:
-            self._knopf_fehler = True
-            logger.warning("%s nicht lesbar (%s), kein Druck gewertet", KNOPF_DATEI, art)
-
-    def _knopf_pruefen(self) -> None:
-        """Wertet host/knopf.json: eine Aenderung des Paars (seq, ts) gegenueber dem zuletzt gesehenen ist ein Druck.
-        Die Grundlinie (erste lesbare Lesung nach dem Start, auch "keine Datei") loest nie etwas aus; eine unlesbare
-        Lesung ist keine Grundlinie (sonst wuerde dieselbe Datei danach lesbar zum Druck: ein Neustart oeffnete ein Fenster)."""
-        lesbar, paar = self._knopf_paar()
-        if not lesbar:
-            return
-        stand, self._knopf_stand = self._knopf_stand, paar
-        if stand is not _UNBEKANNT and paar is not None and paar != stand:
-            self._druck()
-
-    def _druck(self) -> None:
-        """Ein Knopfdruck: neuer Code, binnen 60 s nach dem letzten neuen Code nur das Fenster verlaengern."""
-        now = self._clock()
-        if self.letzter_code is not None and now - self.letzter_code < CODE_ABSTAND_SEKUNDEN:
+    def code_anfordern(self) -> str | None:
+        """Die Geraeteseite fordert nach der Anmeldung den Code an (Seiten-Thread). None, solange das Geraet nicht bereit
+        ist: kein Geraetekern, noch keine Anzeige, gesperrt oder schon uebernommen. Binnen 60 s nach der letzten Erzeugung
+        derselbe Code, sonst ein neuer; jeder Aufruf haelt das Code-Fenster 15 min offen. Ohne Code merkt sich der Host
+        den Grund fuer die Seite (`code_hinweis`, 15 min): `uebernommen` oder `keine_verbindung` (Geraet noch nicht
+        bereit); bei einer Sperre erklaert schon der Zustand der Seite, warum es keinen Code gibt."""
+        with self._code_sperre:
+            anzeige, device = self.letzte_anzeige, self.device
+            now = self._clock()
+            if device is None or anzeige is None:
+                self._code_hinweis = ("keine_verbindung", now + CODE_FENSTER_SEKUNDEN)
+                return None
+            if anzeige.zustand == "gesperrt" or anzeige.device_state not in (None, "nicht_uebernommen"):
+                uebernommen = anzeige.device_state == "uebernommen" and anzeige.zustand != "gesperrt"
+                self._code_hinweis = ("uebernommen", now + CODE_FENSTER_SEKUNDEN) if uebernommen else None
+                return None
+            self._code_hinweis = None
             self.code_fenster_bis = now + CODE_FENSTER_SEKUNDEN
+            if self.letzter_code is not None and now - self.letzter_code < CODE_ABSTAND_SEKUNDEN:
+                return device.uebernahme_code
+            code = device.anhaengigen_code_erzeugen()
+            self.letzter_code = now
+            return code
+
+    def _code_fehler_melden(self) -> None:
+        """Ein Wechsel des Fehlergrunds des Geraetekerns auf einen Grund geht einmal an den Rueckruf; ein Grund, der
+        wegfaellt, meldet nichts. Ein scheiternder Rueckruf stoert die Anzeige nicht (nur die Art im Log)."""
+        grund = self.device.code_fehler_grund if self.device is not None else None
+        if grund == self._fehler_gemeldet:
             return
-        if self.device is None:
+        self._fehler_gemeldet = grund
+        if grund is None or self._uebernahme_fehler_melden is None:
             return
         try:
-            ergebnis = self.device.neuer_uebernahme_code()
-        except Exception as error:  # die Anzeige haengt nicht an einem gescheiterten Druck; Regel 6: nur die Art
-            logger.error("Uebernahme-Code nicht erzeugt (%s)", type(error).__name__)
-            self.code_fenster_bis = None
-            return
-        if ergebnis == "neu":
-            self.letzter_code, self.code_fenster_bis, self._code_hinweis = now, now + CODE_FENSTER_SEKUNDEN, None
-        else:
-            self.code_fenster_bis, self._code_hinweis = None, (ergebnis, now + CODE_FENSTER_SEKUNDEN)
-
-    # --- Werksreset (Anfrage des Hosts) ---
-
-    def _reset_datei(self) -> tuple[str, tuple[int, str] | None]:
-        """(Zustand, (seq, ts)) von host/werksreset.json: `fehlt` (sicher nicht vorhanden), `unlesbar`, `ungueltig`, `loeschen`
-        oder `angefordert` (nur dann mit Paar). Nur `fehlt` belegt, dass kein Reset mehr laeuft."""
-        try:
-            roh = json.loads((self._host_dir / WERKSRESET_DATEI).read_text())
-        except FileNotFoundError:
-            return "fehlt", None
-        except OSError:
-            return "unlesbar", None
-        except ValueError:
-            return "ungueltig", None
-        if not isinstance(roh, dict) or roh.get("phase") not in ("angefordert", "loeschen"):
-            return "ungueltig", None
-        seq, ts = roh.get("seq"), roh.get("ts")
-        if roh["phase"] == "loeschen":
-            return "loeschen", None
-        if isinstance(seq, int) and not isinstance(seq, bool) and isinstance(ts, str):
-            return "angefordert", (seq, ts)
-        return "ungueltig", None
-
-    def _reset_beantwortet(self, anfrage: tuple[int, str]) -> bool:
-        """Steht die Antwort auf genau diese Anfrage schon in data/werksreset_bereit.json (gleiche seq, ts nicht frueher)?"""
-        roh = dateien.lesen_json(self.paths.werksreset_bereit)
-        if not isinstance(roh, dict) or roh.get("seq") != anfrage[0] or isinstance(roh.get("seq"), bool):
-            return False
-        try:
-            return datetime.fromisoformat(roh["ts"]) >= datetime.fromisoformat(anfrage[1])
-        except (KeyError, TypeError, ValueError):  # ts fehlt, ist kein Text oder hat keine Zeitzone gegen die der Anfrage
-            return False
-
-    def _reset_antworten(self, anfrage: tuple[int, str], ursprungswerte: bool) -> None:
-        dateien.schreiben_json(self.paths.werksreset_bereit,
-                               {"seq": anfrage[0], "ts": _iso(self._echt()), "ursprungswerte": ursprungswerte},
-                               modus=dateien.LESBAR)
-        logger.warning("Werksreset: Anfrage beantwortet (Ursprungswerte zurueckgesetzt: %s)", "ja" if ursprungswerte else "nein")
-
-    def _reset_pruefen(self) -> None:
-        """Beantwortet eine neue Anfrage des Hosts. Wirft nie: die Anzeige haengt nicht am Reset; ohne Antwort loescht der Host
-        nach seiner Frist trotzdem (GPC9). Gemeldet wird einmal je Fehlerart."""
-        try:
-            zustand, anfrage = self._reset_datei()
-            if zustand == "loeschen":
-                self._reset_melden()
-                self._reset_bestaetigen()
-            elif zustand in ("fehlt", "angefordert"):
-                self._reset_gemeldet = self._reset_bestaetigt = False
-            if zustand == "fehlt":
-                self._reset_aufheben()
-            if anfrage is None:
-                self._reset_offen = None
-            else:
-                if anfrage != self._reset_gesehen:
-                    self._reset_gesehen = anfrage
-                    if self._reset_beantwortet(anfrage):
-                        return  # schon beantwortet (Neustart des Containers nach der Antwort): nichts mehr tun
-                    self._reset_beginnen(anfrage)
-                self._reset_weiter()
-            self._reset_fehler = None
+            self._uebernahme_fehler_melden(grund)
         except Exception as error:
-            art = type(error).__name__
-            if art != self._reset_fehler:
-                logger.error("Werksreset-Anfrage nicht bearbeitet (%s)", art)
-                self._reset_fehler = art
-
-    def _reset_melden(self) -> None:
-        """Der Host hat die Phase `loeschen` erreicht und stoppt gleich: einmal die Ruecksetzmeldung an den Server, damit er
-        das Geraet sperrt (best effort, das Geraet versucht es hoechstens 10 s). Nie in `angefordert` und nie bei einem
-        verworfenen Reset: dort laeuft das Geraet unter seiner Identitaet weiter."""
-        if self._reset_gemeldet or self.device is None:
-            return
-        self._reset_gemeldet = True  # auch bei einem Fehler nur einmal: der Host loescht ohnehin gleich
-        self.device.reset_melden()
-
-    def _reset_bestaetigen(self) -> None:
-        """Hat der Server die Ruecksetzmeldung quittiert, legt der Adapter einmal `data/werksreset_gemeldet.json` ab: der Host
-        wartet vor dem Loeschen hoechstens 10 s darauf. Ohne sie loescht er trotzdem."""
-        if not self._reset_gemeldet or self._reset_bestaetigt or self.device is None or not self.device.reset_zugestellt:
-            return
-        dateien.schreiben_json(self.paths.werksreset_gemeldet, {"ts": _iso(self._echt())}, modus=dateien.LESBAR)
-        self._reset_bestaetigt = True
-
-    def _reset_beginnen(self, anfrage: tuple[int, str]) -> None:
-        """Wie sign_off: Markierung setzen und Laufzeit neu starten; nicht eingerichtet: sofort die Antwort `false`."""
-        konfiguration = self.konfiguration()
-        if not dokument_config.eingerichtet(konfiguration):
-            self._reset_antworten(anfrage, False)
-            return
-        assert konfiguration is not None
-        anlage = konfiguration["anlage"]
-        neu = gateway_config.abmelden(self.paths, anlage)
-        vermerk = dateien.lesen_json(self.paths.werksreset_abmeldung)
-        if neu or (isinstance(vermerk, dict) and vermerk.get("anlage") == anlage):
-            # Nur eine Abmeldung, die von diesem Reset stammt (neu gesetzt, oder die eines frueheren, verworfenen und
-            # noch nicht aufgehobenen Resets), darf ein verworfener Reset wieder aufheben; eine Abmeldung des Servers nie.
-            dateien.schreiben_json(self.paths.werksreset_abmeldung,
-                                   {"seq": anfrage[0], "ts": anfrage[1], "anlage": anlage}, modus=dateien.PRIVAT)
-        if neu:
-            self._neustart_weg()
-        self._reset_offen = (anfrage[0], anfrage[1], anlage)
-
-    def _reset_aufheben(self) -> None:
-        """Die Anfrage ist verschwunden, ohne dass der Host die Phase `loeschen` erreichte (dann waeren Vermerk und Daten
-        weg): der Reset findet nicht statt. Hat er diese Abmeldung gesetzt (Vermerk), hebt der Container sie auf und startet
-        die Laufzeit mit der alten Konfiguration neu. Gilt auch nach einem Neustart des Containers (der Vermerk liegt in data/).
-        Eine Abmeldung des Servers (kein Vermerk, oder sign_off danach: `abmeldung_vom_server`) bleibt."""
-        pfad = self.paths.werksreset_abmeldung
-        if not pfad.exists():
-            return
-        vermerk = dateien.lesen_json(pfad)
-        anlage = vermerk.get("anlage") if isinstance(vermerk, dict) else None
-        aufgehoben = isinstance(anlage, str) and dokument_config.abmeldung_aufheben(self.paths.abgemeldet, anlage)
-        if aufgehoben:
-            self._neustart_weg()
-            logger.warning("Werksreset verworfen: Abmeldung der Anfrage aufgehoben, Laufzeit startet neu (seq=%s)",
-                           vermerk.get("seq") if isinstance(vermerk, dict) else None)
-        elif isinstance(anlage, str):
-            marker = dateien.lesen_json(self.paths.abgemeldet)
-            if isinstance(marker, dict) and marker.get("anlage") == anlage:
-                return  # die Markierung liess sich nicht entfernen: der Vermerk bleibt, der naechste Takt versucht es erneut
-        pfad.unlink(missing_ok=True)
-        self._reset_offen = None
-
-    def _reset_weiter(self) -> None:
-        """Antwort `true`, sobald die Laufzeit fuer diese Anlage abgemeldet ohne Grund zeigt (Ursprungswerte zurueck)."""
-        if self._reset_offen is None:
-            return
-        seq, ts, anlage = self._reset_offen
-        status = self.zustand.status
-        if (status and status.get("status") == STATUS_ABGEMELDET and status.get("tenant_id") == anlage
-                and status.get("grund") is None):
-            self._reset_offen = None
-            self._reset_antworten((seq, ts), not betriebsart.schreiben_gesperrt())  # bei Sperre wurde nichts zurueckgestellt
+            logger.error("Meldung des Code-Fehlers gescheitert (%s)", type(error).__name__)
 
     # --- Software-Bruecke ---
 

@@ -7,7 +7,9 @@ testpaths = ["tests"]
 tmp_path_retention_policy = "failed"
 tmp_path_retention_count = 1
 # die Akzeptanzsuite laeuft nur allein (scripts/check.sh, Schritt akzeptanz): ihre conftest.py verlangt --confcutdir
-addopts = "--ignore=tests/akzeptanz"
+# Tests mit Marke docker brauchen Docker und laufen nur im Schritt docker (scripts/check.sh: pytest -m docker)
+addopts = "--ignore=tests/akzeptanz -m 'not docker'"
+markers = ["docker: braucht Docker (privilegierter Container), laeuft nur im Schritt docker"]
 
 [tool.ruff]
 line-length = 120

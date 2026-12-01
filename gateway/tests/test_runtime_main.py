@@ -619,7 +619,7 @@ def test_vorbereiten_returns_host_and_device_with_the_diagnosis_page_up(world, v
         assert ohne_sitzung.value.code == 401
         eintrag = anmeldung.passwort_eintrag("Etikett-Passwort", bytes(16))
         dateien.schreiben_json(world.host_dir / "werk.json", {
-            "format": "smartheat-werk-1", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
+            "format": "smartheat-werk-2", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
             "passwort": eintrag, "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"}, modus=dateien.LESBAR)
         verbindung = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         verbindung.request("POST", "/anmelden", "passwort=Etikett-Passwort",
@@ -719,6 +719,14 @@ def test_vorbereiten_reicht_die_ausstehende_markierung_an_den_geraete_host(world
     geraet, _ = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
     assert geraet.start_markierung == aufraeumen.Markierung("test-tenant", konfiguration(), False)
     assert world.paths.aufraeumen.exists()  # nichts geloescht, das Zuruecksetzen steht aus
+
+
+def test_vorbereiten_verdrahtet_den_wlan_client_mit_dem_fehlerrueckruf(world, vor_dem_start, monkeypatch):
+    """Der Geraete-Host meldet einen Fehler der Uebernahme ueber denselben Client, den die Geraeteseite am Host findet."""
+    monkeypatch.setattr(runtime_main.diagnose, "start_server", lambda *args, **kwargs: None)
+    geraet, _ = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
+    assert isinstance(geraet.wlan, runtime_main.WlanUebergabe)
+    assert geraet._uebernahme_fehler_melden == geraet.wlan.uebernahme_fehler
 
 
 def test_sigterm_ends_with_exit_0():

@@ -213,21 +213,11 @@ def _zuruecksetzen_starten(world):
     return world.start_runtime()
 
 
-def _reset_antwort(world):
-    """Die Antwort des Geraete-Hosts auf eine offene Werksreset-Anfrage (`ursprungswerte`), None: keine Antwort."""
-    world.geraet._reset_offen = (7, "2027-01-15T08:00:00+00:00", world.status()["tenant_id"])
-    world.geraet._reset_weiter()
-    if not world.paths.werksreset_bereit.exists():
-        return None
-    return json.loads(world.paths.werksreset_bereit.read_text())["ursprungswerte"]
-
-
 def test_beim_abmelden_mit_gelingenden_kreisen_ist_die_markierung_erledigt(world):
     _zuruecksetzen_starten(world)
     assert [world.anlage.hosts[k].driver.physical_writes > 0 for k in (1, 2)] == [True, True]
     assert all(load_backup(world.paths.backup(k))["boost_active"] is False for k in (1, 2))
     assert world.status()["status"] == "abgemeldet" and world.status()["grund"] is None
-    assert _reset_antwort(world) is True  # alle Kreise zurueckgesetzt: Ursprungswerte true
     world.run()  # die Laufzeit verlangt den Neustart erst, wenn alle Kreise fertig sind
     assert world.restarts == 2 and not world.paths.aufraeumen.exists()
 
@@ -255,7 +245,6 @@ def test_beim_abmelden_mit_einem_scheiternden_kreis_gilt_die_anlage_nicht_als_zu
     warten = abmeldung_abwarten("test-tenant", lambda: world.geraet.zustand.status, world.paths.backup(1), 0.0)
     fertig = warten.check()
     assert fertig is not None and fertig.result["zurueckgesetzt"] is False
-    assert _reset_antwort(world) is None  # ein Kreis steht aus: keine Antwort mit Ursprungswerten true
 
 
 def test_die_cloud_quote_zaehlt_alle_kreise_auf_einer_datei(tmp_path, clock):

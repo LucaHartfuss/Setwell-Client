@@ -2,7 +2,7 @@
 (ueber die Attrappe fuer subprocess.run) bei einem Takt von 30 s."""
 import pytest
 
-PAUSEN = ("installiere", "installiert", "probestart", "auftrag", "werksreset")
+PAUSEN = ("installiere", "installiert", "probestart", "auftrag")
 
 
 def _neustart_nach_der_dritten_pruefung(welt) -> None:

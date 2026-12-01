@@ -2,7 +2,7 @@
 # Pruefungen am Root-Dateisystem des Gateway-Images: bricht den Image-Bau ab, wenn ein Geraet aus
 # dem Image eine geteilte Identitaet (machine-id, SSH-Hostschluessel, Geraeteschluessel, Bus-Zugangsdaten), ein
 # Passwort, ein Tunnel-Token oder SSH bekaeme, wenn der Erststart ohne Pull nicht moeglich waere, wenn
-# WLAN an waere, Zeitzone oder Standard-Locale nicht den Vorgaben entsprechen oder die Geraete-API-/Portal-Adresse
+# WLAN nicht fuer die Einrichtung eingerichtet waere (iwd, hostapd, Firmware, Land), Zeitzone oder Standard-Locale nicht den Vorgaben entsprechen oder die Geraete-API-/Portal-Adresse
 # kein eigener DNS-Name per https in der eigenen Zone ist (own_url.sh) oder ss, ip, vcgencmd fehlen (Diagnose), und wenn
 # das A/B-System nicht vollstaendig ist (slot-shared.d, werk.mount, /werk, Watchdog, RAUC, Docker-Pins) oder Altlasten
 # des Pi-4-Images (usbboot, unattended-upgrades, docker.io) im Image stecken.
@@ -100,8 +100,8 @@ if ! grep -qx "DEFAULT_HOSTNAME=$SHG_IMAGE_HOSTNAME" "$R/usr/lib/os-release" 2>/
 fi
 
 # Dienste
-for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-firstboot \
-            smartheat-updater smartheat-waechter smartheat-knopf docker; do
+for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan smartheat-firstboot \
+            smartheat-updater smartheat-waechter docker; do
   [ -L "$WANTS/$unit.service" ] || fail "$unit nicht aktiviert"
 done
 # Probestart-Frist (ohne Updater schaltet sie 20 min nach dem Start zurueck, GW 6.3): Timer aktiviert, Programme root-eigen
@@ -191,7 +191,7 @@ if [ ! -f "$SHARED" ]; then
   fail "slot-shared.d/smartheat.conf fehlt (etc/rpi-image-gen/slot-shared.d)"
 else
   grep -qx 'Version=1' "$SHARED" || fail "slot-shared.d/smartheat.conf: Version=1 fehlt"
-  for path in /var/lib/smartheat /var/lib/docker /var/lib/containerd /var/lib/rauc /var/lib/systemd/timesync; do
+  for path in /var/lib/smartheat /var/lib/docker /var/lib/containerd /var/lib/rauc /var/lib/systemd/timesync /var/lib/iwd; do
     grep -qx "Path=$path" "$SHARED" || fail "slot-shared.d/smartheat.conf: Path=$path fehlt"
   done
 fi
@@ -215,7 +215,7 @@ else
   grep -qx 'RuntimeWatchdogSec=10s' "$WATCHDOG" || fail "Watchdog-Drop-in: RuntimeWatchdogSec=10s fehlt"
   grep -qx 'RebootWatchdogSec=5min' "$WATCHDOG" || fail "Watchdog-Drop-in: RebootWatchdogSec=5min fehlt"
 fi
-# Einschaltknopf (GP8): logind ignoriert ihn, der Knopf-Dienst liest ihn
+# Taste des Pi: logind ignoriert sie, sie bleibt ohne Wirkung
 LOGIND="$R/etc/systemd/logind.conf.d/smartheat.conf"
 if [ ! -f "$LOGIND" ]; then
   fail "logind-Drop-in fehlt (etc/systemd/logind.conf.d/smartheat.conf)"
@@ -273,14 +273,37 @@ has_tool vcgencmd usr/bin || fail "vcgencmd fehlt im Image (Paket raspi-utils au
 grep -rqs "archive.raspberrypi.com" "$R/etc/apt/sources.list.d" "$R/etc/apt/sources.list" \
   || fail "Raspberry-Pi-Archiv nicht eingebunden"
 
-# WLAN aus (wlan_off.sh, nur Ethernet): iwd maskiert und von keinem Ziel gewollt, keine systemd-networkd-Konfiguration
-# fuer WLAN. Den WLAN-Chip schaltet dtoverlay=disable-wifi-pi5 in der config.txt ab (hooks/finalize10-bootfs-checks).
-if [ "$(readlink "$R/etc/systemd/system/iwd.service" 2>/dev/null)" != /dev/null ]; then
-  fail "iwd nicht maskiert (etc/systemd/system/iwd.service -> /dev/null erwartet)"
+# WLAN (wlan_iwd.sh): iwd verbindet mit dem Heim-WLAN und ist aktiviert; hostapd (Hotspot) und dnsmasq (DHCP/DNS des
+# Hotspots) sind nur installiert, ihre Units bleiben aus (der WLAN-Dienst des Gateways startet beide selbst). wlan0
+# gehoert iwd, nicht systemd-networkd; kein Profil im Image (/var/lib/iwd liegt auf der Datenpartition), kein
+# rfkill-Block. Das Land DE setzt die Kernel-Kommandozeile (hooks/finalize10-bootfs-checks).
+has_tool iw usr/bin usr/sbin || fail "iw fehlt im Image (Paket iw)"
+if [ "$(readlink "$R/etc/systemd/system/iwd.service" 2>/dev/null)" = /dev/null ]; then
+  fail "iwd maskiert (etc/systemd/system/iwd.service -> /dev/null)"
+elif [ -z "$(find "$R/etc/systemd/system" -path '*.wants/iwd.service' -print -quit 2>/dev/null)" ]; then
+  fail "iwd nicht aktiviert (kein *.wants/iwd.service in etc/systemd/system)"
 fi
-bad="$(find "$R/etc/systemd/system" \( -path '*.wants/iwd.service' -o -path '*.requires/iwd.service' \) -print -quit \
-  2>/dev/null)"
-if [ -n "$bad" ]; then fail "iwd aktiviert (${bad#"$R"})"; fi
+for unit in hostapd dnsmasq; do
+  bad="$(find "$R/etc/systemd/system" \( -path "*.wants/$unit.service" -o -path "*.requires/$unit.service" \) \
+    -print -quit 2>/dev/null)"
+  if [ -n "$bad" ]; then fail "$unit aktiviert (${bad#"$R"}; der WLAN-Dienst startet es selbst)"; fi
+done
+for pkg in iwd hostapd firmware-brcm80211 wireless-regdb dnsmasq-base; do
+  [ -n "$(pkg_version "$pkg")" ] || fail "Paket $pkg fehlt im Image (WLAN)"
+done
+if ! awk '/^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
+          sec == "[General]" && /^[[:space:]]*EnableNetworkConfiguration[[:space:]]*=/ {
+            v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v) }
+          END { exit v != "true" }' "$R/etc/iwd/main.conf" 2>/dev/null; then
+  fail "iwd main.conf (etc/iwd): [General] EnableNetworkConfiguration=true fehlt"
+fi
+if [ -n "$(find "$R/var/lib/iwd" -mindepth 1 -print -quit 2>/dev/null)" ]; then
+  fail "iwd-Profil im Image (var/lib/iwd muss leer sein; die Profile liegen auf der Datenpartition)"
+fi
+for state in "$R"/var/lib/systemd/rfkill/*wlan*; do
+  [ -f "$state" ] || continue
+  if [ "$(tr -d '[:space:]' <"$state")" = 1 ]; then fail "rfkill blockiert das WLAN (${state#"$R"})"; fi
+done
 bad="$(grep -lsE '^[[:space:]]*Name=.*wlan' "$R"/etc/systemd/network/*.network | head -n 1)"
 if [ -e "$R/etc/systemd/network/02-wlan0.network" ]; then bad=/etc/systemd/network/02-wlan0.network; fi
 if [ -n "$bad" ]; then fail "WLAN-Netzwerkkonfiguration im Image (${bad#"$R"})"; fi

@@ -1,4 +1,4 @@
-"""Hebel-Pipeline bei Vaillant: Abo-Ende, Abmelden und Werksreset (beide laufen ueber das Abmelden) stellen die vier
+"""Hebel-Pipeline bei Vaillant: Abo-Ende und Abmelden stellen die vier
 Hebel (Steigung, Parallelverschiebung, Heizgrenze, Mindestvorlauf) auf ihre Ursprungswerte und die Betriebsart der Zone
 zuletzt auf das Zeitprogramm zurueck. Die Attrappe kennt das Quick-Veto: ein Sollwert, der bei einer Zone ausserhalb von
 Manuell geschrieben wird, gilt als Veto und wird gezaehlt."""
@@ -29,7 +29,7 @@ ORIGINAL = {"number.curve": 0.7, ZONE_REF: 21.0, "number.grenze": 15.0, "number.
 SERVER = {"curve": 0.9, "room_setpoint": 22.5, "heat_limit": 18.0, "min_flow": 25.0}
 ENTITY_OF = {"curve": "number.curve", "room_setpoint": ZONE_REF, "heat_limit": "number.grenze",
              "min_flow": "number.mindestvorlauf"}
-WEGE = [pytest.param(True, id="abo_ende"), pytest.param(False, id="abmelden_und_werksreset")]
+WEGE = [pytest.param(True, id="abo_ende"), pytest.param(False, id="abmelden")]
 
 
 class ZoneHa:

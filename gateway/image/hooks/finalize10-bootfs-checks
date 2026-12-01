@@ -2,9 +2,11 @@
 # finalize-Hook: prueft nach dem Image-Bau, was erst in der Phase preimage entsteht und darum nicht in rootfs_checks.sh
 # (postbuild) steht: /boot/firmware/cmdline.txt (aus den cmdline.d-Fragmenten) und /boot/firmware/config.txt (aus den
 # config.txt.d-Fragmenten) im Root-Dateisystem des Bau-Baums IGconf_target_path.
-#   - cmdline.txt: panic=10 (Neustart 10 s nach einer Kernel-Panik, GW 6.3), root auf by-slot/active/system
-#   - config.txt: WLAN und Bluetooth des Pi 5 per Overlay aus (disable-wifi-pi5, disable-bt-pi5) und die Overlay-Dateien
-#     (overlays/<name>.dtbo) im Baum; ein Overlay ohne Datei laedt die Firmware still nicht.
+#   - cmdline.txt: panic=10 (Neustart 10 s nach einer Kernel-Panik, GW 6.3), root auf by-slot/active/system,
+#     cfg80211.ieee80211_regdom=DE (WLAN-Land)
+#   - config.txt: nur Bluetooth des Pi 5 per Overlay aus (disable-bt-pi5) samt Overlay-Datei (overlays/<name>.dtbo) im
+#     Baum; ein Overlay ohne Datei laedt die Firmware still nicht. Der WLAN-Chip bleibt an (iwd, Hotspot): ein aktives
+#     dtoverlay=disable-wifi* in irgendeinem Abschnitt ist ein Fehler.
 # Aufruf durch den Runner ohne Argumente (Phase finalize); fehlende Dateien oder Overlays brechen den Bau ab. Die
 # Zeilen "finalize10-bootfs-checks: ..." im Baulog zeigen, dass der Hook lief (Namen und Ausfuehrbit sonst nur Warnung).
 set -euo pipefail
@@ -19,9 +21,11 @@ if [ ! -f "$CMDLINE" ]; then
   fail "boot/firmware/cmdline.txt fehlt"
 else
   read -ra args <"$CMDLINE" || true
-  have_panic=0 have_root=0
+  have_panic=0 have_root=0 have_regdom=0
   for arg in "${args[@]}"; do
     case "$arg" in
+      cfg80211.ieee80211_regdom=DE) have_regdom=1 ;;
+      cfg80211.ieee80211_regdom=*) have_regdom=2; fail "cmdline.txt: ${arg#cfg80211.} (DE erwartet)" ;;
       panic=10) have_panic=1 ;;
       panic=*) have_panic=2; fail "cmdline.txt: $arg (panic=10 erwartet)" ;;
       root=/dev/disk/by-slot/active/system) have_root=1 ;;
@@ -29,13 +33,18 @@ else
   done
   [ "$have_panic" != 0 ] || fail "cmdline.txt: panic=10 fehlt"
   [ "$have_root" = 1 ] || fail "cmdline.txt: root=/dev/disk/by-slot/active/system fehlt"
+  [ "$have_regdom" != 0 ] || fail "cmdline.txt: cfg80211.ieee80211_regdom=DE fehlt"
 fi
 
 CONFIG="$BOOT/config.txt"
 if [ ! -f "$CONFIG" ]; then
   fail "boot/firmware/config.txt fehlt"
 else
-  for overlay in disable-wifi-pi5 disable-bt-pi5; do
+  # Das WLAN bleibt an: jedes aktive dtoverlay=disable-wifi* schaltet den Chip ab, gleich in welchem Abschnitt.
+  if grep -qE '^[[:space:]]*dtoverlay=disable-wifi' "$CONFIG"; then
+    fail "config.txt: dtoverlay=disable-wifi* schaltet das WLAN ab (iwd und Hotspot brauchen es)"
+  fi
+  for overlay in disable-bt-pi5; do
     # wirksam: aktive Zeile vor jedem Abschnitt, in [all] oder in [pi5] (kein Kommentar, kein anderes Modell)
     if ! awk -v want="dtoverlay=$overlay" '
           /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }

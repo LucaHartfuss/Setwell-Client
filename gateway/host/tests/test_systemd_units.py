@@ -6,11 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from smartheat_host import wlan_dienst
+
 SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 UNITS = sorted(p.name for p in SYSTEMD.glob("smartheat-*.service"))
 GATEWAY_ENV = "EnvironmentFile=/opt/smartheat/gateway.env"
 MIT_ROOT = ("smartheat-ablage", "smartheat-werk", "smartheat-firstboot", "smartheat-updater", "smartheat-hoststatus",
-            "smartheat-led", "smartheat-waechter", "smartheat-knopf")
+            "smartheat-led", "smartheat-waechter", "smartheat-wlan")
 
 
 def _eintraege(name: str) -> dict[str, list[str]]:
@@ -136,26 +138,57 @@ def test_der_frist_timer_hat_ein_install_und_laeuft_nach_20_minuten():
     assert "OnBootSec=20min" in timer and "WantedBy=timers.target" in timer
 
 
-def test_der_knopf_dienst_liest_das_geraet_und_schreibt_nur_host_run_und_die_reset_ordner():
-    """GP8: schreibt host/knopf.json und fuer den Werksreset Anfrage, Protokoll und die Loeschordner (ReadWritePaths) und
-    /run/smartheat/led_knopf.json (RuntimeDirectory, bleibt bei einem Neustart des Dienstes erhalten, die LED liest es);
-    sonst nur lesend. Keine Abhaengigkeit von Docker oder Netz."""
-    knopf = _eintraege("smartheat-knopf.service")
-    assert knopf["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.knopf"]
-    assert knopf["Restart"] == ["always"] and knopf["WantedBy"] == ["multi-user.target"]
-    assert knopf["ReadWritePaths"] == ["@ROOT@/host", "@ROOT@/data", "@ROOT@/bus", "@ROOT@/zigbee2mqtt", "@ROOT@/updater",
-                                       "-/run/docker.sock", "-/var/log/journal", "-/run/log/journal"]
-    # Werksreset: SIGTERM nur an den Hauptprozess (er schiebt es auf), `compose down` und `journalctl` werden nicht abgewuergt
-    assert knopf["KillMode"] == ["mixed"] and knopf["TimeoutStopSec"] == ["300"]
-    assert knopf["RuntimeDirectory"] == ["smartheat"] and knopf["RuntimeDirectoryPreserve"] == ["yes"]
-    assert knopf["ProtectSystem"] == ["strict"] and knopf["NoNewPrivileges"] == ["yes"]
-    assert set(knopf["After"]) == {"local-fs.target", "smartheat-ablage.service"}
-    assert "Requires" not in knopf and "docker.service" not in _nach("smartheat-knopf.service")
-    assert "smartheat-firstboot.service" not in _nach("smartheat-knopf.service")
+def test_der_wlan_dienst_startet_das_modul_und_lebt_immer():
+    wlan = _eintraege("smartheat-wlan.service")
+    assert wlan["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.wlan_dienst"]
+    assert wlan["Restart"] == ["always"] and wlan["WantedBy"] == ["multi-user.target"]
+    assert "smartheat-ablage.service" in wlan["Wants"] and "smartheat-ablage.service" in wlan["After"]
+    assert "smartheat-ablage.service" not in wlan.get("Requires", [])
+    assert "network-online.target" not in wlan["After"]  # der Hotspot oeffnet gerade, wenn kein Netz da ist
+    assert "smartheat-firstboot.service" not in _nach("smartheat-wlan.service")
+
+
+def test_der_wlan_dienst_ist_gehaertet_und_schreibt_nur_funk_und_uebergabe():
+    wlan = _eintraege("smartheat-wlan.service")
+    assert wlan["ProtectSystem"] == ["strict"] and wlan["NoNewPrivileges"] == ["yes"]
+    assert wlan["ProtectHome"] == ["yes"] and wlan["PrivateTmp"] == ["yes"]
+    for option in ("ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "ProtectClock",
+                   "RestrictSUIDSGID", "RestrictRealtime", "LockPersonality"):
+        assert wlan[option] == ["yes"], option
+    # Bewusst offen, bis das Labor zeigt, dass hostapd und dnsmasq (Kindprozesse des Dienstes) damit laufen:
+    # ProtectKernelTunables, ProtectProc, MemoryDenyWriteExecute.
+    for offen in ("ProtectKernelTunables", "ProtectProc", "MemoryDenyWriteExecute"):
+        assert offen not in wlan
+    # host/wlan: nur die Wechseldatei (wlan_dienst.WECHSEL_DATEI), nie host/ selbst (werk.json, status.json)
+    assert set(wlan["ReadWritePaths"]) == {"-/run/systemd/network", "-/var/lib/iwd", "-@ROOT@/host/wlan"}
+    assert wlan_dienst.WECHSEL_DATEI.startswith("wlan/") and wlan_dienst.WECHSEL_DATEI.count("/") == 1
+    assert set(wlan["RuntimeDirectory"]) == {"smartheat-wlan", "smartheat-wlan-priv", "smartheat"}
+    assert wlan["RuntimeDirectoryPreserve"] == ["yes"]
+    assert wlan["Group"] == ["1000"]  # der Uebergabe-Socket gehoert dem Container-Benutzer, ohne chown
+
+
+def test_der_wlan_dienst_hat_genau_die_noetigen_faehigkeiten():
+    wlan = _eintraege("smartheat-wlan.service")
+    erlaubt = {"CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"}
+    # dnsmasq gibt nach dem Start die Rechte ab (user/group nobody): dafuer SETUID/SETGID im Bounding-Set, aber nicht
+    # ambient (der Dienst laeuft als root und behaelt sie dort nur fuer diesen Wechsel nach unten).
+    # CAP_KILL: der Dienst muss dnsmasq (dann uid nobody) beim Schliessen beenden koennen; ohne blieb dnsmasq im Labor
+    # 2026-11-29 stehen und jeder Verbindungsversuch scheiterte.
+    assert set(wlan["CapabilityBoundingSet"]) == erlaubt | {"CAP_SETUID", "CAP_SETGID", "CAP_KILL"}
+    assert set(wlan["AmbientCapabilities"]) == erlaubt
+    assert wlan["NoNewPrivileges"] == ["yes"]  # ein Wechsel nach unten bleibt erlaubt
+    # Netlink, Paket-Sockets und /dev/rfkill braucht der Funk: diese Haertungen wuerden ihn lahmlegen.
+    for gesperrt in ("PrivateUsers", "RestrictAddressFamilies", "PrivateDevices"):
+        assert gesperrt not in wlan
+
+
+def test_es_gibt_keinen_dienst_der_die_taste_des_pi_liest():
+    assert not (SYSTEMD / "smartheat-knopf.service").exists()
+    assert not any("knopf" in name for name in UNITS)
 
 
 def test_logind_ignoriert_den_einschaltknopf():
-    """Fehlt der Knopf-Dienst (Absturz, Neustart), faehrt ein Druck das Geraet nicht herunter."""
+    """Die Taste des Pi bleibt ohne Wirkung: ein Druck faehrt das Geraet nicht herunter."""
     text = (SYSTEMD.parent / "logind" / "smartheat.conf").read_text().splitlines()
     assert text[0] == "[Login]"
     assert "HandlePowerKey=ignore" in text and "HandlePowerKeyLongPress=ignore" in text

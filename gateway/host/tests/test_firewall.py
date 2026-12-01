@@ -22,6 +22,9 @@ ERLAUBT = {
     "ip protocol icmp accept",
     "ip6 nexthdr ipv6-icmp accept",
     "udp dport { 68, 546 } accept",
+    'iifname "wlan0" meta mark 0x5e11 udp dport 67 accept',  # DHCP des Hotspots, nur mit der Marke der Hotspot-Tabelle
+    'iifname "wlan0" meta mark 0x5e11 udp dport 53 accept',  # DNS des Hotspots, ebenso nur mit der Marke
+    'iifname "wlan0" meta mark 0x5e11 tcp dport 53 accept',
     "tcp dport 80 accept",
 }
 PILOT_REGEL = "tcp dport 22 accept"
@@ -98,7 +101,10 @@ def test_input_chain_drops_by_default_and_opens_exactly_the_intended_services():
     assert policy == "drop"
     assert regeln == {
         "iif lo accept", "ct state established,related accept", "ip protocol icmp accept",
-        "ip6 nexthdr ipv6-icmp accept", "udp dport { 68, 546 } accept", "tcp dport 80 accept"}
+        "ip6 nexthdr ipv6-icmp accept", "udp dport { 68, 546 } accept",
+        'iifname "wlan0" meta mark 0x5e11 udp dport 67 accept',
+        'iifname "wlan0" meta mark 0x5e11 udp dport 53 accept',
+        'iifname "wlan0" meta mark 0x5e11 tcp dport 53 accept', "tcp dport 80 accept"}
     assert [(t, n) for t, n, _ in _ketten(text)] == KETTEN
 
 
