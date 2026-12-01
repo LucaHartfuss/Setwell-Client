@@ -12,6 +12,8 @@
   die Firewall verwirft dafür gefälschte Absender aus dem Hotspot-Netz an jeder anderen Schnittstelle.
   Der Hotspot öffnet von selbst nach einem Zeitplan (nie mit Kabel, nie während eines Probestarts), der DNS-Dienst
   des Hotspots und die Umleitung der Geräteseite führen Handys zur Anmeldeseite, und ein Fehler beim Verbinden öffnet ihn für 10 Minuten neu.
+  Ein falsches WLAN-Passwort meldet das Gerät als solches (auch auf der Übersicht); ist der Funk nur belegt, versucht es
+  die Verbindung einmal neu, und das neue Profil verbindet sich nach einem Erfolg auch künftig von selbst.
 
 - Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
   den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann
