@@ -454,6 +454,44 @@ def test_signatur_gegen_fremde_roots_bricht_vor_dem_upload_ab(werk, tmp_path):
     assert not (werk.aus / VERSION / "manifest.json.sig").exists()
 
 
+def test_echter_lauf_ohne_aus_baut_nach_home_setwell_release_version(werk):
+    """Ohne --aus landet das Ergebnis dort, wo bespielen.py Werks-Images sucht, nicht in einem Temp-Ordner."""
+    _signierter_tag(werk)
+    heim = werk.bin.parent / "heim"
+    ergebnis = _lauf(werk, "--schluessel", str(werk.kette / "release.key"), "--zertifikat", str(werk.kette / "release.crt"),
+                     "--roots", str(werk.kette / "root.crt"),
+                     umgebung={"HOME": str(heim), "SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    ziel = heim / "setwell-release" / VERSION
+    assert sorted(p.name for p in (ziel / VERSION).iterdir()) == DATEIEN
+    assert (ziel / f"gateway-{VERSION}.cdx.json").is_file()
+    assert not list(werk.bin.parent.glob("setwell-release.*"))
+
+
+def test_probe_ohne_aus_schreibt_nichts_nach_home(werk):
+    heim = werk.bin.parent / "heim"
+    heim.mkdir()
+    ergebnis = _lauf(werk, "--probe", "--schluessel", str(werk.test_kette / "release.key"),
+                     "--zertifikat", str(werk.test_kette / "release.crt"), "--roots", str(werk.test_kette / "root.crt"),
+                     umgebung={"HOME": str(heim)})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert not (heim / "setwell-release").exists()
+
+
+def test_fehler_im_standardordner_raeumt_nur_selbst_angelegtes_weg(werk):
+    _signierter_tag(werk)
+    heim = werk.bin.parent / "heim"
+    vorhanden = heim / "setwell-release" / VERSION
+    vorhanden.mkdir(parents=True)
+    (vorhanden / "alt.txt").write_text("bleibt\n")
+    argumente = ("--schluessel", str(werk.kette / "release.key"), "--zertifikat", str(werk.kette / "release.crt"),
+                 "--roots", str(werk.kette / "root.crt"))
+    umgebung = {"HOME": str(heim), "SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS, "ATTRAPPE_DOCKER_FEHLER": "1"}
+    assert _lauf(werk, *argumente, umgebung=umgebung).returncode != 0
+    assert (vorhanden / "alt.txt").read_text() == "bleibt\n"
+    assert not (vorhanden / VERSION).exists()
+
+
 def test_vorhandenes_ergebnis_wird_nie_ueberschrieben(werk):
     args = ("--probe", "--schluessel", str(werk.test_kette / "release.key"), "--zertifikat", str(werk.test_kette / "release.crt"),
             "--roots", str(werk.test_kette / "root.crt"), "--aus", str(werk.aus))
