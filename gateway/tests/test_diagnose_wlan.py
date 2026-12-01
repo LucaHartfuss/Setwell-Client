@@ -154,6 +154,61 @@ def test_im_hotspot_fuehrt_die_startseite_auf_die_wlan_seite(starten):
     assert 'href="/wlan"' in _anfrage(port, "GET", "/")[1]
 
 
+@pytest.mark.parametrize("sprache", ["de", "en"])
+def test_die_uebersicht_zeigt_den_grund_des_letzten_wlan_versuchs_ueber_dem_link(starten, sprache):
+    # Das Captive-Fenster des Handys oeffnet die Uebersicht, nicht /wlan: der Grund muss dort stehen.
+    port = starten(FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="passwort_falsch"))))
+    text = _anfrage(port, "GET", "/", sprache=sprache)[1]
+    zeile = (f"<p>{_text(sprache, 'wlan.label.letzter_versuch')}: "
+             f"{_text(sprache, 'wlan.verbindungsfehler.passwort_falsch')}</p>")
+    assert zeile in text
+    assert text.index(zeile) < text.index('href="/wlan"')
+
+
+def test_die_uebersicht_maskiert_und_kennt_nur_feste_gruende(starten):
+    port = starten(FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="<b>x</b>"))))
+    text = _anfrage(port, "GET", "/")[1]
+    assert "<b>x</b>" not in text
+    assert _text("en", "wlan.verbindungsfehler.unbekannt") in text
+
+
+@pytest.mark.parametrize("scan", [
+    Ergebnis(True, None, _zustand(fehler=None)),
+    Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND),
+])
+def test_die_uebersicht_zeigt_ohne_grund_oder_bei_ausfall_keine_zeile_und_bleibt_erreichbar(starten, scan):
+    port = starten(FakeWlan(scan=scan))
+    status, text, _ = _anfrage(port, "GET", "/")
+    assert status == 200 and 'href="/wlan"' in text
+    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] not in text
+
+
+def test_die_uebersicht_ueberlebt_eine_ausnahme_des_hosts(starten):
+    class Kaputt(FakeWlan):
+        def zustand(self):
+            raise OSError("weg")
+
+    status, text, _ = _anfrage(starten(Kaputt()), "GET", "/")
+    assert status == 200 and 'href="/wlan"' in text
+    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] not in text
+
+
+def test_die_uebersicht_fragt_den_host_hoechstens_einmal(starten, monkeypatch):
+    monkeypatch.setattr(diagnose, "im_hotspot_dhcp_bereich", lambda adresse: True)
+    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="netz_fehlt")))
+    port = starten(wlan)
+    text = _anfrage(port, "GET", "/")[1]
+    assert _text("en", "wlan.verbindungsfehler.netz_fehlt") in text
+    assert wlan.aufrufe.count(("zustand",)) == 1
+
+
+def test_ohne_wlan_link_keine_zeile_und_keine_abfrage(starten):
+    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="passwort_falsch")))
+    port = starten(wlan, hotspot=False)
+    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] not in _anfrage(port, "GET", "/")[1]
+    assert wlan.aufrufe == []
+
+
 def test_die_seite_zeigt_netze_formular_und_zustand_ohne_selbstaktualisierung(starten):
     wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(("Haus", "Gast"), "hotspot", "passwort_falsch")))
     port = starten(wlan)

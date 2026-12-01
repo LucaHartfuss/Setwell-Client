@@ -255,6 +255,10 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
                       f'<div role="img" aria-label="{html.escape(t["alt.anmelden_qr"])}">'
                       f"{_qr_svg(data['anmelde_url'])}</div>")
     wlan = f'<p><a href="/wlan">{html.escape(t["wlan.link"])}</a></p>' if data.get("wlan_link") else ""
+    if wlan and isinstance(data.get("wlan_verbindungsfehler"), str):
+        fehler_texte = lokale_texte.gruppe(sprache, "wlan.verbindungsfehler")
+        grund = fehler_texte.get(data["wlan_verbindungsfehler"], fehler_texte["unbekannt"])
+        wlan = f"<p>{html.escape(t['wlan.label.letzter_versuch'])}: {html.escape(grund)}</p>{wlan}"
     titel = html.escape(t["titel"])
     return (
         f'<!doctype html><html lang="{sprache}"><head><meta charset="utf-8">'
@@ -502,6 +506,7 @@ def start_server(
         server_version = ""  # kein Server-Banner (S-13)
         sys_version = ""
         _hotspot_frei: bool | None = None
+        _host_ergebnis: tuple[Ergebnis | None] | None = None  # Zustand des Hosts, einmal je Anfrage geholt
         _neue_sitzung: tuple[str, Sitzungen] | None = None
 
         def setup(self):
@@ -617,6 +622,7 @@ def start_server(
 
         def handle_one_request(self):
             self._hotspot_frei = None  # die Antwort des Hosts gilt fuer eine Anfrage, nie fuer die naechste derselben Verbindung
+            self._host_ergebnis = None
             self._neue_sitzung = None  # ebenso die Sitzung, die eine Anfrage selbst angelegt hat
             super().handle_one_request()
 
@@ -631,13 +637,27 @@ def start_server(
                 self._hotspot_frei = False
                 if zugang is not None and wlan is not None and not nur_health \
                         and im_hotspot_dhcp_bereich(self.client_address[0]):
-                    try:
-                        ergebnis = wlan.zustand()
-                        self._hotspot_frei = (ergebnis.ok and ergebnis.zustand.funk == "hotspot"
-                                              and ergebnis.zustand.hotspot_aktiv)
-                    except Exception:  # der Host darf die Seite nie aufmachen; nur nicht erreichbar zaehlt
-                        logger.warning("Funk des Hosts nicht lesbar")
+                    ergebnis = self._host_zustand()
+                    self._hotspot_frei = (ergebnis is not None and ergebnis.ok and ergebnis.zustand.funk == "hotspot"
+                                          and ergebnis.zustand.hotspot_aktiv)
             return self._hotspot_frei
+
+        def _host_zustand(self) -> Ergebnis | None:
+            """Der Zustand des Hosts, je Anfrage einmal gefragt; `None`, wenn der Host nicht antwortet (er darf keine Seite
+            verhindern)."""
+            if self._host_ergebnis is None:
+                try:
+                    ergebnis = wlan.zustand() if wlan is not None else None
+                except Exception:
+                    logger.warning("Funk des Hosts nicht lesbar")
+                    ergebnis = None
+                self._host_ergebnis = (ergebnis,)
+            return self._host_ergebnis[0]
+
+        def _wlan_verbindungsfehler(self) -> str | None:
+            """Der Grund des letzten gescheiterten Versuchs fuer die Uebersicht (`None` ohne Grund oder ohne Antwort)."""
+            ergebnis = self._host_zustand()
+            return ergebnis.zustand.verbindungsfehler if ergebnis is not None and ergebnis.ok else None
 
         def _adresse(self) -> str:
             """Die Adresse des Clients in der Form, an die eine Hotspot-Sitzung gebunden wird."""
@@ -730,8 +750,10 @@ def start_server(
                 self._answer(200, body.encode(), "application/json")
                 return
             werk = zugang.werk() if zugang is not None else None
+            wlan_link = self._wlan_erreichbar()
             data = {**data, "seriennummer": werk["seriennummer"] if werk is not None else None,
-                    "anmelde_url": self._anmelde_url(), "wlan_link": self._wlan_erreichbar(),
+                    "anmelde_url": self._anmelde_url(), "wlan_link": wlan_link,
+                    "wlan_verbindungsfehler": self._wlan_verbindungsfehler() if wlan_link else None,
                     "csrf": self._csrf() if zugang is not None and code_anfordern else None}
             self._seite(200, render_html(data, self._sprache()))
 

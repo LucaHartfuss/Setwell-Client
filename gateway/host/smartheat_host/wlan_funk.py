@@ -87,6 +87,20 @@ def _iwd_maskiert(passwort: str) -> str:
     return "\\s" * vorn + text[vorn:len(text) - hinten] + "\\s" * hinten
 
 
+def _connect_kategorie(ausgabe: str) -> str:
+    """Ordnet die Fehlerantwort von `iwctl connect` einer festen Kategorie zu (nur diese darf ins Log)."""
+    text = ausgabe.lower()
+    if "not found" in text or "invalid network name" in text:
+        return "not_found"
+    if "operation failed" in text:
+        return "operation_failed"
+    if "aborted" in text:
+        return "aborted"
+    if "busy" in text or "in progress" in text:
+        return "busy"
+    return "andere"
+
+
 class Prozess(Protocol):
     """Ein gestarteter Kindprozess (`Kindprozess`; im Test eine Attrappe)."""
 
@@ -520,7 +534,7 @@ class FunkAnbindung:
         """Nach bestaetigtem Erfolg: das Profil steht, andere Profile und die Sicherung entfallen."""
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
-        self._profil_schreiben(ssid, passwort)
+        self._profil_schreiben(ssid, passwort, autoconnect=True)  # ab jetzt darf iwd selbst verbinden (Neustart)
         neu = profil_dateiname(ssid)
         for datei in self._iwd.glob("*.psk"):
             if datei.name != neu:
@@ -528,11 +542,15 @@ class FunkAnbindung:
         self._sicherung_leeren()
         log.info("Profil ersetzt")
 
-    def _profil_schreiben(self, ssid: str, passwort: str) -> None:
+    def _profil_schreiben(self, ssid: str, passwort: str, autoconnect: bool = False) -> None:
+        """Der Kandidat (ohne `autoconnect`) steht unter `AutoConnect=false`: sonst verbindet iwd beim Start selbst mit dem
+        noch ungeprueften Profil und stoert unser `connect` (Labor 2026-12-01)."""
         if len(passwort) == PMK_HEX:
             inhalt = f"[Security]\nPreSharedKey={passwort.lower()}\n"
         else:
             inhalt = f"[Security]\nPassphrase={_iwd_maskiert(passwort)}\n"
+        if not autoconnect:
+            inhalt += "\n[Settings]\nAutoConnect=false\n"
         dateien.schreiben_text(self._iwd / profil_dateiname(ssid), inhalt, modus=dateien.PRIVAT)
 
     # --- Profilsicherung: `<iwd>/.sicherung` vorhanden = ein Versuch laeuft oder wurde unterbrochen ---
@@ -620,18 +638,16 @@ class FunkAnbindung:
         return rc == 0
 
     def _versuch(self, ssid: str) -> str:
+        """Das Netz stand vor `connect` im Scan: scheitert `connect` dann mit etwas anderem als "nicht gefunden", hat der
+        Router die Anmeldung abgelehnt (je nach Router und Treiber als "Operation failed", "aborted" oder "busy")."""
         if not self._auf_station_warten() or not self._auf_netz_warten(ssid):
             return wlan.VERSUCH_NETZ_FEHLT
         rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
         if rc == 0:
             return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
-        if "operation failed" in ausgabe.lower():
-            try:
-                sichtbar = ssid in self._station_scan()
-            except OSError:
-                sichtbar = False
-            return wlan.VERSUCH_PASSWORT_FALSCH if sichtbar else wlan.VERSUCH_NETZ_FEHLT
-        return wlan.VERSUCH_NETZ_FEHLT  # "Invalid network name" und alles Unbekannte
+        kategorie = _connect_kategorie(ausgabe)
+        log.info("Antwort von iwctl connect: %s", kategorie)  # feste Kategorie, nie der Text (kann SSID oder MAC nennen)
+        return wlan.VERSUCH_NETZ_FEHLT if kategorie == "not_found" else wlan.VERSUCH_PASSWORT_FALSCH
 
     def _auf_station_warten(self) -> bool:
         ende = self._uhr() + IWD_BEREIT_FRIST_S
