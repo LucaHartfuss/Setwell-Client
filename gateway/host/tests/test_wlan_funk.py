@@ -34,6 +34,7 @@ ADRESSE_ENTFERNEN = ("ausfuehren", "ip", "addr", "del", "10.213.47.1/24", "dev",
 RELOAD = ("ausfuehren", "networkctl", "reload")
 HOTSPOT_ADRESSE_DA ="3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\n"
 GET_NETWORKS_ABFRAGE = ("iwctl", "station", "wlan0", "get-networks")
+KANDIDAT_EINSTELLUNG = "\n[Settings]\nAutoConnect=false\n"  # nur unser connect verbindet, nicht iwds Autoconnect
 
 
 class ProzessAttrappe:
@@ -672,6 +673,34 @@ def test_verbinden_erfolg_behaelt_den_kandidaten_und_loescht_die_sicherung(funk,
     assert modus(profil(pfade)) == 0o600
 
 
+def test_der_kandidat_steht_waehrend_des_versuchs_unter_autoconnect_false(funk, laeufer, pfade):
+    beim_verbinden = []
+    laeufer.antworten[("iwctl", "station", "wlan0", "connect", SSID)] = \
+        lambda argv: (beim_verbinden.append(profil(pfade).read_text()), (0, ""))[1]
+    funk.verbinden(SSID, PASSWORT)
+    assert beim_verbinden == [f"[Security]\nPassphrase={PASSWORT}\n{KANDIDAT_EINSTELLUNG}"]
+
+
+def test_verbinden_erfolg_legt_das_profil_sofort_ohne_autoconnect_false_ab(funk, pfade):
+    # Scheitert danach `profil_ersetzen` oder faellt der Strom aus, muss iwd nach dem Neustart selbst verbinden.
+    funk.verbinden(SSID, PASSWORT)
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
+    assert modus(profil(pfade)) == 0o600
+    assert not sicherung(pfade).exists()
+
+
+def test_verbinden_misserfolg_laesst_kein_profil_zurueck_auch_nicht_ohne_autoconnect(funk, laeufer, pfade):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Operation failed\n")
+    funk.verbinden(SSID, PASSWORT)
+    assert not profil(pfade).exists()
+
+
+def test_profil_ersetzen_legt_das_profil_ohne_autoconnect_false_ab(funk, pfade):
+    funk.verbinden(SSID, PASSWORT)
+    funk.profil_ersetzen(SSID, PASSWORT)
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
+
+
 def test_verbinden_misserfolg_stellt_das_altprofil_her(funk, laeufer, pfade):
     pfade["iwd_ordner"].mkdir(parents=True)
     alt = pfade["iwd_ordner"] / "Altnetz.psk"
@@ -697,13 +726,6 @@ def test_verbinden_falsches_passwort_bei_sichtbarer_ssid(funk, laeufer):
                            ausgabe=f"\x1b[1;37m  Available networks\x1b[0m\n  > \x1b[0m{SSID}      psk    ****\n")
     funk.verbinden(SSID, PASSWORT)
     assert funk.ergebnis_abholen() == wlan.VERSUCH_PASSWORT_FALSCH
-
-
-def test_verbinden_fehlschlag_bei_unsichtbarer_ssid_ist_netz_fehlt(funk, laeufer):
-    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Operation failed\n")
-    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Andere      psk    ***\n")
-    funk.verbinden(SSID, PASSWORT)
-    assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
 
 
 def test_verbinden_wartet_nach_dem_start_von_iwd_bis_das_netz_im_scan_steht(funk, laeufer, verlauf):
@@ -737,10 +759,76 @@ def test_verbinden_ohne_adresse_bis_zur_frist_scheitert_und_stellt_her(funk, lae
     assert not profil(pfade).exists()
 
 
-def test_verbinden_unbekannter_fehler_ist_netz_fehlt(funk, laeufer):
-    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="was ganz anderes\n")
+def test_verbinden_operation_failed_bei_sichtbarer_ssid_ist_passwort_falsch_und_wird_als_kategorie_protokolliert(
+        funk, laeufer, caplog):
+    # Geraeteprobe 2026-12-01: SAE status 16 (falsches Passwort) meldet iwctl als "Operation failed".
+    caplog.set_level(logging.INFO)
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Operation failed\n")
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_PASSWORT_FALSCH
+    assert "Antwort von iwctl connect: operation_failed" in caplog.messages
+
+
+@pytest.mark.parametrize("ausgabe, kategorie", [
+    ("Operation aborted\n", "aborted"),
+    ("was ganz anderes\n", "andere"),
+])
+def test_verbinden_aborted_und_unbekannte_antwort_sind_ein_funkfehler_und_stellen_her(
+        funk, laeufer, pfade, caplog, ausgabe, kategorie):
+    # Kein Beleg fuer ein falsches Passwort: der Funk-Fehler greift (OSError), die Altprofile sind zurueck.
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    alt = pfade["iwd_ordner"] / "Altnetz.psk"
+    alt.write_text("alt")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe=ausgabe)
+    with pytest.raises(OSError):
+        funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() is None
+    assert alt.read_text() == "alt"
+    assert not profil(pfade).exists()
+    assert not sicherung(pfade).exists()
+    assert f"Antwort von iwctl connect: {kategorie}" in caplog.messages
+
+
+@pytest.mark.parametrize("ausgabe", ["Operation already in progress\n", "Device or resource busy\n"])
+def test_verbinden_busy_wird_einmal_wiederholt_und_kann_gelingen(funk, laeufer, caplog, ausgabe):
+    caplog.set_level(logging.INFO)
+    antworten = iter([(1, ausgabe), (0, "")])
+    laeufer.antworten[("iwctl", "station", "wlan0", "connect", SSID)] = lambda argv: next(antworten)
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
+    assert len([a for a in laeufer.aufrufe if a[3:4] == ["connect"]]) == 2
+    assert "Antwort von iwctl connect: busy" in caplog.messages
+
+
+def test_verbinden_busy_zweimal_ist_ein_funkfehler(funk, laeufer, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    alt = pfade["iwd_ordner"] / "Altnetz.psk"
+    alt.write_text("alt")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Device or resource busy\n")
+    with pytest.raises(OSError):
+        funk.verbinden(SSID, PASSWORT)
+    assert len([a for a in laeufer.aufrufe if a[3:4] == ["connect"]]) == 2  # einmal wiederholt, nicht endlos
+    assert alt.read_text() == "alt"
+    assert not profil(pfade).exists()
+
+
+@pytest.mark.parametrize("ausgabe", ["Network not found\n", "Invalid network name\n"])
+def test_verbinden_nicht_gefunden_bleibt_netz_fehlt_und_wird_als_not_found_protokolliert(funk, laeufer, caplog, ausgabe):
+    caplog.set_level(logging.INFO)
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe=ausgabe)
     funk.verbinden(SSID, PASSWORT)
     assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
+    assert "Antwort von iwctl connect: not_found" in caplog.messages
+
+
+def test_verbinden_protokolliert_nur_die_kategorie_nie_ssid_oder_text(funk, laeufer, caplog):
+    caplog.set_level(logging.DEBUG)
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1,
+                           ausgabe=f"Operation failed {SSID} aa:bb:cc:dd:ee:ff\n")
+    funk.verbinden(SSID, PASSWORT)
+    assert SSID not in caplog.text
+    assert "aa:bb:cc" not in caplog.text
 
 
 def test_verbinden_wenn_der_laeufer_scheitert_wirft_oserror_und_stellt_her(funk, laeufer, pfade):
