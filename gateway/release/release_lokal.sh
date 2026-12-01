@@ -38,7 +38,8 @@
 #                 Test-Roots: --roots ist Pflicht, ein pkcs11:-Schluessel ist verboten, und jede Root des Schluesselbunds
 #                 muss "(Test)" im Namen tragen und darf nicht in gateway/host/release-roots.sha256 des Checkouts stehen
 #                 (roots_pruefen.py, vor jedem Bau). Mit System gelten die Adressen und gateway/VERSION wie beim Release.
-#                 Schliesst sich mit --probe aus.
+#                 --aus ist Pflicht, und der letzte Teil des Pfads muss mit labor- beginnen (bespielen.py erkennt
+#                 Labor-Images am Ordnernamen). Schliesst sich mit --probe aus.
 # Ohne --probe und --labor:
 #   - $SHG_BUNDLE_ZIEL (scp-Ziel user@host:/pfad) und $SHG_BUNDLE_BASIS (https-Basis-URL der Ablage) muessen gesetzt sein,
 #   - der Arbeitsbaum ist sauber (auch ohne unversionierte Dateien) und HEAD ist der Commit des Tags gateway-vVERSION,
@@ -100,6 +101,12 @@ done
 [ -n "$schluessel" ] && [ -n "$zertifikat" ] || usage
 case "$art" in sicherheit|funktion|treiberfix) ;; *) usage ;; esac
 [ "$probe" = 0 ] || [ "$labor" = 0 ] || usage
+# Das Werkzeug zum Bespielen erkennt Labor-Images am Ordnernamen labor-...; ein Labor-Bau in einem anderen Ordner
+# liesse sich ohne Warnung als Werks-Image auf ein Werksgeraet schreiben.
+if [ "$labor" = 1 ]; then
+  aus_name="${aus%"${aus##*[!/]}"}"; aus_name="${aus_name##*/}"
+  [[ "$aus_name" == labor-* ]] || fehler "--labor braucht einen Ausgabeordner, dessen Name mit labor- beginnt (--aus .../labor-NAME): bespielen.py erkennt Labor-Images daran"
+fi
 # syft (CycloneDX-SBOM): Image per Digest gepinnt, laeuft ohne Netz und liest das Archiv nur lesend. Erneuern: Tag holen
 # (`docker pull anchore/syft:vX.Y.Z`), Digest aus `docker inspect --format '{{index .RepoDigests 0}}'` eintragen; die CI
 # (release.yml, Job image) nutzt denselben Digest.
