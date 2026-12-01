@@ -22,7 +22,10 @@
 #                 System gebaut wird.
 #   --ohne-system Nur das Container-Bundle, ohne Werks-Image und System-Bundle (das Manifest nennt dann kein `system`,
 #                 min_updater_version bleibt 0.8.0): fuer Releases, in denen sich das System nicht geaendert hat.
-#   --aus DIR     Arbeitsordner (Standard: neuer Ordner unter $TMPDIR; er bleibt, ausser bei --probe oder einem Fehler).
+#   --aus DIR     Arbeitsordner (Standard: $HOME/setwell-release/<VERSION>, dort sucht tools/bespielen.py das Werks-Image;
+#                 bei --probe ein neuer Ordner unter $TMPDIR, der am Ende geloescht wird). Der Ordner bleibt, ausser bei
+#                 --probe oder einem Fehler (dann wird ein vom Skript angelegter Ordner geloescht, ein vorhandener behaelt
+#                 seinen Inhalt).
 #                 Darin liegen image.oci.tar (Ausgabe von buildx) und <VERSION>/ (das Bundle samt manifest.json.sig). Mit
 #                 System kommen dazu: image/ (Werks-Image smartheat-gateway-<VERSION>.img.zst, Slot-Images, SBOM des Systems,
 #                 je mit .sha256; rund 8 GB), werk-bundle/ (das Bundle ohne System, aus dem das Image entsteht) und
@@ -195,8 +198,16 @@ fi
 
 eigener_ordner=0
 if [ -z "$aus" ]; then
-  aus="$(mktemp -d "${TMPDIR:-/tmp}/setwell-release.XXXXXX")"
-  eigener_ordner=1
+  if [ "$probe" = 1 ]; then
+    aus="$(mktemp -d "${TMPDIR:-/tmp}/setwell-release.XXXXXX")"
+    eigener_ordner=1
+  else
+    # Echter Release: dort sucht tools/bespielen.py die Werks-Images. Ein schon vorhandener Ordner bleibt bei einem Fehler
+    # stehen (nur die eigenen Ergebnisse werden geloescht), ein vom Skript angelegter wird ganz entfernt.
+    [ -n "${HOME:-}" ] || fehler "HOME ist nicht gesetzt: ohne --aus baut das Skript nach \$HOME/setwell-release/$version"
+    aus="$HOME/setwell-release/$version"
+    [ -e "$aus" ] || eigener_ordner=1
+  fi
 fi
 aus="$(mkdir -p "$aus" && cd "$aus" && pwd)"
 bundle="$aus/$version"
