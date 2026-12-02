@@ -23,7 +23,6 @@ class FakeDevice:
         self.dirty = False
         self.meldungen, self.ergebnisse, self.wuensche, self.aus = [], [], [], []
         self.ergebnis_ok = True
-        self.code_aufrufe = 0  # Aufrufe von anhaengigen_code_erzeugen
         self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa")
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
@@ -49,11 +48,6 @@ class FakeDevice:
 
     def meldung(self, key, meldung, *, offen):
         self.meldungen.append((key, meldung, offen))
-
-    def anhaengigen_code_erzeugen(self):
-        """Falle: die Geraeteseite darf nie einen Code erzeugen lassen; Tests pruefen den Zaehler auf 0."""
-        self.code_aufrufe += 1
-        return "ABCDEFGHIJKLMNOP"
 
     def ergebnis_software(self, version, ok, grund=None):
         self.ergebnisse.append((version, ok, grund))

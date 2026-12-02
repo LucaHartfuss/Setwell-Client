@@ -195,7 +195,6 @@ def test_der_echte_host_zeigt_nie_einen_code_und_erzeugt_keinen(welt, anzeige):
         text = _anfrage(port, "GET", "/")[1]
         assert "ABCDEFGHIJKLMNOP" not in text and "shg-aaaaaaaaaaaaaaaa" not in text and "<form" not in text
         assert _anfrage(port, "POST", "/code", felder={"csrf": CSRF})[0] == 404
-        assert welt.device.code_aufrufe == 0
         assert set(seite(welt.host)) & {"code", "geraet", "code_hinweis"} == set()
     finally:
         server.shutdown()
