@@ -50,6 +50,14 @@ if args[0] == "build" or any(a.startswith("setwell-rauc:") for a in args):  # de
     sys.argv[0] = "docker"
     rauc_attrappe.main()
     sys.exit(0)
+if args[0] == "buildx":  # der Build-Kontext (letztes Argument) zum Zeitpunkt des Aufrufs: danach kann er weg sein
+    kontext = Path(args[-1])
+    anker = kontext / "heizungsbruecke/src/smartheat_device/anker.pem"
+    with (logs / "kontext.log").open("a") as protokoll:
+        protokoll.write(json.dumps(dict(kontext=str(kontext), datei=args[args.index("-f") + 1],
+                                        anker=anker.read_text() if anker.is_file() else None,
+                                        nachtrag=(kontext / "Nachtrag.txt").read_text() if (kontext / "Nachtrag.txt").is_file() else None,
+                                        git=(kontext / ".git").exists())) + "\\n")
 if os.environ.get("ATTRAPPE_DOCKER_FEHLER") and sys.argv[1] != "run":
     sys.exit(1)
 if args[0] == "run":  # syft: CycloneDX-SBOM auf stdout
@@ -1314,3 +1322,130 @@ def test_passphrase_wird_vor_den_ausgabepfaden_und_dem_bau_abgefragt(werk):
     ergebnis = _probe_mit_kette(werk, _tty(werk, TESTPW))
     assert ergebnis.returncode == 1 and "existiert schon" in ergebnis.stderr
     assert _schluessel_befehle(werk) == ["pkey"] and _log(werk, "docker.log") == []
+
+
+# --- Labor-Anker (--anker): die Bootstrap-Antworten des Labor-Servers pruefen gegen die Anker-Datei des Image ---------------
+PAKET_ANKER = Path("heizungsbruecke/src/smartheat_device/anker.pem")
+ANKER_PRUEFER = GW / "release" / "anker_pruefen.py"
+
+
+def _pub_pem(key=None) -> str:
+    key = key or ec.generate_private_key(ec.SECP256R1())
+    return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _privat() -> str:
+    return ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+
+
+@pytest.fixture
+def werk_anker(werk):
+    """`werk` mit einer Anker-Datei des Pakets (zwei Schluessel) und einer nicht committeten Datei im Checkout."""
+    werk.paket_bloecke = [_pub_pem(), _pub_pem()]
+    werk.paket_text = "".join(werk.paket_bloecke)
+    datei = werk.repo / PAKET_ANKER
+    datei.parent.mkdir(parents=True)
+    datei.write_text(werk.paket_text)
+    (werk.repo / "Nachtrag.txt").write_text("nicht committet\n")
+    werk.anker = werk.aus.parent / "labor-anker.pem"
+    return werk
+
+
+def _anker_lauf(werk, **kwargs):
+    return _labor_lauf(werk, "--anker", str(werk.anker), ohne_system=True, api=None, portal=None, **kwargs)
+
+
+def _kontexte(werk) -> list:
+    return _log(werk, "kontext.log")
+
+
+def _kein_anker_rest(werk):
+    assert not list(werk.bin.parent.glob("setwell-anker.*"))
+
+
+@pytest.mark.parametrize("modus", ["probe", "release"])
+def test_anker_ohne_labor_exit_2_vor_jedem_aufruf(werk_anker, modus):
+    werk = werk_anker
+    werk.anker.write_text(_pub_pem() + _pub_pem())
+    if modus == "probe":
+        args = ["--probe", "--schluessel", str(werk.test_kette / "release.key"), "--zertifikat", str(werk.test_kette / "release.crt"),
+                "--roots", str(werk.test_kette / "root.crt")]
+    else:
+        args = ["--schluessel", str(werk.kette / "release.key"), "--zertifikat", str(werk.kette / "release.crt"),
+                "--roots", str(werk.kette / "root.crt")]
+    ergebnis = _lauf(werk, *args, "--aus", str(werk.aus), "--anker", str(werk.anker))
+    assert ergebnis.returncode == 2 and "--anker" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and not werk.aus.exists()
+
+
+@pytest.mark.parametrize("fall", ["privat", "einer", "kurve", "aus_paket", "fehlt", "zu_gross", "fremder_text", "doppelt"])
+def test_anker_abbruch_vor_docker(werk_anker, fall):
+    werk = werk_anker
+    texte = {
+        "privat": _pub_pem() + _pub_pem() + _privat(),
+        "einer": _pub_pem(),
+        "kurve": _pub_pem() + _pub_pem(ec.generate_private_key(ec.SECP384R1())),
+        "aus_paket": _pub_pem() + werk.paket_bloecke[0],
+        "zu_gross": _pub_pem() + _pub_pem() + "\n" * 20000,
+        "fremder_text": "Notiz\n" + _pub_pem() + _pub_pem(),
+        "doppelt": 2 * _pub_pem(),
+    }
+    if fall != "fehlt":
+        werk.anker.write_text(texte[fall])
+    ergebnis = _anker_lauf(werk)
+    _labor_abgelehnt(werk, ergebnis)
+    assert "nker" in ergebnis.stderr
+    _kein_anker_rest(werk)
+    assert _kontexte(werk) == []
+
+
+def test_anker_pruefer_nennt_nur_anker_ids_nie_schluesselinhalt(werk_anker):
+    werk = werk_anker
+    neu = [_pub_pem(), _pub_pem()]
+    werk.anker.write_text("".join(neu))
+    ergebnis = subprocess.run([sys.executable, str(ANKER_PRUEFER), "labor", str(werk.anker), "--paket", str(werk.repo / PAKET_ANKER)],
+                              capture_output=True, text=True)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    ids = [hashlib.sha256(serialization.load_pem_public_key(b.encode()).public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:16] for b in neu]
+    assert all(i in ergebnis.stderr for i in ids)
+    assert "BEGIN" not in ergebnis.stderr and neu[0].splitlines()[1] not in ergebnis.stderr
+
+
+def test_anker_gueltig_geht_als_einzige_aenderung_in_den_build_kontext(werk_anker):
+    werk = werk_anker
+    text = _pub_pem() + _pub_pem()
+    werk.anker.write_text(text)
+    ergebnis = _anker_lauf(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    (kontext,) = _kontexte(werk)
+    ordner = Path(kontext["kontext"])
+    assert kontext["anker"] == text and kontext["git"] is False
+    assert ordner.parent == werk.aus.resolve() and ordner != werk.repo
+    assert kontext["datei"] == str(ordner / "gateway" / "Dockerfile")
+    assert kontext["nachtrag"] == "nicht committet\n"  # Kopie des Arbeitsbaums, auch mit nicht Committetem
+    assert not ordner.exists()
+    assert (werk.repo / PAKET_ANKER).read_text() == werk.paket_text  # der Checkout bleibt unveraendert
+    _kein_anker_rest(werk)
+
+
+def test_anker_kontext_ist_nach_einem_docker_fehler_weg(werk_anker):
+    werk = werk_anker
+    werk.anker.write_text(_pub_pem() + _pub_pem())
+    ergebnis = _anker_lauf(werk, umgebung={"ATTRAPPE_DOCKER_FEHLER": "1"})
+    assert ergebnis.returncode != 0
+    (kontext,) = _kontexte(werk)
+    assert not Path(kontext["kontext"]).exists()
+    assert (werk.repo / PAKET_ANKER).read_text() == werk.paket_text
+    _kein_anker_rest(werk)
+
+
+def test_ohne_anker_ist_der_build_kontext_der_checkout(werk_anker):
+    werk = werk_anker
+    ergebnis = _labor_lauf(werk, ohne_system=True, api=None, portal=None)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    (kontext,) = _kontexte(werk)
+    assert Path(kontext["kontext"]) == werk.repo
+    assert kontext["datei"] == str(werk.repo / "gateway" / "Dockerfile")
+    assert kontext["anker"] == werk.paket_text
