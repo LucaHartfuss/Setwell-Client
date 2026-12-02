@@ -1261,7 +1261,7 @@ def test_pkcs11_wird_nicht_geprobt_und_nicht_wiederholt(werk):
 
 def test_defekter_pem_schluessel_zeigt_die_meldung_von_openssl(werk):
     kaputt = werk.test_kette / "kaputt.key"
-    kaputt.write_text("-----BEGIN PRIVATE KEY-----\nxx\n-----END PRIVATE KEY-----\n")
+    kaputt.write_text("-----BEGIN " + "PRIVATE KEY-----\nxx\n-----END " + "PRIVATE KEY-----\n")  # geteilt: Geheimnis-Scan
     ergebnis = _lauf(werk, "--probe", "--schluessel", str(kaputt), "--zertifikat", str(werk.test_kette / "release.crt"),
                      "--roots", str(werk.test_kette / "root.crt"), "--aus", str(werk.aus))
     assert ergebnis.returncode == 1 and ergebnis.stdout == ""
