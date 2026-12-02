@@ -105,7 +105,7 @@ while [ $# -gt 0 ]; do
     --zertifikat) [ $# -ge 2 ] || usage; zertifikat="$2"; shift 2 ;;
     --roots) [ $# -ge 2 ] || usage; roots="$2"; shift 2 ;;
     --aus) [ $# -ge 2 ] || usage; aus="$2"; shift 2 ;;
-    --anker) [ $# -ge 2 ] || usage; anker="$2"; shift 2 ;;
+    --anker) [ $# -ge 2 ] && [ -n "$2" ] || usage; anker="$2"; shift 2 ;;
     --probe) probe=1; shift ;;
     --labor) labor=1; shift ;;
     --ohne-system) ohne_system=1; shift ;;
@@ -266,7 +266,8 @@ if [ -z "$aus" ]; then
     [ -e "$aus" ] || eigener_ordner=1
   fi
 fi
-aus="$(mkdir -p "$aus" && cd "$aus" && pwd)"
+aus_war_da=1; [ -e "$aus" ] || aus_war_da=0
+aus="$(mkdir -p "$aus" && cd "$aus" && pwd -P)"
 bundle="$aus/$version"
 archiv="$aus/image.oci.tar"
 sbom="$aus/gateway-$version.cdx.json"
@@ -275,7 +276,9 @@ image_aus="$aus/image"              # Ausgabe von make_image.sh: Werks-Image, Sl
 buehne="$aus/rauc-buehne"           # Arbeitsordner von rauc_bundle.py (er loescht ihn selbst)
 system_bundle="$aus/system.raucb"
 kontext="$aus/anker-kontext"        # Wegwerf-Build-Kontext mit der Labor-Anker-Datei (nur mit --anker)
-for pfad in "$bundle" "$archiv" "$sbom" "$werk_bundle" "$image_aus" "$buehne" "$system_bundle" "$kontext"; do
+pruef_pfade=("$bundle" "$archiv" "$sbom" "$werk_bundle" "$image_aus" "$buehne" "$system_bundle")
+[ -z "$anker" ] || pruef_pfade+=("$kontext")
+for pfad in "${pruef_pfade[@]}"; do
   [ ! -e "$pfad" ] || fehler "$pfad existiert schon, nichts ueberschrieben"
 done
 abraeumen() {
@@ -295,10 +298,16 @@ bau_kontext="$repo"
 if [ -n "$anker" ]; then
   # Labor-Anker: nicht aus dem Checkout bauen, sondern aus einer Kopie des Arbeitsbaums (ohne .git, mit nicht Committetem),
   # in der nur anker.pem ersetzt ist. Der Kontext verschwindet gleich nach dem Bau, bei einem Fehler im Trap.
+  # Liegt der Ausgabeordner im Repo, kopierte die Kopie sich selbst (und waere Teil des Build-Kontexts des Checkouts).
+  repo_echt="$(cd "$repo" && pwd -P)"
+  if [ "$aus" = "$repo_echt" ] || [[ "$aus" == "$repo_echt"/* ]]; then
+    [ "$aus_war_da" = 1 ] || eigener_ordner=1   # einen selbst angelegten Ausgabeordner raeumt der Trap wieder weg
+    fehler "--aus ($aus) liegt im Repo: --anker kopiert den Arbeitsbaum dorthin; einen Ordner ausserhalb des Repos waehlen"
+  fi
   mkdir -- "$kontext"
   tar -C "$repo" --exclude=.git -cf - . | tar -C "$kontext" -xf - || fehler "Build-Kontext nicht kopiert"
   mkdir -p -- "$kontext/heizungsbruecke/src/smartheat_device"
-  cp -- "$anker" "$kontext/heizungsbruecke/src/smartheat_device/anker.pem" || fehler "Anker-Datei nicht in den Build-Kontext kopiert"
+  cp --remove-destination -- "$anker" "$kontext/heizungsbruecke/src/smartheat_device/anker.pem" || fehler "Anker-Datei nicht in den Build-Kontext kopiert"
   bau_kontext="$kontext"
 fi
 docker buildx build --platform linux/arm64 --sbom=true -f "$bau_kontext/gateway/Dockerfile" \

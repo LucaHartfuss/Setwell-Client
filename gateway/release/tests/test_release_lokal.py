@@ -1379,7 +1379,19 @@ def test_anker_ohne_labor_exit_2_vor_jedem_aufruf(werk_anker, modus):
     assert _log(werk, "docker.log") == [] and not werk.aus.exists()
 
 
-@pytest.mark.parametrize("fall", ["privat", "einer", "kurve", "aus_paket", "fehlt", "zu_gross", "fremder_text", "doppelt"])
+ABLEHNUNG = {  # je Fall die eigene FEHLER:-Zeile (anker_pruefen.py bzw. das Skript selbst)
+    "privat": "privaten Schluessel",
+    "einer": "mindestens zwei Schluessel",
+    "kurve": "kein ECDSA-P-256-Schluessel",
+    "aus_paket": "Schluessel der Paketdatei",
+    "fehlt": "Anker-Datei fehlt",
+    "zu_gross": "groesser als",
+    "fremder_text": "nur Bloecke",
+    "doppelt": "derselbe Schluessel mehrfach",
+}
+
+
+@pytest.mark.parametrize("fall", list(ABLEHNUNG))
 def test_anker_abbruch_vor_docker(werk_anker, fall):
     werk = werk_anker
     texte = {
@@ -1395,9 +1407,86 @@ def test_anker_abbruch_vor_docker(werk_anker, fall):
         werk.anker.write_text(texte[fall])
     ergebnis = _anker_lauf(werk)
     _labor_abgelehnt(werk, ergebnis)
-    assert "nker" in ergebnis.stderr
+    zeilen = [z for z in ergebnis.stderr.splitlines() if z.startswith("FEHLER:")]
+    assert any(ABLEHNUNG[fall] in z for z in zeilen), ergebnis.stderr  # die eigene Zeile, nicht nur die Sammelmeldung
     _kein_anker_rest(werk)
     assert _kontexte(werk) == []
+
+
+def test_anker_leer_ist_ein_aufruffehler(werk_anker):
+    werk = werk_anker
+    ergebnis = _labor_lauf(werk, "--anker", "", ohne_system=True, api=None, portal=None)
+    assert ergebnis.returncode == 2 and "--anker" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and _kontexte(werk) == [] and not werk.aus.exists()
+
+
+@pytest.mark.parametrize("ziel", ["neu_im_repo", "repo_ueber_symlink"])
+def test_anker_aus_im_repo_bricht_ab_ohne_selbstkopie(werk_anker, ziel):
+    werk = werk_anker
+    werk.anker.write_text(_pub_pem() + _pub_pem())
+    if ziel == "neu_im_repo":
+        aus = werk.repo / "labor-intern"
+    else:
+        aus = werk.aus.parent / "labor-link"
+        aus.symlink_to(werk.repo)
+    ergebnis = _anker_lauf(werk, aus=aus)
+    assert ergebnis.returncode == 1 and "FEHLER:" in ergebnis.stderr and "Repo" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and _kontexte(werk) == []
+    assert not list(werk.repo.rglob("anker-kontext"))
+    assert (ziel == "repo_ueber_symlink") == aus.exists()  # ein selbst angelegter Ordner verschwindet wieder
+    _kein_anker_rest(werk)
+
+
+def test_anker_symlink_am_ziel_schreibt_nie_in_den_checkout(werk_anker):
+    werk = werk_anker
+    fremd = werk.aus.parent / "ausserhalb.pem"
+    fremd.write_text(werk.paket_text)
+    datei = werk.repo / PAKET_ANKER
+    datei.unlink()
+    datei.symlink_to(fremd)
+    neu = _pub_pem() + _pub_pem()
+    werk.anker.write_text(neu)
+    ergebnis = _anker_lauf(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    (kontext,) = _kontexte(werk)
+    assert kontext["anker"] == neu and fremd.read_text() == werk.paket_text  # nichts ueber den Symlink geschrieben
+
+
+def test_anker_geprueft_ist_gebaut_auch_wenn_die_datei_danach_wechselt(werk_anker):
+    werk = werk_anker
+    geprueft = _pub_pem() + _pub_pem()
+    werk.anker.write_text(geprueft)
+    wrapper = werk.bin / "python-tausch"
+    wrapper.write_text(f'''#!{sys.executable}
+import os, subprocess, sys
+rc = subprocess.call([{sys.executable!r}, *sys.argv[1:]])
+if os.path.basename(sys.argv[1]) == "anker_pruefen.py":
+    with open(os.environ["ATTRAPPE_ANKER_ORIGINAL"], "w") as datei:
+        datei.write(os.environ["ATTRAPPE_ANKER_TAUSCH"])
+sys.exit(rc)
+''')
+    wrapper.chmod(0o755)
+    ergebnis = _anker_lauf(werk, umgebung={"PYTHON": str(wrapper), "ATTRAPPE_ANKER_ORIGINAL": str(werk.anker),
+                                           "ATTRAPPE_ANKER_TAUSCH": _pub_pem() + werk.paket_bloecke[0]})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert werk.anker.read_text() != geprueft  # der Tausch hat stattgefunden
+    (kontext,) = _kontexte(werk)
+    assert kontext["anker"] == geprueft
+
+
+@pytest.mark.parametrize("mit_anker", [False, True])
+def test_kontext_pfad_zaehlt_nur_mit_anker_als_vorhanden(werk_anker, mit_anker):
+    werk = werk_anker
+    (werk.aus / "anker-kontext").mkdir(parents=True)
+    if mit_anker:
+        werk.anker.write_text(_pub_pem() + _pub_pem())
+        ergebnis = _anker_lauf(werk)
+        assert ergebnis.returncode == 1 and "anker-kontext existiert schon" in ergebnis.stderr
+        assert _log(werk, "docker.log") == []
+    else:
+        ergebnis = _labor_lauf(werk, ohne_system=True, api=None, portal=None)
+        assert ergebnis.returncode == 0, ergebnis.stderr
+    assert (werk.aus / "anker-kontext").is_dir()  # nie angefasst
 
 
 def test_anker_pruefer_nennt_nur_anker_ids_nie_schluesselinhalt(werk_anker):
