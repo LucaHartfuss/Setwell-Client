@@ -119,7 +119,7 @@ def test_status_meldung_notifications_ergebnis_register_zertifikat():
     assert set(nachrichten.zertifikat("csr")) == set(wire.CERTIFICATE_FIELDS)
     assert set(nachrichten.register(**_register_felder())) == set(wire.REGISTER_FIELDS)
     assert set(nachrichten.register(**_register_felder(), werks_nachweis="n")) \
-        == set(wire.REGISTER_FIELDS) | set(wire.REGISTER_OPTIONAL)
+        == set(wire.REGISTER_FIELDS) | {"werks_nachweis"}
 
 
 def test_status_prueft_zustand_und_raum_ohne_werte():
