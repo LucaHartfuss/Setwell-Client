@@ -89,8 +89,17 @@ jobs:
           echo '{"features": {"containerd-snapshotter": true}}' | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
           docker info --format '{{.DriverStatus}}' | grep -q io.containerd.snapshotter
+      # Der Schritt docker faehrt auch pytest (gateway/host, Marke docker): Python wie im Job test.
       - if: inputs.stufe == 'voll'
-        run: bash scripts/check.sh --only docker
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - if: inputs.stufe == 'voll'
+        run: |
+          pip install --require-hashes --no-deps --only-binary :all: -r heizungsbruecke/requirements-hypothesis.lock
+          pip install -e "./heizungsbruecke[dev]" -e "./gateway[dev]"  # pin-check: ungehasht (CI ohne Schreibrecht)
+      - if: inputs.stufe == 'voll'
+        run: PYTHON=python bash scripts/check.sh --only docker
       - if: inputs.stufe != 'voll'
         run: echo "Docker nur in der vollen Stufe (Release)"
   build-aarch64:
