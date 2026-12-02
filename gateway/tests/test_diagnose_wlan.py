@@ -25,7 +25,7 @@ GEHEIM = "Geheim-Passwort-4711"
 BASIS = {
     "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
     "device_state": "nicht_uebernommen", "versionen": {"gateway": "0.6.0"}, "server_ok": True, "laufzeit": None,
-    "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None, "code": None,
+    "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
 }
 GRUENDE_DES_HOSTS = ("anfrage_ungueltig", "zu_gross", "art_unbekannt", "kein_fenster", "ssid_ungueltig",
                      "passwort_ungueltig", "zu_viele_anfragen", "kein_kandidat", "grund_ungueltig", "funk_fehler")
@@ -70,9 +70,9 @@ class FakeWlan:
 def starten(monkeypatch):
     gestartet = []
 
-    def _start(wlan, *, hotspot=True, code_anfordern=None):
+    def _start(wlan, *, hotspot=True):
         monkeypatch.setattr(diagnose, "im_hotspot_netz", lambda adresse: hotspot)
-        server = start_server(0, lambda: BASIS, zugang=ZUGANG, wlan=wlan, code_anfordern=code_anfordern)
+        server = start_server(0, lambda: BASIS, zugang=ZUGANG, wlan=wlan)
         gestartet.append(server)
         return server.server_address[1]
 
@@ -555,10 +555,10 @@ def test_die_abweisung_nennt_nie_die_meldung_zu_anderen_gruenden(starten):
     assert _text("en", "wlan.abweisung.sitzung") not in text and _text("en", "wlan.abweisung.formular") not in text
 
 
-def test_der_code_weg_bleibt_bei_der_leeren_abweisung(starten):
-    port = starten(FakeWlan(), code_anfordern=lambda: None)
+def test_der_fruehere_code_pfad_ist_ein_unbekannter_pfad_ohne_antworttext(starten):
+    port = starten(FakeWlan())
     status, text, _ = _anfrage(port, "POST", "/code", felder={"csrf": "falsch"})
-    assert (status, text) == (403, "")
+    assert (status, text) == (404, "")
 
 
 # --- das Ende des Versuchs ---

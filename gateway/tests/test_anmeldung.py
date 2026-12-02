@@ -28,7 +28,7 @@ WERK = {
 SNAPSHOT = {
     "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
     "versionen": {"gateway": "0.9.0"}, "server_ok": True, "laufzeit": None, "zigbee_stick": True, "host": {},
-    "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None, "code": "ABCDEFGHJKLM",
+    "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
 }
 COOKIE = re.compile(r"shg_sitzung=([A-Za-z0-9_-]{43}); HttpOnly; SameSite=Strict; Path=/; Max-Age=3600")
 
@@ -444,7 +444,7 @@ def test_ohne_sitzung_nur_anmeldung(seite):
     for pfad in ("/anmelden", "/", "/healthz"):
         _, koerper, kopf = seite.anfrage("GET", pfad)
         text = koerper + str(kopf).encode()
-        for geheim in (b"ABCDEFGHJKLM", b"shg-abcdefghijklmnop", b"SHG-0001", b"0.9.0"):
+        for geheim in (b"shg-abcdefghijklmnop", b"SHG-0001", b"0.9.0"):
             assert geheim not in text, (pfad, geheim)
     assert seite.aufrufe == []
 
@@ -460,7 +460,7 @@ def test_mit_sitzung_zeigt_die_seite_zustand_und_seriennummer(seite):
     cookie = seite.sitzung()
     status, koerper, _ = seite.anfrage("GET", "/", kopf={"Cookie": cookie})
     text = koerper.decode()
-    assert status == 200 and "SHG-0001" in text and "ABCDEFGHJKLM" in text  # Code laut Seitenauszug (Task 8)
+    assert status == 200 and "SHG-0001" in text
     assert "0.9.0" not in text and "Version" not in text
     status, koerper, _ = seite.anfrage("GET", "/healthz", kopf={"Cookie": f"a=b; {cookie}; c=d"})
     assert status == 200 and json.loads(koerper)["zustand"] == "nicht_uebernommen"
