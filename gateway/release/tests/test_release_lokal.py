@@ -1149,3 +1149,108 @@ def test_labor_raeumt_bei_einem_fehler_auf(werk_system):
     assert ergebnis.returncode != 0 and ergebnis.stdout == ""
     assert not list(werk.aus.iterdir())  # ein vorgegebener Arbeitsordner bleibt, aber leer
     assert not list(werk.bin.parent.glob("setwell-release.*"))
+
+
+# Passphrase des Schluessels: Fehler beim Tippen fallen gleich zu Beginn auf, nicht erst nach dem langen Bau.
+TESTPW = "nur-fuer-den-test"
+
+
+def _verschluesseln(werk) -> Path:
+    """Verschluesselt den Schluessel der Wegwerf-Kette (derselbe Schluessel, passt weiter zum Zertifikat)."""
+    datei = werk.test_kette / "release.key"
+    key = serialization.load_pem_private_key(datei.read_bytes(), None)
+    datei.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.BestAvailableEncryption(TESTPW.encode())))
+    return datei
+
+
+def _tty(werk, *eingaben: str) -> dict:
+    """Das Terminal der Attrappe `openssl`: eine Eingabe je Zeile; die Attrappe nimmt sie der Reihe nach."""
+    datei = werk.bin.parent / "tty"
+    datei.write_text("".join(f"{e}\n" for e in eingaben))
+    return {"ATTRAPPE_TTY": str(datei)}
+
+
+def _schluessel_befehle(werk) -> list[str]:
+    return [e["befehl"] for e in _log(werk, "openssl-schluessel.log")]
+
+
+def _gebaut(werk) -> int:
+    return sum(1 for a in _log(werk, "docker.log") if a[0] == "buildx")
+
+
+def _probe_mit_kette(werk, umgebung):
+    return _probe(werk, umgebung=umgebung)
+
+
+def test_falsche_passphrase_dann_richtige_geht_weiter(werk):
+    _verschluesseln(werk)
+    ergebnis = _probe_mit_kette(werk, _tty(werk, "tippfehler-eins", TESTPW, TESTPW))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _schluessel_befehle(werk) == ["pkey", "pkey", "dgst"]
+    assert _gebaut(werk) == 1 and (werk.aus / VERSION / "manifest.json.sig").is_file()
+    assert "Versuch 1 von 3" in ergebnis.stderr
+    assert "tippfehler-eins" not in ergebnis.stdout + ergebnis.stderr and TESTPW not in ergebnis.stdout + ergebnis.stderr
+
+
+def test_dreimal_falsche_passphrase_bricht_vor_dem_bau_ab_ohne_teilergebnis(werk):
+    _verschluesseln(werk)
+    ergebnis = _probe_mit_kette(werk, _tty(werk, "a", "b", "c", TESTPW))
+    assert ergebnis.returncode == 1 and ergebnis.stdout == ""
+    assert "Passphrase" in ergebnis.stderr
+    assert _schluessel_befehle(werk) == ["pkey"] * 3  # nicht die vierte Eingabe
+    assert _log(werk, "docker.log") == [] and not werk.aus.exists()
+    assert not list(werk.bin.parent.glob("setwell-*"))
+
+
+def test_ohne_eingabe_am_terminal_bricht_die_probe_ab(werk):
+    _verschluesseln(werk)
+    ergebnis = _probe_mit_kette(werk, _tty(werk))
+    assert ergebnis.returncode == 1 and _log(werk, "docker.log") == []
+
+
+def test_unverschluesselter_schluessel_wird_ohne_abfrage_gelesen(werk):
+    ergebnis = _probe_mit_kette(werk, _tty(werk, "wird-nie-gelesen"))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _schluessel_befehle(werk) == []
+
+
+def test_scheitert_das_signieren_einmal_wird_nur_dieser_schritt_wiederholt(werk):
+    _verschluesseln(werk)
+    # Probe ok, beim Signieren vertippt, dann richtig: der Bau (docker) laeuft nicht zweimal
+    ergebnis = _probe_mit_kette(werk, _tty(werk, TESTPW, "vertippt", TESTPW))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _schluessel_befehle(werk) == ["pkey", "dgst", "dgst"]
+    assert _gebaut(werk) == 1 and (werk.aus / VERSION / "manifest.json.sig").is_file()
+
+
+def test_dreimal_gescheitertes_signieren_bricht_ab_und_raeumt_auf(werk):
+    _verschluesseln(werk)
+    ergebnis = _probe_mit_kette(werk, _tty(werk, TESTPW, "x", "y", "z"))
+    assert ergebnis.returncode == 1 and ergebnis.stdout == ""
+    assert _schluessel_befehle(werk) == ["pkey", "dgst", "dgst", "dgst"]
+    assert _gebaut(werk) == 1 and not list(werk.aus.iterdir())  # ein vorgegebener Arbeitsordner bleibt, aber leer
+
+
+def test_scheitert_das_system_bundle_einmal_wird_nur_es_wiederholt(werk_system):
+    werk = werk_system
+    _signierter_tag(werk)
+    ergebnis = _system_lauf(werk, umgebung={"ATTRAPPE_FEHLER": "sign", "ATTRAPPE_FEHLER_EINMAL": "1",
+                                            "ATTRAPPE_MELDUNG": "Passphrase falsch"})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _gebaut(werk) == 1 and len(_log(werk, "make_image.log")) == 1
+    signiert = [a for a in _log(werk, "rauc.log") if a["prog"] == "openssl" and "-sign" in a["argv"]]
+    assert len(signiert) == 2  # erster Versuch gescheitert, zweiter gelungen
+    assert (werk.aus / VERSION / "system.raucb").read_bytes() == b"SYSTEM-BUNDLE"
+    assert not (werk.aus / "rauc-buehne").exists()
+
+
+def test_pkcs11_wird_nicht_geprobt_und_nicht_wiederholt(werk):
+    """Ein falscher PIN wuerde das Token sperren: ein Versuch, keine Probe mit openssl pkey."""
+    _signierter_tag(werk)
+    ergebnis = _lauf(werk, "--schluessel", "pkcs11:token=gibt-es-nicht;object=x",
+                     "--zertifikat", str(werk.kette / "release.crt"), "--roots", str(werk.kette / "root.crt"),
+                     "--aus", str(werk.aus), umgebung={"SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS,
+                                                       **_tty(werk, "wird-nie-gelesen")})
+    assert ergebnis.returncode == 1
+    assert _schluessel_befehle(werk) == [] and _gebaut(werk) == 1

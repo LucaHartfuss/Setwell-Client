@@ -30,6 +30,11 @@ def _protokoll(eintrag: dict) -> None:
 
 def _fehler(schritt: str) -> None:
     if os.environ.get("ATTRAPPE_FEHLER") == schritt:
+        if os.environ.get("ATTRAPPE_FEHLER_EINMAL"):  # nur der erste Aufruf scheitert
+            marke = Path(os.environ["ATTRAPPE_LOG"]).with_name(f"fehler-einmal-{schritt}")
+            if marke.exists():
+                return
+            marke.touch()
         sys.stdout.write(os.environ.get("ATTRAPPE_MELDUNG", "Fehler") + "\n")
         sys.exit(1)
 
@@ -39,8 +44,30 @@ def ist_rauc_aufruf(argv: list[str]) -> bool:
     return bool(argv) and (argv[0] == "build" or any(a.startswith("setwell-rauc:") for a in argv))
 
 
+def _schluesselprobe(argv: list[str]) -> None:
+    """`pkey -in` (Passphrase-Probe) und `dgst -sign` (Signatur des Manifests) lesen den Schluessel: ein verschluesselter
+    fragt das echte openssl auf /dev/tty. Hier steht $ATTRAPPE_TTY (Datei, eine Eingabe je Zeile) fuer das Terminal: die
+    naechste Zeile geht als Passphrase an das echte openssl, das den Schluessel wirklich entschluesselt (oder scheitert)."""
+    optionen = {"pkey": "-in", "dgst": "-sign"}
+    tty = os.environ.get("ATTRAPPE_TTY")
+    if not tty or argv[0] not in optionen or optionen[argv[0]] not in argv:
+        return
+    schluessel = Path(argv[argv.index(optionen[argv[0]]) + 1])
+    if not schluessel.is_file() or "ENCRYPTED" not in schluessel.read_text():
+        return
+    eingaben = Path(tty).read_text().splitlines()
+    with Path(os.environ["ATTRAPPE_LOG"]).with_name("openssl-schluessel.log").open("a") as protokoll:
+        protokoll.write(json.dumps({"befehl": argv[0]}) + "\n")
+    if not eingaben:  # Terminal am Ende: openssl liest nichts und scheitert
+        sys.exit(1)
+    Path(tty).write_text("".join(zeile + "\n" for zeile in eingaben[1:]))
+    umgebung = {**os.environ, "ATTRAPPE_PW": eingaben[0]}
+    os.execve(os.environ["ATTRAPPE_OPENSSL_ECHT"], ["openssl", argv[0], "-passin", "env:ATTRAPPE_PW", *argv[1:]], umgebung)
+
+
 def openssl(argv: list[str]) -> None:
     if argv[:1] != ["cms"]:
+        _schluesselprobe(argv)
         os.execv(os.environ["ATTRAPPE_OPENSSL_ECHT"], ["openssl", *argv])
     _protokoll({"prog": "openssl", "argv": argv})
     if "-verify" in argv:

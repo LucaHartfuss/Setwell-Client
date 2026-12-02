@@ -71,6 +71,10 @@
 # (version, manifest_url = $SHG_BUNDLE_BASIS/<VERSION>/manifest.json, sha256 des Manifests, signaturdatei); alles andere
 # geht nach stderr. Ein vorhandener Ordner <VERSION> in der Ablage wird von scp ueberschrieben: neue Versionen nur mit neuer
 # Nummer (der Server haelt den SHA-256 des Manifests, ein veraendertes Bundle lehnt das Geraet ab).
+# Passphrase: Bei einer PEM-Datei prueft das Skript sie gleich zu Beginn (openssl pkey, Abfrage durch openssl auf /dev/tty,
+# bis zu dreimal, danach Abbruch vor dem Bau). Die Signierschritte (signieren.py, rauc_bundle.py) laufen bei einem Fehler bis
+# zu dreimal, ohne den Bau davor zu wiederholen; openssl fragt dann erneut. Bei pkcs11: keine Probe, ein Versuch je Schritt
+# (falsche PINs koennen das Token sperren). Das Skript speichert die Passphrase nie.
 # Umgebung: PYTHON (Standard python3, braucht cryptography und PyYAML: gateway/release/requirements.txt).
 set -euo pipefail
 umask 022
@@ -124,6 +128,32 @@ tag="gateway-v$version"
 
 # Alles pruefen, bevor etwas gebaut oder angelegt wird.
 [[ "$schluessel" == pkcs11:* ]] || [ -f "$schluessel" ] || fehler "Schluesseldatei fehlt"
+# Bei einer PEM-Datei: die Passphrase gleich pruefen, nicht erst beim Signieren nach dem langen Bau. openssl fragt selbst
+# auf /dev/tty (dort auch beim Signieren); das Skript sieht die Passphrase nie, speichert sie nirgends und schreibt den
+# Schluessel nie entschluesselt auf die Platte (`pkey -noout` gibt nichts aus). Bei pkcs11: keine Probe (die PIN fragt das
+# Token beim Signieren; wiederholte falsche PINs sperren es).
+if [[ "$schluessel" != pkcs11:* ]]; then
+  passphrase_ok=0
+  for versuch in 1 2 3; do
+    if openssl pkey -noout -in "$schluessel" >/dev/null 2>&1; then passphrase_ok=1; break; fi
+    [ "$versuch" -eq 3 ] || echo "Passphrase falsch oder Schluessel nicht lesbar (Versuch $versuch von 3), noch einmal." >&2
+  done
+  [ "$passphrase_ok" = 1 ] || fehler "Passphrase des Schluessels dreimal falsch (oder Schluessel nicht lesbar): Abbruch vor dem Bau"
+fi
+# Ein Signierschritt (Passphrase oder PIN wird erst dort gebraucht) bis zu dreimal; wiederholt wird nur dieser Schritt, nie
+# der Bau davor. Bei pkcs11 nur ein Versuch: falsche PINs wuerden das Token sperren. $1 = Name, Rest = Befehl.
+signierschritt() {
+  local name="$1" versuch hoechstens=3
+  shift
+  [[ "$schluessel" != pkcs11:* ]] || hoechstens=1
+  for ((versuch = 1; versuch <= hoechstens; versuch++)); do
+    if "$@"; then return 0; fi
+    if [ "$versuch" -lt "$hoechstens" ]; then
+      echo "$name gescheitert (Versuch $versuch von $hoechstens), neuer Versuch fuer diesen Schritt." >&2
+    fi
+  done
+  return 1
+}
 [ -f "$zertifikat" ] || fehler "Zertifikat fehlt: $zertifikat"
 [ -f "$roots" ] || fehler "Schluesselbund fehlt: $roots"
 # Der Schluesselbund wird einmal in einen privaten Ordner kopiert; ab hier pruefen und verwenden alle (roots_pruefen.py,
@@ -246,7 +276,16 @@ bundle_bauen() {
     --mosquitto-conf "$repo/gateway/compose/mosquitto.conf" --archive "$archiv" --version "$version" --art "$art" --out "$ordner" "$@" >/dev/null
   # Der Neubau legt eine Kopie des System-Bundles an: nicht in $TMPDIR (oft ein kleines tmpfs), sondern im Arbeitsordner.
   TMPDIR="$aus" py "$here/verify_bundle.py" "$ordner" "$version" >&2
-  py "$here/signieren.py" "$ordner" --zertifikat "$zertifikat" --schluessel "$schluessel" --roots "$roots" >&2
+  signierschritt "signieren.py" py "$here/signieren.py" "$ordner" --zertifikat "$zertifikat" --schluessel "$schluessel" \
+    --roots "$roots" >&2 || fehler "signieren.py: Manifest nicht signiert"
+}
+# rauc_bundle.py raeumt Ziel und Buehne bei jedem Fehler selbst weg; vor jedem Versuch bleibt nur, was das Skript selbst
+# angelegt hat (beide Pfade waren vor dem Bau nicht vorhanden), und jeder Versuch beginnt mit freiem --arbeit und --out.
+system_bundle_bauen() {
+  rm -rf -- "${buehne:?}" "${system_bundle:?}"
+  py "$here/rauc_bundle.py" --version "$version" --system "$image_aus/system-$version.ext4" \
+    --boot "$image_aus/boot-$version.vfat" --zertifikat "$zertifikat" --schluessel "$schluessel" --roots "$roots" \
+    --arbeit "$buehne" --out "$system_bundle" >&2
 }
 if [ "$system" = 1 ]; then
   # Das Werks-Image traegt das Bundle ohne System (es ist das erste Bundle des Geraets); das System-Bundle bindet das
@@ -257,9 +296,7 @@ if [ "$system" = 1 ]; then
   # make_image.sh prueft ihre Form ein zweites Mal.
   image_args+=(--release-roots "$roots")
   bash "$make_image" "${image_args[@]}" >&2 || fehler "make_image.sh gescheitert (Werks-Image nicht gebaut)"
-  py "$here/rauc_bundle.py" --version "$version" --system "$image_aus/system-$version.ext4" \
-    --boot "$image_aus/boot-$version.vfat" --zertifikat "$zertifikat" --schluessel "$schluessel" --roots "$roots" \
-    --arbeit "$buehne" --out "$system_bundle" >&2 || fehler "rauc_bundle.py: System-Bundle nicht gebaut"
+  signierschritt "rauc_bundle.py" system_bundle_bauen || fehler "rauc_bundle.py: System-Bundle nicht gebaut"
   bundle_bauen "$bundle" --system "$system_bundle"
 else
   bundle_bauen "$bundle"
