@@ -46,7 +46,7 @@ class Identity:
     device_id: str
     signing_key: ec.EllipticCurvePrivateKey = field(repr=False)
     tls_key: ec.EllipticCurvePrivateKey = field(repr=False)
-    claim_code: str = field(repr=False)
+    claim_code: str | None = field(repr=False)
 
 
 def _der(public_key) -> bytes:
@@ -82,9 +82,11 @@ def new_claim_code(randbytes: Callable[[int], bytes] = secrets.token_bytes) -> s
     return base64.b32encode(randbytes(_CODE_BYTES)).decode()
 
 
-def load_or_create(device_dir: Path, randbytes: Callable[[int], bytes] = secrets.token_bytes) -> Identity:
+def load_or_create(device_dir: Path, randbytes: Callable[[int], bytes] = secrets.token_bytes, *,
+                   mit_code: bool = True) -> Identity:
     """Schluessel aus den Dateien (oder neu), der Uebernahme-Code nie: er entsteht bei jedem Start neu im Speicher und
-    steht in keiner Datei. Eine Datei aelterer Staende wird geloescht, ohne sie zu lesen."""
+    steht in keiner Datei. Eine Datei aelterer Staende wird geloescht, ohne sie zu lesen. Ohne Code (mit_code=False,
+    das Gateway: sein Hash steht im Werk) ist claim_code None."""
     signing = _key(device_dir / KEY_FILE)
     tls = _key(device_dir / TLS_KEY_FILE)
     try:
@@ -94,7 +96,7 @@ def load_or_create(device_dir: Path, randbytes: Callable[[int], bytes] = secrets
         pass
     except OSError as error:
         logger.warning("Alte Datei %s nicht geloescht (%s)", CLAIM_CODE_FILE, type(error).__name__)
-    return Identity(device_id_for(signing.public_key()), signing, tls, new_claim_code(randbytes))
+    return Identity(device_id_for(signing.public_key()), signing, tls, new_claim_code(randbytes) if mit_code else None)
 
 
 def verwerfen(device_dir: Path) -> None:
@@ -177,11 +179,19 @@ def passt_zum_schluessel(ident: Identity, certificate_pem: str) -> bool:
     return _der(cert.public_key()) == _der(ident.tls_key.public_key())
 
 
-def register_body(ident: Identity, *, version: str, host: str, capabilities: dict) -> dict:
+def register_body(ident: Identity, *, version: str, host: str, capabilities: dict, **felder) -> dict:
+    """felder: die Felder des Hosts (register_felder). Ein darin gelieferter claim_code_hash gilt (der Hash aus dem
+    Werk, Seriennummer geht mit); sonst wird er aus dem Code der Identitaet gerechnet. Ohne beides entsteht kein
+    register (ValueError ohne Werte)."""
+    if "claim_code_hash" in felder:
+        pass
+    elif ident.claim_code is not None:
+        felder["claim_code_hash"] = wire.claim_code_hash(ident.device_id, ident.claim_code)
+    else:
+        raise ValueError("register: weder Code noch Hash vorhanden")
     return nachrichten.register(
-        device_id=ident.device_id, public_key=public_key_b64(ident.signing_key),
-        claim_code_hash=wire.claim_code_hash(ident.device_id, ident.claim_code), version=version, host=host,
-        capabilities=capabilities, csr=csr_pem(ident))
+        device_id=ident.device_id, public_key=public_key_b64(ident.signing_key), version=version, host=host,
+        capabilities=capabilities, csr=csr_pem(ident), **felder)
 
 
 def new_boot_id() -> str:

@@ -162,6 +162,44 @@ def test_register_body_has_exactly_the_contract_fields(tmp_path):
     assert csr_passt(body["csr"], ident) and body["host"] == "gateway"
 
 
+HASH = "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"
+CAPS = {"drivers": ["simulation"], "zigbee": True, "updater": True}
+
+
+def test_ohne_code_hat_die_identitaet_keinen_code(tmp_path):
+    ident = identity.load_or_create(tmp_path, mit_code=False)
+    assert ident.claim_code is None
+    assert identity.load_or_create(tmp_path).claim_code is not None
+
+
+def test_register_body_nimmt_hash_und_seriennummer_aus_den_feldern_des_hosts(tmp_path):
+    ident = identity.load_or_create(tmp_path, mit_code=False)
+    body = identity.register_body(ident, version="1.1.0", host="gateway", capabilities=CAPS,
+                                  seriennummer="P-0003", claim_code_hash=HASH)
+    assert body["claim_code_hash"] == HASH and body["seriennummer"] == "P-0003"
+    assert set(body) == set(wire.REGISTER_FIELDS) | {"seriennummer"}
+
+
+def test_der_hash_der_felder_gilt_auch_neben_einem_code(tmp_path):
+    ident = identity.load_or_create(tmp_path)
+    body = identity.register_body(ident, version="1.1.0", host="gateway", capabilities=CAPS,
+                                  seriennummer="P-0003", claim_code_hash=HASH)
+    assert body["claim_code_hash"] == HASH
+
+
+def test_ohne_code_und_ohne_hash_gibt_es_kein_register(tmp_path):
+    ident = identity.load_or_create(tmp_path, mit_code=False)
+    with pytest.raises(ValueError):
+        identity.register_body(ident, version="1.1.0", host="gateway", capabilities=CAPS)
+    with pytest.raises(ValueError):
+        identity.register_body(ident, version="1.1.0", host="gateway", capabilities=CAPS, seriennummer="P-0003")
+
+
+def test_ha_register_body_bleibt_ohne_seriennummer(tmp_path):
+    ident = identity.load_or_create(tmp_path)
+    assert "seriennummer" not in identity.register_body(ident, version="0.6.0", host="ha", capabilities=CAPS)
+
+
 def test_boot_ids_differ_and_fit():
     first, second = identity.new_boot_id(), identity.new_boot_id()
     assert first != second and 0 < len(first) <= 64

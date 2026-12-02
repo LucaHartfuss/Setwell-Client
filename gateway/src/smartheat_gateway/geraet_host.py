@@ -188,6 +188,7 @@ def vergessen(paths: Paths) -> bool:
 class GatewayDeviceHost(GeraetHostBasis):
     host = "gateway"
     version = GATEWAY_VERSION
+    code_am_geraet = False  # der Hash des Uebernahme-Codes steht im Werk, am Geraet entsteht kein Code
     wunsch_herkunft = "thermostat"
     texts = SHG_TEXTS
 
@@ -289,6 +290,14 @@ class GatewayDeviceHost(GeraetHostBasis):
         integration_version (nur der Host ha). Ohne gueltiges Werk fehlt sie: das Geraet baut dann kein hello."""
         werk = anmeldung.werk_lesen(self._host_dir / anmeldung.WERK_DATEI)
         return {"seriennummer": werk["seriennummer"]} if werk is not None else {}
+
+    def register_felder(self) -> dict:
+        """Das Gateway meldet im register die Seriennummer und den Hash des Uebernahme-Codes aus dem Werk
+        (host/werk.json). Ohne gueltiges Werk {}: das Geraet verschiebt dann die Registrierung."""
+        werk = anmeldung.werk_lesen(self._host_dir / anmeldung.WERK_DATEI)
+        if werk is None:
+            return {}
+        return {"seriennummer": werk["seriennummer"], "claim_code_hash": werk["uebernahme_hash"]}
 
     def uhr_synchron(self) -> bool | None:
         """Zeitdienst des Hosts (host/status.json, Dienst hoststatus); aelter als 5 min oder unlesbar = unbekannt."""

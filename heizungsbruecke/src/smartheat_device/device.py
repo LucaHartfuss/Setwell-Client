@@ -151,7 +151,7 @@ class Device:
         identity.fortsetzen(self._dir)  # ein vor dem Absturz begonnenes Verwerfen der Identitaet zu Ende fuehren
         self._wechsel: _Wechsel | None = None
         self._identitaet_erneuern = False  # das Verwerfen ist geschehen, der Takt wechselt Link und Identitaet
-        self.identity = identity.load_or_create(self._dir)
+        self.identity = identity.load_or_create(self._dir, mit_code=self.host.code_am_geraet)
         self.boot_id = identity.new_boot_id()
         self.documents = self._dokumente_laden()
         self.hinweise = commands.Hinweise(self._dir)
@@ -610,7 +610,7 @@ class Device:
         if link is not None:
             link.stop()
         with self._code_sperre:
-            self.identity = identity.load_or_create(self._dir)
+            self.identity = identity.load_or_create(self._dir, mit_code=self.host.code_am_geraet)
             self._code_angenommen, self._code_fehler, self._code_frei_ab = False, 0, 0.0
             self._code_gezeigt = False
             # Ein anhaengiger Code gehoert zum alten Geraet (der Hash enthaelt die Geraete-ID).
@@ -659,8 +659,19 @@ class Device:
         self._client_stand = link.client_nr
 
     def _register_args(self, faehigkeiten: dict | None = None) -> dict:
-        """faehigkeiten: schon geprueft (_link_aufbauen), sonst ruft es den Host."""
-        return {"version": self.host.version, "host": self.host.host,
+        """faehigkeiten: schon geprueft (_link_aufbauen), sonst ruft es den Host. Dazu die Felder des Hosts
+        (register_felder); scheitert der Rueckruf oder fehlt dem Gateway der Hash aus dem Werk, ist die Registrierung
+        verschoben (bootstrap.Verschoben, kein Request), nie ein register ohne Hash."""
+        felder, gescheitert = self._host_wert("register_felder", self.host.register_felder)
+        if gescheitert or not isinstance(felder, dict):
+            raise bootstrap.Verschoben("register_felder nicht verfuegbar")
+        if not self.host.code_am_geraet and not felder.get("claim_code_hash"):
+            if ("werk", "ohne_hash") not in self._host_fehler:
+                self._host_fehler.add(("werk", "ohne_hash"))
+                logger.warning("Registrierung verschoben: kein gueltiges Werk (kein Hash des Uebernahme-Codes)")
+            raise bootstrap.Verschoben("kein Hash des Uebernahme-Codes")
+        self._host_fehler.discard(("werk", "ohne_hash"))
+        return {"version": self.host.version, "host": self.host.host, **felder,
                 "capabilities": self.host.faehigkeiten() if faehigkeiten is None else faehigkeiten}
 
     def _link_aufbauen(self) -> None:
@@ -671,7 +682,11 @@ class Device:
             faehigkeiten, gescheitert = self._host_wert("faehigkeiten", self.host.faehigkeiten)
             if gescheitert:
                 return  # Registrierung verschieben, der naechste Takt versucht es erneut (ohne Backoff)
-            zugang = self._bootstrap.holen(rettung=False, register_args=self._register_args(faehigkeiten))
+            try:
+                args = self._register_args(faehigkeiten)
+            except bootstrap.Verschoben:
+                return  # Registrierung verschieben, der naechste Takt versucht es erneut (ohne Backoff)
+            zugang = self._bootstrap.holen(rettung=False, register_args=args)
             if zugang is None:
                 return
             # Die erste Anmeldung meldet den Code im Speicher gleich mit; der Server hat ihn mit der Antwort.
@@ -772,6 +787,8 @@ class Device:
         ihn angenommen hat. Eigene Pause, damit ein erreichbarer Server den Bootstrap-Backoff nicht beruehrt und ein
         ausfallender nicht jeden Takt gefragt wird. Ein anhaengiger Code geht vor (_anhaengigen_code_melden): sein
         Hash ist der, den der Server bekommen soll."""
+        if not self.host.code_am_geraet:  # der Hash steht im Werk, am Geraet entsteht kein Code
+            return
         with self._code_sperre:
             anhaengig = self._anhaengig is not None
         if anhaengig or self._code_angenommen or self._clock() < self._code_frei_ab:

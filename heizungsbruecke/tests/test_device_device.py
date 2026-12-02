@@ -948,6 +948,69 @@ def test_ein_gesperrtes_geraet_fragt_den_server_nicht_in_jedem_takt(tmp_path):
     assert len(world.client.calls) == 2
 
 
+GW_HASH = "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"
+
+
+def _gateway_host(**werte):
+    host = FakeHost()
+    host.code_am_geraet = False
+    host.register_werte = {"seriennummer": "P-0003", "claim_code_hash": GW_HASH} | werte
+    return host
+
+
+def test_ein_gateway_meldet_seriennummer_und_hash_aus_dem_werk_und_hat_keinen_code(tmp_path):
+    world = World(tmp_path, _gateway_host(), access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    assert world.device.identity.claim_code is None
+    world.device.schritt()
+    art, args = world.client.calls[0]
+    assert art == "register" and args["seriennummer"] == "P-0003" and args["claim_code_hash"] == GW_HASH
+    assert world.device.identity.claim_code is None and world.device.uebernahme_code is None
+
+
+def test_ein_gateway_ohne_werk_verschiebt_die_registrierung_und_versucht_es_im_naechsten_takt(tmp_path, caplog):
+    host = _gateway_host()
+    host.register_werte = {}
+    world = World(tmp_path, host, access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    for _ in range(3):
+        world.device.schritt()
+    assert world.client.calls == [] and GW_HASH not in caplog.text
+    host.register_werte = {"seriennummer": "P-0003", "claim_code_hash": GW_HASH}
+    world.device.schritt()
+    assert [art for art, _ in world.client.calls] == ["register"]
+
+
+def test_ein_gescheiterter_rueckruf_register_felder_verschiebt_die_registrierung(tmp_path):
+    host = _gateway_host()
+    host.register_werte = OSError("GEHEIM-PFAD")
+    world = World(tmp_path, host, access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    world.device.schritt()
+    assert world.client.calls == []
+    host.register_werte = {"seriennummer": "P-0003", "claim_code_hash": GW_HASH}
+    world.device.schritt()
+    assert len(world.client.calls) == 1
+
+
+def test_ein_gateway_ohne_hash_im_401_weg_sendet_kein_register(tmp_path):
+    host = _gateway_host()
+    host.register_werte = {}
+    world = World(tmp_path, host)
+    world.client.script["certificate"] = [bootstrap.NotAuthenticated("certificate: HTTP 401")]
+    assert world.device._bootstrap.holen(rettung=True) is None
+    assert [art for art, _ in world.client.calls] == ["certificate"]
+
+
+def test_ein_ha_register_hat_keine_felder_des_hosts_und_den_code_des_geraets(tmp_path):
+    world = World(tmp_path, access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    world.device.schritt()
+    args = world.client.calls[0][1]
+    assert set(args) == {"version", "host", "capabilities"}
+    assert world.device.identity.claim_code is not None
+
+
 def test_ein_geraet_ohne_zugang_meldet_den_code_mit_der_ersten_registrierung(tmp_path):
     world = _welt_nach_neustart(tmp_path, access=False)
     world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
