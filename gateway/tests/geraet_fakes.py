@@ -31,8 +31,9 @@ def werk_ablegen(host_dir: Path, seriennummer: str = "SHG-0001", **felder) -> No
     passwort = {"verfahren": "scrypt", "n": anmeldung.SCRYPT_N, "r": anmeldung.SCRYPT_R, "p": anmeldung.SCRYPT_P,
                 "salz": base64.b64encode(bytes(anmeldung.SALZ_BYTES)).decode(),
                 "hash": base64.b64encode(bytes(anmeldung.HASH_BYTES)).decode()}
-    werk = {"format": "smartheat-werk-2", "seriennummer": seriennummer, "hostname": "smartheat-0001",
-            "passwort": passwort, "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"} | felder
+    werk = {"format": "smartheat-werk-3", "seriennummer": seriennummer, "hostname": "smartheat-0001",
+            "passwort": passwort, "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
+            "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"} | felder
     (host_dir / anmeldung.WERK_DATEI).write_text(json.dumps(werk))
 
 

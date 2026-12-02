@@ -94,8 +94,9 @@ import base64, hashlib, json, sys
 salz = bytes(range(16))
 hash_ = hashlib.scrypt(b"Etikett-Passwort", salt=salz, n=131072, r=8, p=1, maxmem=268435456, dklen=32)
 b64 = lambda roh: base64.b64encode(roh).decode()
-werk = {"format": "smartheat-werk-2", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
+werk = {"format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
         "passwort": {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": b64(salz), "hash": b64(hash_)},
+        "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
         "bespielt": "2026-10-27", "hardware": "Test"}
 open(sys.argv[1], "w").write(json.dumps(werk))
 PY

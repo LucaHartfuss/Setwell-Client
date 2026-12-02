@@ -21,7 +21,8 @@ SALZ = bytes(range(16))
 RICHTIG = "richtiges-Passwort"
 EINTRAG = passwort_eintrag(RICHTIG, SALZ)  # einmal echt gerechnet; die Tests unten benutzen den Eintrag nur zum Gueltigsein
 WERK = {
-    "format": "smartheat-werk-2", "seriennummer": "SHG-0001", "hostname": "smartheat-0001", "passwort": EINTRAG,
+    "format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": "smartheat-0001", "passwort": EINTRAG,
+    "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
     "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5",
 }
 SNAPSHOT = {
@@ -334,6 +335,27 @@ def test_werk_lesen_nimmt_das_gueltige_werk_und_lehnt_ein_zusatzfeld_ab(tmp_path
     pfad.write_text(json.dumps({**WERK, "pilot": "x"}))
     assert werk_lesen(pfad) is None
     assert werk_lesen(tmp_path / "gibt-es-nicht.json") is None
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"format": "smartheat-werk-2"},
+    {"uebernahme_hash": WERK["uebernahme_hash"].upper()},
+    {"uebernahme_hash": WERK["uebernahme_hash"][:-1]},
+    {"uebernahme_hash": WERK["uebernahme_hash"] + "0"},
+    {"uebernahme_hash": "g" * 64},
+    {"uebernahme_hash": 5},
+    {"uebernahme_hash": None},
+], ids=lambda a: str(a)[:40])
+def test_werk_lesen_lehnt_einen_falschen_uebernahme_hash_und_das_alte_format_ab(tmp_path, aenderung):
+    pfad = tmp_path / "werk.json"
+    pfad.write_text(json.dumps({**WERK, **aenderung}))
+    assert werk_lesen(pfad) is None
+
+
+def test_werk_lesen_verlangt_den_uebernahme_hash(tmp_path):
+    pfad = tmp_path / "werk.json"
+    pfad.write_text(json.dumps({name: wert for name, wert in WERK.items() if name != "uebernahme_hash"}))
+    assert werk_lesen(pfad) is None
 
 
 # --- HTTP ---------------------------------------------------------------------------------------------------------

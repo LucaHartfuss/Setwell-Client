@@ -17,12 +17,14 @@ from smartheat_host import werk
 SALZ = base64.b64encode(bytes(range(16))).decode()
 HASH = base64.b64encode(bytes(range(32))).decode()
 PMK = base64.b64encode(bytes(range(100, 132))).decode()
+UEBERNAHME_HASH = "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"
 GUT = {
-    "format": "smartheat-werk-2",
+    "format": "smartheat-werk-3",
     "seriennummer": "SHG-0001",
     "hostname": "smartheat-0001",
     "passwort": {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": SALZ, "hash": HASH},
     "pmk": PMK,
+    "uebernahme_hash": UEBERNAHME_HASH,
     "bespielt": "2026-10-27",
     "hardware": "Raspberry Pi 5",
 }
@@ -62,8 +64,8 @@ def test_gueltige_werk_json_wird_gelesen(tmp_path):
 
 
 @pytest.mark.parametrize("pfad", [
-    ("format",), ("seriennummer",), ("hostname",), ("passwort",), ("pmk",), ("bespielt",), ("hardware",),
-    ("passwort", "verfahren"), ("passwort", "n"), ("passwort", "r"), ("passwort", "p"), ("passwort", "salz"),
+    ("format",), ("seriennummer",), ("hostname",), ("passwort",), ("pmk",), ("uebernahme_hash",), ("bespielt",),
+    ("hardware",), ("passwort", "verfahren"), ("passwort", "n"), ("passwort", "r"), ("passwort", "p"), ("passwort", "salz"),
     ("passwort", "hash"),
 ], ids=lambda pfad: ".".join(pfad))
 def test_jedes_pflichtfeld_fehlt_allein_macht_die_datei_ungueltig(tmp_path, pfad):
@@ -71,7 +73,11 @@ def test_jedes_pflichtfeld_fehlt_allein_macht_die_datei_ungueltig(tmp_path, pfad
 
 
 @pytest.mark.parametrize("pfad, wert", [
-    (("format",), 1), (("format",), "smartheat-werk-1"), (("format",), "smartheat-werk-3"), (("format",), None),
+    (("format",), 1), (("format",), "smartheat-werk-1"), (("format",), "smartheat-werk-4"), (("format",), None),
+    (("uebernahme_hash",), UEBERNAHME_HASH.upper()), (("uebernahme_hash",), UEBERNAHME_HASH[:-1]),
+    (("uebernahme_hash",), UEBERNAHME_HASH + "0"), (("uebernahme_hash",), UEBERNAHME_HASH + "\n"),
+    (("uebernahme_hash",), "g" + UEBERNAHME_HASH[1:]), (("uebernahme_hash",), ""), (("uebernahme_hash",), None),
+    (("uebernahme_hash",), 5), (("uebernahme_hash",), [UEBERNAHME_HASH]), (("uebernahme_hash",), "٥" * 64),
     (("pmk",), 5), (("pmk",), None), (("pmk",), [PMK]), (("pmk",), PMK[:-4]), (("pmk",), PMK + "\n"),
     (("pmk",), base64.b64encode(bytes(31)).decode()), (("pmk",), base64.b64encode(bytes(33)).decode()),
     (("seriennummer",), 1234), (("seriennummer",), None), (("hostname",), 1), (("hostname",), ["a"]),
@@ -92,8 +98,19 @@ def test_das_alte_format_1_wird_abgelehnt_ohne_uebergang(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         assert _lesen(tmp_path, alt) is None
     assert "Felder" in caplog.text
-    assert _lesen(tmp_path, {**alt, "format": "smartheat-werk-2"}) is None  # ohne PMK nie gueltig
     assert _lesen(tmp_path, {**GUT, "format": "smartheat-werk-1"}) is None
+
+
+def test_das_alte_format_2_wird_abgelehnt_mit_eigener_meldung_ohne_inhalt(tmp_path, caplog):
+    """Format 2 hatte keinen Uebernahme-Hash: das Geraet muss neu bespielt werden; die Meldung nennt nur das."""
+    alt = {name: wert for name, wert in GUT.items() if name != "uebernahme_hash"}
+    alt["format"] = "smartheat-werk-2"
+    with caplog.at_level(logging.WARNING):
+        assert _lesen(tmp_path, alt) is None
+        assert _lesen(tmp_path, {**GUT, "format": "smartheat-werk-2"}) is None
+    assert "werk-2" in caplog.text and "neu bespielen" in caplog.text
+    assert "Feld" not in caplog.text
+    assert PMK not in caplog.text and HASH not in caplog.text and UEBERNAHME_HASH not in caplog.text
 
 
 @pytest.mark.parametrize("pfad, wert", [
@@ -320,6 +337,14 @@ def test_die_positivliste_ist_genau_die_felder_ohne_pmk():
     assert werk.KOPIE_FELDER == frozenset(KOPIE) == set(GUT) - {"pmk"}
 
 
+def test_die_kopie_enthaelt_den_uebernahme_hash_aber_nie_den_pmk(umgebung):
+    wurzel, pfad = umgebung
+    _schreiben(pfad, GUT)
+    assert werk.main(["start"], pfad=pfad, run=Befehle()) == 0
+    kopie = json.loads((wurzel / "host" / "werk.json").read_text())
+    assert kopie["uebernahme_hash"] == UEBERNAHME_HASH and "pmk" not in kopie
+
+
 def test_start_kopiert_nie_etwas_ueber_die_geprueften_werte_hinaus(umgebung):
     """Die Kopie entsteht aus den geprueften Werten, nicht aus den Rohbytes: Leerraum und Reihenfolge der Quelle
     gelangen nicht in die Kopie (kein Unterschieben zwischen Pruefung und Kopie)."""
@@ -405,11 +430,16 @@ def test_der_dienst_nutzt_den_standardpfad_auf_werk():
 
 # Der Host prueft die ganze Datei (mit PMK), der Container die Kopie ohne PMK: dieselben Aenderungen am Gut-Fall laufen
 # gegen beide; wo der Host gueltig entscheidet, muss der Container genau die Kopie der Werte liefern, sonst beide ungueltig.
-_PFADE = [("format",), ("seriennummer",), ("hostname",), ("passwort",), ("bespielt",), ("hardware",),
+_PFADE = [("format",), ("seriennummer",), ("hostname",), ("passwort",), ("uebernahme_hash",), ("bespielt",),
+          ("hardware",),
           ("passwort", "verfahren"), ("passwort", "n"), ("passwort", "r"), ("passwort", "p"), ("passwort", "salz"),
           ("passwort", "hash")]
 _WERTE = [
-    (("format",), 1), (("format",), "smartheat-werk-1"), (("seriennummer",), "abcd"), (("seriennummer",), "ABC"),
+    (("format",), 1), (("format",), "smartheat-werk-1"), (("format",), "smartheat-werk-2"),
+    (("uebernahme_hash",), UEBERNAHME_HASH.upper()), (("uebernahme_hash",), UEBERNAHME_HASH[:-1]),
+    (("uebernahme_hash",), UEBERNAHME_HASH + "a"), (("uebernahme_hash",), UEBERNAHME_HASH + "\n"),
+    (("uebernahme_hash",), 5), (("uebernahme_hash",), None), (("uebernahme_hash",), "٥" * 64),
+    (("uebernahme_hash",), "0" * 64), (("seriennummer",), "abcd"), (("seriennummer",), "ABC"),
     (("seriennummer",), "A" * 33), (("seriennummer",), "ABCD\n"), (("hostname",), "Smartheat"), (("hostname",), ""),
     (("hostname",), "a" * 64), (("hostname",), "smart.heat"), (("hostname",), "smartheat\n"), (("hostname",), "a" * 63),
     (("passwort",), "scrypt"), (("bespielt",), "2026-02-30"), (("bespielt",), "2026-1-1"), (("bespielt",), "2000-02-29"),

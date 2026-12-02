@@ -1,7 +1,8 @@
 """Die Partition werk: /werk/werk.json (root, 0600, nur lesend eingehaengt) traegt Seriennummer, Hostname, den
 scrypt-Hash des Geraetepassworts und den PMK des Hotspots (PBKDF2 aus Passwort und SSID, 32 Byte; wer ihn kennt, kann
 den Hotspot betreiben, nicht aber das Passwort lesen). `lesen` prueft die Datei streng: ein Feld mehr, ein falscher Typ
-oder Wert, das alte Format 1, ein Symlink oder mehr als 4 KiB machen sie ungueltig (`None`, eine Warnung ohne Inhalt).
+oder Wert (auch ein Uebernahme-Hash, der nicht aus genau 64 Kleinbuchstaben-Hexziffern besteht), die alten Formate 1
+und 2, ein Symlink oder mehr als 4 KiB machen sie ungueltig (`None`, eine Warnung ohne Inhalt).
 Der Container sieht `werk` nicht: `start` (Unit smartheat-werk.service, bei jedem Start vor dem Netz) kopiert die
 geprueften Werte nach SHG_ROOT/host/werk.json (0644, im Container nur lesend) und setzt den fluechtigen Hostnamen; die
 Kopie enthaelt nur die Felder der Positivliste `KOPIE_FELDER`, nie den PMK. Ungueltig oder fehlend: Kopie geloescht,
@@ -27,13 +28,15 @@ logger = logging.getLogger(__name__)
 
 WERK_PFAD = Path("/werk/werk.json")
 MAX_BYTES = 4096
-FORMAT = "smartheat-werk-2"
+FORMAT = "smartheat-werk-3"
+ALTES_FORMAT = "smartheat-werk-2"  # ohne Uebernahme-Hash: wird nicht mehr gelesen, das Geraet muss neu bespielt werden
 HOSTNAME_FRIST_SEKUNDEN = 10
 PMK_RUNDEN = 4096  # IEEE 802.11i Anhang H.4
 PMK_BYTES = 32
-_FELDER = {"format", "seriennummer", "hostname", "passwort", "pmk", "bespielt", "hardware"}
+_FELDER = {"format", "seriennummer", "hostname", "passwort", "pmk", "uebernahme_hash", "bespielt", "hardware"}
 # Was der Container sieht: Positivliste, damit ein kuenftiges Feld nie unbemerkt in die Kopie gelangt.
-KOPIE_FELDER = frozenset({"format", "seriennummer", "hostname", "passwort", "bespielt", "hardware"})
+KOPIE_FELDER = frozenset({"format", "seriennummer", "hostname", "passwort", "uebernahme_hash", "bespielt", "hardware"})
+_UEBERNAHME_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _PASSWORT = {"verfahren", "n", "r", "p", "salz", "hash"}
 _SERIENNUMMER = re.compile(r"[A-Z0-9-]{4,32}", re.ASCII)
 _HOSTNAME = re.compile(r"[a-z0-9-]{1,63}", re.ASCII)
@@ -102,6 +105,8 @@ def _problem(daten) -> str | None:
         return "passwort.hash"
     if not _base64(daten["pmk"], PMK_BYTES):
         return "pmk"
+    if not (_text(daten["uebernahme_hash"]) and _UEBERNAHME_HASH.fullmatch(daten["uebernahme_hash"])):
+        return "uebernahme_hash"
     if not _datum(daten["bespielt"]):
         return "bespielt"
     if not (_text(daten["hardware"]) and len(daten["hardware"]) <= 32):
@@ -160,6 +165,9 @@ def lesen(pfad: Path = WERK_PFAD) -> dict | None:
         daten = json.loads(roh.decode(), object_pairs_hook=_objekt, parse_constant=_ablehnen)
     except (UnicodeDecodeError, ValueError):
         logger.warning("%s ungueltig: kein JSON-Objekt (oder ein Schluessel doppelt)", pfad.name)
+        return None
+    if isinstance(daten, dict) and _text(daten.get("format")) and daten["format"] == ALTES_FORMAT:
+        logger.warning("%s ungueltig: altes Werksformat werk-2, Geraet neu bespielen", pfad.name)
         return None
     problem = _problem(daten)
     if problem is not None:
