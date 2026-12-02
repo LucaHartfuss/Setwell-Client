@@ -34,7 +34,8 @@ ADRESSE_ENTFERNEN = ("ausfuehren", "ip", "addr", "del", "10.213.47.1/24", "dev",
 RELOAD = ("ausfuehren", "networkctl", "reload")
 HOTSPOT_ADRESSE_DA ="3: wlan0    inet 10.213.47.1/24 brd 10.213.47.255 scope global wlan0\n"
 GET_NETWORKS_ABFRAGE = ("iwctl", "station", "wlan0", "get-networks")
-KANDIDAT_EINSTELLUNG = "\n[Settings]\nAutoConnect=false\n"  # nur unser connect verbindet, nicht iwds Autoconnect
+SENDHOSTNAME = "\n[IPv4]\nSendHostname=true\n"  # iwd sendet den Hostnamen nur auf Wunsch (Etikett-Adresse am Router)
+KANDIDAT_EINSTELLUNG ="\n[Settings]\nAutoConnect=false\n"  # nur unser connect verbindet, nicht iwds Autoconnect
 
 
 class ProzessAttrappe:
@@ -607,7 +608,7 @@ def test_profil_dateiname():
 
 def test_verbinden_erfolg_schreibt_profil_mit_passphrase(funk, laeufer, pfade):
     funk.verbinden(SSID, PASSWORT)
-    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
     assert modus(profil(pfade)) == 0o600
     assert ["iwctl", "station", "wlan0", "connect", SSID] in laeufer.aufrufe
     assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
@@ -616,7 +617,7 @@ def test_verbinden_erfolg_schreibt_profil_mit_passphrase(funk, laeufer, pfade):
 
 def test_verbinden_schreibt_64_hex_als_vorschluessel(funk, pfade):
     funk.verbinden(SSID, PMK)
-    assert profil(pfade).read_text() == f"[Security]\nPreSharedKey={PMK}\n"
+    assert profil(pfade).read_text() == f"[Security]\nPreSharedKey={PMK}\n{SENDHOSTNAME}"
 
 
 def test_verbinden_gibt_das_passwort_nie_als_argument(funk, laeufer):
@@ -669,7 +670,7 @@ def test_verbinden_erfolg_behaelt_den_kandidaten_und_loescht_die_sicherung(funk,
     assert not (pfade["iwd_ordner"] / "Altnetz.psk").exists()
     funk.profil_ersetzen(SSID, PASSWORT)
     assert sorted(d.name for d in pfade["iwd_ordner"].iterdir()) == [profil_dateiname(SSID)]
-    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
     assert modus(profil(pfade)) == 0o600
 
 
@@ -678,13 +679,13 @@ def test_der_kandidat_steht_waehrend_des_versuchs_unter_autoconnect_false(funk, 
     laeufer.antworten[("iwctl", "station", "wlan0", "connect", SSID)] = \
         lambda argv: (beim_verbinden.append(profil(pfade).read_text()), (0, ""))[1]
     funk.verbinden(SSID, PASSWORT)
-    assert beim_verbinden == [f"[Security]\nPassphrase={PASSWORT}\n{KANDIDAT_EINSTELLUNG}"]
+    assert beim_verbinden == [f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}{KANDIDAT_EINSTELLUNG}"]
 
 
 def test_verbinden_erfolg_legt_das_profil_sofort_ohne_autoconnect_false_ab(funk, pfade):
     # Scheitert danach `profil_ersetzen` oder faellt der Strom aus, muss iwd nach dem Neustart selbst verbinden.
     funk.verbinden(SSID, PASSWORT)
-    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
     assert modus(profil(pfade)) == 0o600
     assert not sicherung(pfade).exists()
 
@@ -698,7 +699,7 @@ def test_verbinden_misserfolg_laesst_kein_profil_zurueck_auch_nicht_ohne_autocon
 def test_profil_ersetzen_legt_das_profil_ohne_autoconnect_false_ab(funk, pfade):
     funk.verbinden(SSID, PASSWORT)
     funk.profil_ersetzen(SSID, PASSWORT)
-    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n"
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
 
 
 def test_verbinden_misserfolg_stellt_das_altprofil_her(funk, laeufer, pfade):
@@ -994,7 +995,7 @@ def test_hotspot_tabelle_da_ist_false_wenn_nft_nicht_laeuft(funk, laeufer):
 ])
 def test_passphrase_wird_fuer_iwd_maskiert(funk, pfade, passwort, erwartet):
     funk.verbinden(SSID, passwort)
-    assert profil(pfade).read_text() == f"[Security]\nPassphrase={erwartet}\n"
+    assert profil(pfade).read_text() == f"[Security]\nPassphrase={erwartet}\n{SENDHOSTNAME}"
 
 
 # --- Passwort nie in Log und Ausnahme ---
