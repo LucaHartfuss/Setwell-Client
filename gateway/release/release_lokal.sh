@@ -4,7 +4,7 @@
 # RAUC-System-Bundle mit dem Release-Schluessel (Hardware-Token oder Test-Kette) und laedt das Bundle per scp in die Ablage.
 #
 # Aufruf:  release_lokal.sh VERSION --art ART --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL
-#                           [--roots DATEI] [--aus DIR] [--ohne-system] [--probe | --labor]
+#                           [--roots DATEI] [--aus DIR] [--ohne-system] [--probe | --labor [--anker DATEI]]
 #   VERSION       x.y.z, ohne "v"; der Tag heisst gateway-vVERSION.
 #   --art ART     sicherheit | funktion | treiberfix (Pflicht): Art der Aenderung, steht im signierten Manifest. Bei
 #                 `sicherheit` verweigert verify_bundle.py, wenn der Changelog der Version einen Eintrag unter „Funktion“ hat.
@@ -43,6 +43,14 @@
 #                 (roots_pruefen.py, vor jedem Bau). Mit System gelten die Adressen und gateway/VERSION wie beim Release.
 #                 --aus ist Pflicht, und der letzte Teil des Pfads muss mit labor- beginnen (bespielen.py erkennt
 #                 Labor-Images am Ordnernamen). Schliesst sich mit --probe aus.
+#   --anker DATEI Nur mit --labor (sonst Exit 2): Anker-Datei (oeffentliche ECDSA-P-256-Schluessel, aktiv und Reserve) fuer
+#                 ein Labor-Image, das gegen den Labor-Server bootstrappt; dessen Testkette signiert die Bootstrap-Antworten,
+#                 das Geraet prueft sie gegen heizungsbruecke/src/smartheat_device/anker.pem. Das Skript kopiert die Datei
+#                 einmal in einen privaten Temp-Ordner und prueft die Kopie (anker_pruefen.py: hoechstens 16 KiB, nur
+#                 PUBLIC-KEY-Bloecke, kein privater Teil, nur P-256, mindestens zwei verschiedene Schluessel, keiner aus der
+#                 anker.pem des Checkouts), vor jedem Bau. Gebaut wird dann aus einem Wegwerf-Kontext unter <aus>/anker-kontext
+#                 (Kopie des Arbeitsbaums ohne .git, darin anker.pem durch die Kopie ersetzt; nach dem Bau und bei jedem Fehler
+#                 entfernt). Der Checkout bleibt unveraendert, Geraetecode und Dockerfile auch. Mit --ohne-system erlaubt.
 # Ohne --probe und --labor:
 #   - $SHG_BUNDLE_ZIEL (scp-Ziel user@host:/pfad) und $SHG_BUNDLE_BASIS (https-Basis-URL der Ablage) muessen gesetzt sein,
 #   - der Arbeitsbaum ist sauber (auch ohne unversionierte Dateien) und HEAD ist der Commit des Tags gateway-vVERSION,
@@ -81,7 +89,7 @@ umask 022
 
 usage() {
   echo "Aufruf: $0 VERSION --art sicherheit|funktion|treiberfix --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL" \
-       "[--roots DATEI] [--aus DIR] [--ohne-system] [--probe | --labor]" >&2
+       "[--roots DATEI] [--aus DIR] [--ohne-system] [--probe | --labor [--anker DATEI]]" >&2
   exit 2
 }
 fehler() { echo "FEHLER: $*" >&2; exit 1; }
@@ -89,7 +97,7 @@ fehler() { echo "FEHLER: $*" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 version="$1"; shift
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FEHLER: Version muss x.y.z sein: $version" >&2; exit 2; }
-schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""
+schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""; anker=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --art) [ $# -ge 2 ] || usage; art="$2"; shift 2 ;;
@@ -97,6 +105,7 @@ while [ $# -gt 0 ]; do
     --zertifikat) [ $# -ge 2 ] || usage; zertifikat="$2"; shift 2 ;;
     --roots) [ $# -ge 2 ] || usage; roots="$2"; shift 2 ;;
     --aus) [ $# -ge 2 ] || usage; aus="$2"; shift 2 ;;
+    --anker) [ $# -ge 2 ] && [ -n "$2" ] || usage; anker="$2"; shift 2 ;;
     --probe) probe=1; shift ;;
     --labor) labor=1; shift ;;
     --ohne-system) ohne_system=1; shift ;;
@@ -108,6 +117,7 @@ done
 [ -n "$schluessel" ] && [ -n "$zertifikat" ] || usage
 case "$art" in sicherheit|funktion|treiberfix) ;; *) usage ;; esac
 [ "$probe" = 0 ] || [ "$labor" = 0 ] || usage
+[ -z "$anker" ] || [ "$labor" = 1 ] || { echo "FEHLER: --anker gilt nur zusammen mit --labor" >&2; exit 2; }
 # Das Werkzeug zum Bespielen erkennt Labor-Images am Ordnernamen labor-...; ein Labor-Bau in einem anderen Ordner
 # liesse sich ohne Warnung als Werks-Image auf ein Werksgeraet schreiben.
 if [ "$labor" = 1 ]; then
@@ -150,7 +160,12 @@ signierschritt() {
 roots_original="$roots"
 roots_ordner=""
 roots_abraeumen() { if [ -n "$roots_ordner" ]; then rm -rf "${roots_ordner:?}"; fi; }
-trap roots_abraeumen EXIT
+# Dasselbe fuer die Kopie der Anker-Datei (--anker, nur Labor-Bau).
+anker_original="$anker"
+anker_ordner=""
+anker_abraeumen() { if [ -n "$anker_ordner" ]; then rm -rf "${anker_ordner:?}"; fi; }
+temp_abraeumen() { roots_abraeumen; anker_abraeumen; }
+trap temp_abraeumen EXIT
 roots_ordner="$(mktemp -d "${TMPDIR:-/tmp}/setwell-roots.XXXXXX")"
 cp -- "$roots" "$roots_ordner/release-roots.pem" || fehler "Schluesselbund nicht zu kopieren: $roots_original"
 roots="$roots_ordner/release-roots.pem"
@@ -165,6 +180,16 @@ if [ "$labor" = 1 ]; then
   # Nur Test-Roots, und keine aus der gepinnten Liste (die des Checkouts genuegt: sie darf hier nur nichts verraten).
   py "$here/roots_pruefen.py" labor --liste "$repo/gateway/host/release-roots.sha256" "$roots" >&2 \
     || fehler "Schluesselbund $roots_original ist fuer den Labor-Bau nicht erlaubt (nur Test-Roots, nicht aus gateway/host/release-roots.sha256)"
+  if [ -n "$anker" ]; then
+    # Wie beim Schluesselbund: einmal kopieren (hoechstens eine Stelle ueber der Grenze, damit eine riesige Datei nicht
+    # kopiert wird), die Kopie pruefen, ab da nur sie verwenden.
+    [ -f "$anker" ] || fehler "Anker-Datei fehlt: $anker_original"
+    anker_ordner="$(mktemp -d "${TMPDIR:-/tmp}/setwell-anker.XXXXXX")"
+    head -c 16385 -- "$anker" >"$anker_ordner/anker.pem" || fehler "Anker-Datei nicht zu kopieren: $anker_original"
+    anker="$anker_ordner/anker.pem"
+    py "$here/anker_pruefen.py" labor "$anker" --paket "$repo/heizungsbruecke/src/smartheat_device/anker.pem" >&2 \
+      || fehler "Anker-Datei $anker_original ist fuer den Labor-Bau nicht erlaubt (nur oeffentliche P-256-Schluessel, mindestens zwei, keiner aus anker.pem des Pakets)"
+  fi
 fi
 # Mit System (Standard) braucht es das Werkzeug des Werks-Images; der Probelauf der CI baut kein Image.
 system=1
@@ -241,7 +266,8 @@ if [ -z "$aus" ]; then
     [ -e "$aus" ] || eigener_ordner=1
   fi
 fi
-aus="$(mkdir -p "$aus" && cd "$aus" && pwd)"
+aus_war_da=1; [ -e "$aus" ] || aus_war_da=0
+aus="$(mkdir -p "$aus" && cd "$aus" && pwd -P)"
 bundle="$aus/$version"
 archiv="$aus/image.oci.tar"
 sbom="$aus/gateway-$version.cdx.json"
@@ -249,12 +275,16 @@ werk_bundle="$aus/werk-bundle"      # das Bundle ohne System, aus dem das Werks-
 image_aus="$aus/image"              # Ausgabe von make_image.sh: Werks-Image, Slot-Images, SBOM des Systems
 buehne="$aus/rauc-buehne"           # Arbeitsordner von rauc_bundle.py (er loescht ihn selbst)
 system_bundle="$aus/system.raucb"
-for pfad in "$bundle" "$archiv" "$sbom" "$werk_bundle" "$image_aus" "$buehne" "$system_bundle"; do
+kontext="$aus/anker-kontext"        # Wegwerf-Build-Kontext mit der Labor-Anker-Datei (nur mit --anker)
+pruef_pfade=("$bundle" "$archiv" "$sbom" "$werk_bundle" "$image_aus" "$buehne" "$system_bundle")
+[ -z "$anker" ] || pruef_pfade+=("$kontext")
+for pfad in "${pruef_pfade[@]}"; do
   [ ! -e "$pfad" ] || fehler "$pfad existiert schon, nichts ueberschrieben"
 done
 abraeumen() {
   local rc=$?
-  roots_abraeumen
+  temp_abraeumen
+  if [ -n "$anker_original" ]; then rm -rf "${kontext:?}"; fi
   if [ "$eigener_ordner" = 1 ] && { [ "$probe" = 1 ] || [ "$rc" -ne 0 ]; }; then
     rm -rf "${aus:?}"
   elif [ "$rc" -ne 0 ]; then
@@ -264,8 +294,25 @@ abraeumen() {
 trap abraeumen EXIT
 
 epoche="$(git -C "$repo" log -1 --format=%ct HEAD)"
-docker buildx build --platform linux/arm64 --sbom=true -f "$repo/gateway/Dockerfile" \
-  --build-arg "SOURCE_DATE_EPOCH=$epoche" --output "type=oci,dest=$archiv,rewrite-timestamp=true" "$repo" >&2
+bau_kontext="$repo"
+if [ -n "$anker" ]; then
+  # Labor-Anker: nicht aus dem Checkout bauen, sondern aus einer Kopie des Arbeitsbaums (ohne .git, mit nicht Committetem),
+  # in der nur anker.pem ersetzt ist. Der Kontext verschwindet gleich nach dem Bau, bei einem Fehler im Trap.
+  # Liegt der Ausgabeordner im Repo, kopierte die Kopie sich selbst (und waere Teil des Build-Kontexts des Checkouts).
+  repo_echt="$(cd "$repo" && pwd -P)"
+  if [ "$aus" = "$repo_echt" ] || [[ "$aus" == "$repo_echt"/* ]]; then
+    [ "$aus_war_da" = 1 ] || eigener_ordner=1   # einen selbst angelegten Ausgabeordner raeumt der Trap wieder weg
+    fehler "--aus ($aus) liegt im Repo: --anker kopiert den Arbeitsbaum dorthin; einen Ordner ausserhalb des Repos waehlen"
+  fi
+  mkdir -- "$kontext"
+  tar -C "$repo" --exclude=.git -cf - . | tar -C "$kontext" -xf - || fehler "Build-Kontext nicht kopiert"
+  mkdir -p -- "$kontext/heizungsbruecke/src/smartheat_device"
+  cp --remove-destination -- "$anker" "$kontext/heizungsbruecke/src/smartheat_device/anker.pem" || fehler "Anker-Datei nicht in den Build-Kontext kopiert"
+  bau_kontext="$kontext"
+fi
+docker buildx build --platform linux/arm64 --sbom=true -f "$bau_kontext/gateway/Dockerfile" \
+  --build-arg "SOURCE_DATE_EPOCH=$epoche" --output "type=oci,dest=$archiv,rewrite-timestamp=true" "$bau_kontext" >&2
+if [ -n "$anker" ]; then rm -rf "${kontext:?}"; fi
 # CycloneDX-SBOM des Image-Archivs (SG-16; --sbom=true oben liefert SPDX als Attestierung im Archiv).
 docker run --rm --network none --security-opt label=disable -e SYFT_CHECK_FOR_APP_UPDATE=false \
   -v "$archiv:/image.oci.tar:ro" "$SYFT_IMAGE" scan oci-archive:/image.oci.tar -o cyclonedx-json >"$sbom" \
