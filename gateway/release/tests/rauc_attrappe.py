@@ -67,6 +67,9 @@ def _schluesselprobe(argv: list[str]) -> None:
 
 def openssl(argv: list[str]) -> None:
     if argv[:1] != ["cms"]:
+        if argv[:1] == ["dgst"] and "-sign" in argv:  # Signatur des Manifests: eigenes Protokoll, rauc.log bleibt bei cms
+            with Path(os.environ["ATTRAPPE_LOG"]).with_name("openssl-signatur.log").open("a") as datei:
+                datei.write(json.dumps({"befehl": "dgst"}) + "\n")
         _schluesselprobe(argv)
         os.execv(os.environ["ATTRAPPE_OPENSSL_ECHT"], ["openssl", *argv])
     _protokoll({"prog": "openssl", "argv": argv})

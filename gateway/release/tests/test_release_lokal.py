@@ -1254,3 +1254,63 @@ def test_pkcs11_wird_nicht_geprobt_und_nicht_wiederholt(werk):
                                                        **_tty(werk, "wird-nie-gelesen")})
     assert ergebnis.returncode == 1
     assert _schluessel_befehle(werk) == [] and _gebaut(werk) == 1
+    # genau ein Signieraufruf, kein zweiter Versuch (und keine Meldung dazu)
+    assert len(_log(werk, "openssl-signatur.log")) == 1
+    assert "Versuch" not in ergebnis.stderr
+
+
+def test_defekter_pem_schluessel_zeigt_die_meldung_von_openssl(werk):
+    kaputt = werk.test_kette / "kaputt.key"
+    kaputt.write_text("-----BEGIN PRIVATE KEY-----\nxx\n-----END PRIVATE KEY-----\n")
+    ergebnis = _lauf(werk, "--probe", "--schluessel", str(kaputt), "--zertifikat", str(werk.test_kette / "release.crt"),
+                     "--roots", str(werk.test_kette / "root.crt"), "--aus", str(werk.aus))
+    assert ergebnis.returncode == 1 and ergebnis.stdout == ""
+    assert "Could not find private key" in ergebnis.stderr  # die Meldung von openssl pkey, nicht verschluckt
+    assert _log(werk, "docker.log") == []
+
+
+def test_dreimal_gescheitertes_system_bundle_bricht_ab_und_raeumt_auf(werk_system):
+    werk = werk_system
+    _signierter_tag(werk)
+    ergebnis = _system_lauf(werk, umgebung={"ATTRAPPE_FEHLER": "sign", "ATTRAPPE_MELDUNG": "Passphrase falsch"})
+    assert ergebnis.returncode != 0 and ergebnis.stdout == ""
+    assert "Versuch 2 von 3" in ergebnis.stderr and "System-Bundle nicht gebaut" in ergebnis.stderr
+    signiert = [a for a in _log(werk, "rauc.log") if a["prog"] == "openssl" and "-sign" in a["argv"]]
+    assert len(signiert) == 3
+    assert _gebaut(werk) == 1 and len(_log(werk, "make_image.log")) == 1
+    assert _log(werk, "scp.log") == []
+    for name in ("image", "werk-bundle", "system.raucb", "rauc-buehne", VERSION):
+        assert not (werk.aus / name).exists(), name
+
+
+def test_vorhandenes_system_bundle_vor_einem_versuch_bricht_laut_ab_ohne_zu_loeschen(werk_system):
+    """Legt make_image.sh (hier die Attrappe) ein system.raucb ab, loescht das Skript es nicht, sondern bricht ab."""
+    werk = werk_system
+    werk.make_image.write_text(MAKE_IMAGE + 'touch "$out/../system.raucb"\n')
+    _git(werk.repo, "add", "-A")
+    _git(werk.repo, "commit", "-q", "-m", "Attrappe legt Ergebnis ab")
+    _signierter_tag(werk)
+    ergebnis = _system_lauf(werk)
+    assert ergebnis.returncode == 1 and "system.raucb" in ergebnis.stderr and "existiert" in ergebnis.stderr
+    assert [a for a in _log(werk, "rauc.log") if a["prog"] == "openssl" and "-sign" in a["argv"]] == []
+    assert _log(werk, "scp.log") == []
+
+
+@pytest.mark.parametrize("vorbereitung", [_kein_tag, _unsauberer_baum])
+def test_passphrase_wird_erst_nach_den_billigen_pruefungen_abgefragt(werk, vorbereitung):
+    _verschluesseln(werk)
+    vorbereitung(werk)
+    ergebnis = _lauf(werk, "--schluessel", str(werk.test_kette / "release.key"), "--zertifikat", str(werk.kette / "release.crt"),
+                     "--roots", str(werk.kette / "root.crt"), "--aus", str(werk.aus),
+                     umgebung={"SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS, **_tty(werk, TESTPW)})
+    assert ergebnis.returncode == 1 and "Passphrase" not in ergebnis.stderr
+    assert _schluessel_befehle(werk) == [] and _log(werk, "docker.log") == []
+
+
+def test_passphrase_wird_vor_den_ausgabepfaden_und_dem_bau_abgefragt(werk):
+    _verschluesseln(werk)
+    werk.aus.mkdir()
+    (werk.aus / "image.oci.tar").write_text("alt")
+    ergebnis = _probe_mit_kette(werk, _tty(werk, TESTPW))
+    assert ergebnis.returncode == 1 and "existiert schon" in ergebnis.stderr
+    assert _schluessel_befehle(werk) == ["pkey"] and _log(werk, "docker.log") == []
