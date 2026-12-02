@@ -40,7 +40,6 @@ PROFIL_WARTEN_S = 10 * 60  # mit gespeichertem WLAN: Wartezeit bis zum Hotspot
 PROFIL_FENSTER_S = 10 * 60  # ... und Dauer des Hotspots
 SUCHE_S = 5 * 60  # Suche nach dem WLAN zwischen zwei Fenstern
 NACH_UEBERNAHME_S = 30 * 60  # nach der Uebernahme: Fenster nur so lange nach dem Start
-UEBERNAHME_FEHLER_FENSTER_S = 10 * 60  # Hotspot nach einem Uebernahme-Fehler
 VERBINDUNG_MAX_S = 90  # ein Verbindungsversuch dauert hoechstens so lange (HS-32; die Fristen setzt die Funk-Anbindung)
 FEHLSCHLAG_FENSTER_S = 10 * 60  # Hotspot nach einem gescheiterten Verbindungsversuch (die Spec nennt keine Dauer)
 FEHLSCHLAEGE_MAX = 5  # so viele Fehlschlaege in Folge verlaengern das Fenster, weitere nicht
@@ -62,14 +61,13 @@ _FEHLSCHLAEGE = {VERSUCH_PASSWORT_FALSCH: "Passwort falsch", VERSUCH_NETZ_FEHLT:
 
 @dataclass(frozen=True)
 class Eingabe:
-    """Ein Takt. `uebernahme_fehler` und `versuch` (erfolg/Fehlschlag) sind Ereignisse: je einmal uebergeben."""
+    """Ein Takt. `versuch` (erfolg/Fehlschlag) ist ein Ereignis: einmal uebergeben."""
     sekunden: float
     kabel_adresse: bool
     wlan_adresse: bool
     profil_gespeichert: bool
     uebernommen: bool
     probestart: bool  # Systemwechsel in Phase probestart oder Netzprobe nach `bestaetigt` laeuft
-    uebernahme_fehler: bool = False
     versuch: str | None = None  # None oder eines der VERSUCH_*
     netz_kollision: bool = False  # eine Adresse an eth0/wlan0 liegt im Netz des Hotspots (`netz_kollision`)
 
@@ -81,8 +79,6 @@ class Zustand:
     fehlschlag_bis: float | None = None
     fehlschlaege: int = 0  # Fehlschlaege in Folge im laufenden Fenster (`fehlschlag_bis`)
     fehler: str | None = None  # letzter Fehlschlag, bis zum naechsten Versuch
-    uebernahme_fehler_genutzt: bool = False
-    uebernahme_fehler_bis: float | None = None
 
 
 @dataclass(frozen=True)
@@ -115,9 +111,6 @@ def _ereignisse(zustand: Zustand, eingabe: Eingabe) -> Zustand:
             zustand = replace(zustand, fehler=eingabe.versuch, fehlschlag_bis=bis, fehlschlaege=anzahl)
     elif eingabe.versuch == VERSUCH_ERFOLG:
         zustand = replace(zustand, fehler=None, fehlschlag_bis=None, fehlschlaege=0)
-    if eingabe.uebernahme_fehler and not eingabe.uebernommen and not eingabe.probestart \
-            and not eingabe.netz_kollision and not zustand.uebernahme_fehler_genutzt:
-        zustand = replace(zustand, uebernahme_fehler_genutzt=True, uebernahme_fehler_bis=t + UEBERNAHME_FEHLER_FENSTER_S)
     return zustand
 
 
@@ -154,8 +147,6 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis and not netz:  # mit Netz: nichts mehr zu oeffnen
         return hotspot(f"Verbindung fehlgeschlagen: {_FEHLSCHLAEGE[fehler]}; Hotspot offen" if fehler in _FEHLSCHLAEGE
                        else "Verbindung fehlgeschlagen; Hotspot offen")
-    if zustand.uebernahme_fehler_bis is not None and t < zustand.uebernahme_fehler_bis:
-        return hotspot("Uebernahme-Fehler: Hotspot offen fuer 10 Minuten")
     if netz:
         return ohne_hotspot("Netz vorhanden")
     if phase == "fenster":

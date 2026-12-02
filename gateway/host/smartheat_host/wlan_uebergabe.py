@@ -13,10 +13,9 @@ das Ist, nicht das Soll `funk`; wahr nur, wenn der Hotspot jetzt wirklich offen 
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
 - `verbinden`: den Kandidaten verwenden (Funk-Anbindung startet den Versuch). Das gespeicherte Profil ersetzt der Host erst
   nach Erfolg des Versuchs (`Entscheidung.profil_ersetzen`), sonst bleibt das alte.
-- `uebernahme_fehler` (`grund`: `abgelehnt` oder `frist_abgelaufen`): Ereignis fuer die Zeitsteuerung.
 `scan`, `speichern` und `verbinden` gelten nur, solange der Hotspot offen ist (`kein_fenster`). Gruende einer Ablehnung:
 `anfrage_ungueltig`, `zu_gross`, `art_unbekannt`, `kein_fenster`, `ssid_ungueltig`, `passwort_ungueltig`,
-`zu_viele_anfragen`, `kein_kandidat`, `grund_ungueltig`, `funk_fehler`.
+`zu_viele_anfragen`, `kein_kandidat`, `funk_fehler`.
 
 Nicht threadsicher: Dienstschleife und Socket laufen im selben Thread (`UebergabeServer.bedienen` je Takt).
 Die Funk-Anbindung (`Funk`) ist eine schmale Schnittstelle; der Dienst setzt sie ein."""
@@ -46,8 +45,6 @@ ART_SCAN = "scan"
 ART_ZUSTAND = "zustand"
 ART_SPEICHERN = "speichern"
 ART_VERBINDEN = "verbinden"
-ART_UEBERNAHME_FEHLER = "uebernahme_fehler"
-UEBERNAHME_GRUENDE = ("abgelehnt", "frist_abgelaufen")
 
 SSID_MAX_BYTES = 32
 PASSWORT_MIN = 8
@@ -114,7 +111,6 @@ class Uebergabe:
         self._versuch_gestartet = False  # angenommen, aber der erste Takt danach hat noch nicht gemeldet
         self._funk_fehler = False  # der letzte Versuch kam am Funk nicht zustande (kein eigener Grund der Entscheidung)
         self._speichern_zaehler = 0
-        self._uebernahme_fehler: str | None = None
         self._hotspot_ist: Callable[[], bool] = lambda: False  # ohne Quelle gilt der Hotspot als nicht offen
 
     def hotspot_ist_quelle(self, quelle: Callable[[], bool]) -> None:
@@ -157,11 +153,6 @@ class Uebergabe:
                 return True
         return False
 
-    def uebernahme_fehler_abholen(self) -> str | None:
-        """Der gemeldete Grund eines Uebernahme-Fehlers (einmal), sonst None."""
-        grund, self._uebernahme_fehler = self._uebernahme_fehler, None
-        return grund
-
     @property
     def versuch_steht_an(self) -> bool:
         """Ein angenommenes "verbinden" wartet auf `versuch_ausfuehren` (der Dienst stellt davor die LED um)."""
@@ -200,8 +191,7 @@ class Uebergabe:
             return self.ablehnen("anfrage_ungueltig")
         art = anfrage.get("art")
         behandlung = {ART_SCAN: self._scan, ART_ZUSTAND: self._nur_zustand, ART_SPEICHERN: self._speichern,
-                      ART_VERBINDEN: self._verbinden,
-                      ART_UEBERNAHME_FEHLER: self._uebernahme_fehler_melden}.get(art) if isinstance(art, str) else None
+                      ART_VERBINDEN: self._verbinden}.get(art) if isinstance(art, str) else None
         if behandlung is None:
             log.warning("Anfrage abgelehnt: Art unbekannt")
             return self.ablehnen("art_unbekannt")
@@ -275,13 +265,6 @@ class Uebergabe:
             self._funk_fehler = True
             return
         self._versuch = paar
-
-    def _uebernahme_fehler_melden(self, anfrage: dict) -> str | None:
-        grund = anfrage.get("grund")
-        if not isinstance(grund, str) or grund not in UEBERNAHME_GRUENDE:
-            return "grund_ungueltig"
-        self._uebernahme_fehler = grund
-        return None
 
 
 class UebergabeServer:
