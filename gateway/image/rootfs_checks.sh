@@ -291,6 +291,12 @@ done
 for pkg in iwd hostapd firmware-brcm80211 wireless-regdb dnsmasq-base; do
   [ -n "$(pkg_version "$pkg")" ] || fail "Paket $pkg fehlt im Image (WLAN)"
 done
+# Das Heimnetz-Profil setzt `SendHostname=true` (Etikett-Adresse am Router); das kennt iwd erst ab der Hauptversion 1.
+iwd_major="$(pkg_version iwd)"
+iwd_major="${iwd_major%%[!0-9]*}"
+if [ -n "$(pkg_version iwd)" ] && { [ -z "$iwd_major" ] || [ "$iwd_major" -lt 1 ]; }; then
+  fail "iwd $(pkg_version iwd) zu alt: SendHostname im Netzprofil braucht iwd >= 1.0"
+fi
 if ! awk '/^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
           sec == "[General]" && /^[[:space:]]*EnableNetworkConfiguration[[:space:]]*=/ {
             v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v) }

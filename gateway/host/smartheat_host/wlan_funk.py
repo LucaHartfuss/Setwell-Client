@@ -8,6 +8,9 @@ Prozesse, vor dem Start von iwd, geloescht; scheitert das Loeschen, ist das Schl
 Alle Prozessaufrufe laufen ueber einen `Laeufer` (Liste als Argumente, nie eine Shell, `stdin` leer); im Test eine
 Attrappe. Dateien liegen unter einem Arbeitsordner (`/run/smartheat-wlan-priv`), der networkd-Datei und dem iwd-Ordner.
 
+Das Heim-WLAN-Profil sendet den Hostnamen per DHCP (`SendHostname=true`, iwd tut das sonst nicht), damit die Adresse
+vom Geraeteetikett (`http://setwell-p-nnnn/`) am Router bei reinem WLAN aufloest.
+
 Geheimnisse: die Passphrase des Heim-WLANs steht nur im iwd-Profil (0600), der PMK des Hotspots nur in `hostapd.conf`
 (0600). Beides erscheint nie in Argumenten, Log oder Ausnahmetexten; Ausnahmen haben feste Texte, das Log nennt weder
 SSID noch Passwort.
@@ -555,6 +558,7 @@ class FunkAnbindung:
             inhalt = f"[Security]\nPreSharedKey={passwort.lower()}\n"
         else:
             inhalt = f"[Security]\nPassphrase={_iwd_maskiert(passwort)}\n"
+        inhalt += "\n[IPv4]\nSendHostname=true\n"
         if not autoconnect:
             inhalt += "\n[Settings]\nAutoConnect=false\n"
         dateien.schreiben_text(self._iwd / profil_dateiname(ssid), inhalt, modus=dateien.PRIVAT)

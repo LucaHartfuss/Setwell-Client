@@ -559,6 +559,7 @@ IWD = "etc/systemd/system/iwd.service"
      or (r / "etc/systemd/system/network.target.wants/hostapd.service").symlink_to(
          "/usr/lib/systemd/system/hostapd.service"), "hostapd aktiviert"),
     (lambda r: _replace(r / DPKG_STATUS, "Package: iwd\n", "Package: iwd-fremd\n"), "Paket iwd fehlt"),
+    (lambda r: _replace(r / DPKG_STATUS, "Version: 3.8-2\n", "Version: 0.30-1\n"), "iwd 0.30-1 zu alt"),
     (lambda r: _replace(r / DPKG_STATUS, "Package: hostapd\n", "Package: hostapd-fremd\n"), "Paket hostapd fehlt"),
     (lambda r: _replace(r / DPKG_STATUS, "Package: firmware-brcm80211\n", "Package: firmware-fremd\n"),
      "Paket firmware-brcm80211 fehlt"),
@@ -582,7 +583,7 @@ IWD = "etc/systemd/system/iwd.service"
      "WLAN"),
     (lambda r: (r / "etc/systemd/network/02-wlan0.network").write_text(""), "WLAN"),
 ], ids=["iwd-not-enabled", "iwd-masked", "hostapd-enabled", "hostapd-enabled-other-target", "no-iwd-package",
-        "no-hostapd-package", "no-firmware", "no-regdb", "no-dnsmasq-base", "dnsmasq-enabled",
+        "iwd-too-old", "no-hostapd-package", "no-firmware", "no-regdb", "no-dnsmasq-base", "dnsmasq-enabled",
         "no-main-conf", "network-config-off", "main-conf-wrong-section",
         "client-profile", "ap-profile", "rfkill-blocked", "wlan0-network", "wlan-glob", "empty-wlan0-network"])
 def test_wlan_is_set_up_for_iwd_and_hostapd(tmp_path, breakit, problem):
