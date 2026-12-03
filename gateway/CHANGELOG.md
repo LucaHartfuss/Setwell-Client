@@ -1,5 +1,11 @@
 # Changelog SmartHeat-Gateway
 
+## 1.1.0
+
+- Werkzeug `release_lokal.sh`: prüft die Passphrase des Release-Schlüssels vor dem Bau und wiederholt einen
+  gescheiterten Signierschritt bis zu dreimal; Labor-Images können mit `--labor --anker DATEI` einen eigenen
+  Vertrauensanker für einen Labor-Server tragen. Werks- und Kunden-Images bleiben unverändert.
+
 ## 1.0.0
 
 - Eine abgewiesene WLAN-Eingabe (Sitzung abgelaufen, veraltete Seite, unlesbare Eingabe) zeigt im Hotspot die WLAN-Seite
