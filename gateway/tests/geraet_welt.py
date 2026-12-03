@@ -23,18 +23,9 @@ class FakeDevice:
         self.dirty = False
         self.meldungen, self.ergebnisse, self.wuensche, self.aus = [], [], [], []
         self.ergebnis_ok = True
-        self.code_aufrufe = 0  # Aufrufe von anhaengigen_code_erzeugen
-        self.code_fehler_grund = None  # "abgelehnt" | "frist_abgelaufen" | None
-        self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
-        self.uebernahme_code = None  # wie der Geraetekern: kein Code, bis die Geraeteseite einen erzeugen laesst
-        self.code_angenommen = False  # der Server hat den Hash angenommen; ein neuer Code ist erst wieder anhaengig
+        self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa")
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
-
-    @property
-    def code_status(self):
-        """Wie der Geraetekern: (bereit, fehler_grund) in einem Zug; bereit = angenommen und ohne Fehlergrund."""
-        return self.code_angenommen and self.code_fehler_grund is None, self.code_fehler_grund
 
     def konfiguration(self):
         return self.konf
@@ -57,14 +48,6 @@ class FakeDevice:
 
     def meldung(self, key, meldung, *, offen):
         self.meldungen.append((key, meldung, offen))
-
-    def anhaengigen_code_erzeugen(self):
-        self.code_aufrufe += 1
-        self.code_fehler_grund = None
-        self.code_angenommen = False
-        self.uebernahme_code = "ABCDEFGHIJKLMNOP" if self.code_aufrufe == 1 else f"CODE{self.code_aufrufe:012d}"
-        self.identity.claim_code = self.uebernahme_code
-        return self.uebernahme_code
 
     def ergebnis_software(self, version, ok, grund=None):
         self.ergebnisse.append((version, ok, grund))

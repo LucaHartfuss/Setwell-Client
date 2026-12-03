@@ -2,6 +2,14 @@
 
 ## 1.1.0
 
+- Das Werksformat heißt `werk-3` und trägt den Übernahme-Hash; `werk-2` wird abgelehnt. Ein Update von 1.0.0 auf 1.1.0 geht
+  deshalb nur per Neubespielen, nicht per RAUC-Update: das Gerät liefe sonst ohne Hotspot und ohne LAN-Anmeldung weiter.
+- Die Übernahme läuft per Code auf dem Etikett. Das Gateway meldet Seriennummer und Hash in `register` und verschiebt die
+  Registrierung, solange der Hash fehlt.
+- Die Geräteseite kennt keinen Code mehr: kein Knopf „Code anzeigen“ und kein `POST /code`; der Befehl `new_claim_code`
+  wird abgelehnt.
+- Die LED-Muster `code_sichtbar`, `uebernahme_bereit` und `uebernahme_fehler` entfallen, ebenso die Wiederöffnung des
+  Hotspots nach einem Übernahme-Fehler.
 - Werkzeug `release_lokal.sh`: prüft die Passphrase des Release-Schlüssels vor dem Bau und wiederholt einen
   gescheiterten Signierschritt bis zu dreimal; Labor-Images können mit `--labor --anker DATEI` einen eigenen
   Vertrauensanker für einen Labor-Server tragen. Werks- und Kunden-Images bleiben unverändert.

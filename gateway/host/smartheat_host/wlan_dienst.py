@@ -139,7 +139,6 @@ class Dienst:
         eingabe = wlan.Eingabe(
             sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),
             profil_gespeichert=self._profil_gespeichert(), uebernommen=self._uebernommen(), probestart=self._probestart(),
-            uebernahme_fehler=self._uebergabe.uebernahme_fehler_abholen() is not None,
             versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
         self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
         if self._uebergabe.entscheidung_melden(entscheidung) and self._uebernommen_ausdruecklich():

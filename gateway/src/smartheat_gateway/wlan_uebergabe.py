@@ -24,8 +24,6 @@ ART_SCAN = "scan"
 ART_ZUSTAND = "zustand"
 ART_SPEICHERN = "speichern"
 ART_VERBINDEN = "verbinden"
-ART_UEBERNAHME_FEHLER = "uebernahme_fehler"
-UEBERNAHME_GRUENDE = ("abgelehnt", "frist_abgelaufen")
 
 ANTWORT_MAX_BYTES = 64 * 1024  # 50 SSIDs zu je 32 Byte passen mit grosser Reserve
 FRIST_KURZ_S = 5.0  # Verbindung, Senden und Antwort zusammen; der Host antwortet auf diese Arten sofort
@@ -34,7 +32,7 @@ FRIST_ZUSTAND_S = 2.0  # nur den Zustand lesen: der Host antwortet sofort, die S
 # Frist je Art. `verbinden` kehrt sofort zurueck (der Versuch laeuft danach im Host, bis ~90 s, und waehrenddessen bedient
 # er den Socket nicht): eine lange Frist dort liesse die Seite haengen, statt `host_nicht_erreichbar` zu zeigen.
 FRISTEN_S = {ART_SCAN: FRIST_SCAN_S, ART_ZUSTAND: FRIST_ZUSTAND_S, ART_SPEICHERN: FRIST_KURZ_S,
-             ART_VERBINDEN: FRIST_KURZ_S, ART_UEBERNAHME_FEHLER: FRIST_KURZ_S}
+             ART_VERBINDEN: FRIST_KURZ_S}
 HOST_NICHT_ERREICHBAR = "host_nicht_erreichbar"
 _GRUND_MAX = 64
 
@@ -119,12 +117,6 @@ class WlanUebergabe:
     def verbinden(self) -> Ergebnis:
         """Den gemerkten Kandidaten verwenden."""
         return self._anfrage({"art": ART_VERBINDEN})
-
-    def uebernahme_fehler(self, grund: str) -> Ergebnis:
-        """Meldet den Fehler der Uebernahme (`abgelehnt`, `frist_abgelaufen`) an die Zeitsteuerung des Hotspots."""
-        if grund not in UEBERNAHME_GRUENDE:
-            return Ergebnis(False, "grund_ungueltig", LEERER_ZUSTAND)
-        return self._anfrage({"art": ART_UEBERNAHME_FEHLER, "grund": grund})
 
     def _anfrage(self, inhalt: dict) -> Ergebnis:
         try:

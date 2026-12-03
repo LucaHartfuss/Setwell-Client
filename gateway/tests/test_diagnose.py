@@ -1,5 +1,5 @@
 """Diagnoseseite auf dem Geraetekern - Zustand statt Uebernahmestatus, Hinweise, eigene Meldungen,
-abgelehnte Konfiguration, Code nur solange nicht eingerichtet und nach der Anforderung der Seite. Schutz gegen DNS-Rebinding und
+abgelehnte Konfiguration, nie ein Uebernahme-Code. Schutz gegen DNS-Rebinding und
 fremde Clients. Die Seite verlangt eine Sitzung (Anmeldung: test_anmeldung.py); die Tests hier fragen mit einer
 gueltigen Sitzung (COOKIE), der Gesundheitsserver braucht keine."""
 import contextlib
@@ -38,7 +38,7 @@ COOKIE = f"shg_sitzung={ZUGANG.sitzungen.neu()}"
 SNAPSHOT = {
     "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
     "versionen": {"gateway": "0.6.0"}, "server_ok": True, "laufzeit": None, "zigbee_stick": True, "host": {},
-    "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None, "code": "ABCDEFGHJKLM",
+    "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
 }
 
 
@@ -68,25 +68,17 @@ def test_every_state_has_a_text():
     assert set(ZUSTAND_TEXTE) == set(wire.ZUSTAENDE)
 
 
-def test_html_shows_device_id_and_code_only_while_not_set_up():
+def test_the_page_has_no_script_no_link_no_qr_code_and_no_device_id():
+    """Ohne Hersteller-Anmeldung und WLAN-Wahl hat die Seite weder Link noch QR-Bild; ein Code und die Geraete-ID
+    stehen nie darauf."""
     page = render_html(SNAPSHOT)
-    assert "ABCDEFGHJKLM" in page and "shg-abcdefghijklmnop" in page and "<script" not in page
-    eingerichtet = render_html({**SNAPSHOT, "eingerichtet": True, "zustand": "regelt", "code": None})
-    assert "ABCDEFGHJKLM" not in eingerichtet
-
-
-def test_the_page_has_no_qr_code_and_no_portal_link_with_the_code():
-    """Kein Portal-Link mit Code. Weder ein Link (`href`, `claim?`) noch ein QR-Bild (svg) enthaelt den Code,
-    auch nicht bei offenem Fenster; der QR-Code der Hersteller-Anmeldung gehoert nur zu dessen Abschnitt."""
-    page = render_html(SNAPSHOT)
-    assert "ABCDEFGHJKLM" in page  # als Text, zum Abtippen im Portal
-    assert "claim?" not in page and "href" not in page and "<svg" not in page and "<img" not in page
-    assert page.count("ABCDEFGHJKLM") == 1
+    assert "<script" not in page and "href" not in page and "<svg" not in page and "<img" not in page
+    assert "shg-abcdefghijklmnop" not in page and "claim code" not in page.lower()
 
 
 @pytest.mark.parametrize("zustand", ["gesperrt", "update_noetig"])
 def test_blocking_states_are_explained_on_the_page(zustand):
-    page = render_html({**SNAPSHOT, "zustand": zustand, "code": None}, "de")
+    page = render_html({**SNAPSHOT, "zustand": zustand}, "de")
     assert ZUSTAND_TEXTE[zustand] in page and lokale_texte.gruppe("en", "zustand")[zustand] not in page
 
 
@@ -95,7 +87,7 @@ def _hinweis(key, **felder):
 
 
 def test_page_lists_hints_own_messages_and_a_rejected_configuration():
-    data = {**SNAPSHOT, "eingerichtet": True, "zustand": "regelt", "code": None,
+    data = {**SNAPSHOT, "eingerichtet": True, "zustand": "regelt",
             "hinweise": [_hinweis("geraet_doppelt")],
             "meldungen": [{"key": "wunsch_begrenzt", "text": "Wunsch auf 26 °C begrenzt"}],
             "konfiguration_abgelehnt": {"code": "meldung.konfiguration_abgelehnt", "params": {"grund": "<heute>"},
@@ -131,58 +123,24 @@ def test_healthz_and_page_over_http():
         assert health == {"server_ok": True, "runtime_status": None, "zustand": "nicht_uebernommen"}
         response = abrufen("/")
         page = response.read().decode()
-        assert "shg-abcdefghijklmnop" in page and 'http-equiv="refresh"' in page
+        assert "shg-abcdefghijklmnop" not in page and 'http-equiv="refresh"' in page
         assert response.headers["Cache-Control"] == "no-store"
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_the_code_is_on_the_page_only_while_not_claimed(geraet):
-    """Auch bei offenem Code-Fenster (nach der Anforderung der Seite) zeigt die Seite den Code nur an einem nicht uebernommenen
-    Geraet; ohne Fenster nie (test_geraet_host_code.py)."""
-    sicht = geraet.device
-    geraet.code_fenster_bis = geraet._clock() + 100.0
-    for anzeige, code in (
-        (None, False),  # startet: noch keine Anzeige
-        (_anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False), True),
-        (_anzeige("keine_verbindung", server_ok=False, device_state="nicht_uebernommen", eingerichtet=False), True),
-        (_anzeige("wartet_auf_einrichtung", eingerichtet=False), False),  # uebernommen: Code nutzlos (F1)
-        (_anzeige("keine_verbindung", server_ok=False, eingerichtet=False), False),  # uebernommen
-        (_anzeige("gesperrt", device_state="gesperrt", eingerichtet=False), False),
-        (_anzeige("gesperrt", device_state="nicht_uebernommen", eingerichtet=False), False),  # Sperre nur im Speicher
-        (_anzeige("startet", device_state="nicht_uebernommen", eingerichtet=False), False),
-        (_anzeige("regelt"), False),
-    ):
-        geraet.letzte_anzeige = anzeige
-        data = seite(geraet, sicht)
-        assert (data["code"] == sicht.identity.claim_code) is code, anzeige
-        if not code:
-            assert sicht.identity.claim_code not in render_html(data)
-
-
-def test_without_an_open_window_the_page_shows_neither_code_nor_device_id(geraet):
-    geraet.letzte_anzeige = _anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False)
-    geraet.code_fenster_bis = None
-    data = seite(geraet, geraet.device)
-    assert data["code"] is None and data["geraet"] is None
-    page = render_html(data)
-    assert geraet.device.identity.claim_code not in page and geraet.device.identity.device_id not in page
-    geraet.code_fenster_bis = geraet._clock() - 0.001  # abgelaufen
-    assert seite(geraet, geraet.device)["code"] is None
-
-
 def test_the_page_extract_takes_only_known_host_fields(geraet):
     geraet.letzte_anzeige = _anzeige()
-    data = seite(geraet, geraet.device)
+    data = seite(geraet)
     assert data["host"] == {"netz": True, "dns": True, "zeit_synchron": False}
     assert "test-wlan-secret" not in json.dumps(data)
 
 
 def test_without_a_device_the_page_still_renders(geraet):
     geraet.device = None
-    data = seite(geraet, None)
-    assert data["zustand"] == "startet" and data["code"] is None
+    data = seite(geraet)
+    assert data["zustand"] == "startet"
     assert "SmartHeat-Gateway" in render_html(data)
 
 
@@ -218,8 +176,7 @@ def test_docker_bridge_and_zone_scoped_clients_are_local():
 
 def test_foreign_client_gets_403_without_content_on_every_route(monkeypatch):
     monkeypatch.setattr(diagnostics, "client_allowed", lambda address: False)
-    server = start_server(0, lambda: {"server_ok": True, "laufzeit": "regelt", "uebernommen": False, "code": "ABCDEFGHJKLM"},
-                          zugang=ZUGANG)
+    server = start_server(0, lambda: {"server_ok": True, "laufzeit": "regelt", "uebernommen": False}, zugang=ZUGANG)
     port = server.server_address[1]
     try:
         for path in ("/", "/healthz", "/unbekannt"):
@@ -237,11 +194,9 @@ def test_dns_rebinding_host_is_refused_on_every_route(path):
     try:
         status, body, headers = _get(port, path, f"evil.example:{port}")
         assert status == 403 and body == b"" and headers["Cache-Control"] == "no-store"
-        assert b"ABCDEFGHJKLM" not in body
         for host in (f"192.168.2.40:{port}", f"[::1]:{port}", "localhost", f"SHG.lan:{port}"):
             status, body, _ = _get(port, path, host)
             assert status == 200, host
-        assert path != "/" or b"ABCDEFGHJKLM" in _get(port, "/", "192.168.2.40")[1]
     finally:
         server.shutdown()
         server.server_close()
@@ -404,12 +359,12 @@ def _anfrage(port: int, method: str, path: str, body: bytes | None = None, timeo
     ("POST", b'{"zustand": "regelt"}'), ("PUT", b'{"zustand": "regelt"}'), ("DELETE", None),
     ("PATCH", b'{"zustand": "regelt"}'), ("HEAD", None), ("OPTIONS", None)])
 def test_other_methods_than_get_are_not_executed(lan_server, method, body, path):
-    """POST, PUT, DELETE, PATCH, HEAD und OPTIONS: 501 ohne Zustandslesen und ohne den Uebernahme-Code; derselbe Pfad
+    """POST, PUT, DELETE, PATCH, HEAD und OPTIONS: 501 ohne Zustandslesen und ohne die Geraete-ID; derselbe Pfad
     mit GET antwortet 200 und liest den Zustand (Gegenprobe: vorher war nichts gelesen)."""
     assert lan_server.calls == []
     status, antwort = _anfrage(lan_server.port, method, path, body)
-    assert status == 501
-    assert b"ABCDEFGHJKLM" not in antwort and b"shg-abcdefghijklmnop" not in antwort
+    assert status == (404 if method == "POST" and path != "/" else 501)  # ein unbekannter POST-Pfad ist 404
+    assert b"shg-abcdefghijklmnop" not in antwort
     assert lan_server.calls == []
     assert _anfrage(lan_server.port, "GET", path)[0] == 200
     assert lan_server.calls == [1]
@@ -580,23 +535,22 @@ def test_the_health_server_serves_nothing_but_healthz(server_mit_grenzen, path):
     assert _anfrage(health.port, "GET", path) == (404, b"")
 
 
-def test_code_und_geraete_id_kommen_nie_ohne_sitzung(geraet):
-    """S-2, S-13: auch bei offenem Code-Fenster an einem nicht uebernommenen Geraet liefert der Server Code und
-    Geraete-ID nur mit Sitzung - nie auf der Anmeldeseite, nie in einer Weiterleitung, nie auf /healthz."""
+def test_geraete_id_kommt_nie_in_eine_antwort_und_kein_code_entsteht(geraet):
+    """S-2, S-13: auch an einem nicht uebernommenen Geraet steht die Geraete-ID in keiner Antwort - nicht auf der
+    Anmeldeseite, nicht in einer Weiterleitung, nicht auf /healthz, auch mit Sitzung nicht; einen Code gibt es nicht."""
     geraet.letzte_anzeige = _anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False)
-    geraet.code_fenster_bis = geraet._clock() + 100.0
-    code, kennung = geraet.device.identity.claim_code, geraet.device.identity.device_id
-    assert seite(geraet, geraet.device)["code"] == code  # das Fenster ist offen
-    server = start_server(0, lambda: seite(geraet, geraet.device), zugang=ZUGANG)
+    kennung = geraet.device.identity.device_id
+    assert not {"code", "geraet", "code_hinweis"} & set(seite(geraet))
+    server = start_server(0, lambda: seite(geraet), zugang=ZUGANG)
     port = server.server_address[1]
     try:
         for pfad in ("/", "/healthz", "/anmelden", "/x"):
             status, koerper, kopf = _anfrage_ohne_sitzung(port, pfad)
             text = koerper + str(kopf).encode()
-            assert code.encode() not in text and kennung.encode() not in text, pfad
+            assert kennung.encode() not in text, pfad
         assert _anfrage_ohne_sitzung(port, "/")[0] == 303
         mit = _anfrage(port, "GET", "/")
-        assert mit[0] == 200 and code.encode() in mit[1] and kennung.encode() in mit[1]
+        assert mit[0] == 200 and kennung.encode() not in mit[1]
     finally:
         server.shutdown()
         server.server_close()
@@ -724,7 +678,7 @@ def test_a_flood_of_connections_with_huge_headers_keeps_the_memory_of_the_proces
 # --- Sprache der Seite: Accept-Language waehlt nur de oder en, der Kopf wird nie ausgegeben ---
 
 LANG_RE = re.compile(r'<html lang="(de|en)">')
-VOLL = {**SNAPSHOT, "eingerichtet": True, "zustand": "regelt", "code": None, "seriennummer": "SHG-0001",
+VOLL = {**SNAPSHOT, "eingerichtet": True, "zustand": "regelt", "seriennummer": "SHG-0001",
         "host": {"netz": True, "dns": False, "zeit_synchron": None}, "laufzeit": "ok",
         "hinweise": [_hinweis("gesperrt")], "meldungen": [{"key": "b", "text": "Meldungstext"}],
         "konfiguration_abgelehnt": {"code": "meldung.konfiguration_abgelehnt", "params": {"grund": "g"}, "stufe": "rot"}}
@@ -770,8 +724,6 @@ def test_jeder_zustand_und_jedes_anmeldeergebnis_hat_einen_text_in_beiden_sprach
     for sprache in ("de", "en"):
         assert set(lokale_texte.gruppe(sprache, "zustand")) == set(wire.ZUSTAENDE)
         assert set(lokale_texte.gruppe(sprache, "anmeldung")) == {"falsch", "gesperrt", "belegt", "kein_werk"}
-        assert set(lokale_texte.gruppe(sprache, "code_hinweis")) == {"keine_verbindung", "uebernommen"}
-
 
 def _gerippe(page: str) -> list[str]:
     """Nur die Tags in Reihenfolge, ohne Text und ohne den Wert von lang."""
@@ -779,14 +731,13 @@ def _gerippe(page: str) -> list[str]:
 
 
 def test_de_und_en_zeigen_dieselben_angaben_in_derselben_Gestalt():
-    """Keine neue Angabe auf der Seite: gleiche Tags, gleiche Werte (Seriennummer, Code, Geraete-ID), nur die Sprache."""
-    for data in (VOLL, SNAPSHOT, {**SNAPSHOT, "code": None, "code_hinweis": "uebernommen"},
-                 {**SNAPSHOT, "code": None, "code_hinweis": "keine_verbindung", "zustand": "keine_verbindung"}):
+    """Keine neue Angabe auf der Seite: gleiche Tags, gleiche Werte (Seriennummer, Geraete-ID), nur die Sprache."""
+    for data in (VOLL, SNAPSHOT, {**SNAPSHOT, "zustand": "keine_verbindung"}):
         de, en = render_html(data, "de"), render_html(data, "en")
         assert _gerippe(de) == _gerippe(en)
         assert LANG_RE.search(de).group(1) == "de" and LANG_RE.search(en).group(1) == "en"
         assert de != en
-        for wert in ("ABCDEFGHJKLM", "shg-abcdefghijklmnop", "SHG-0001"):
+        for wert in ("shg-abcdefghijklmnop", "SHG-0001"):
             assert (wert in de) == (wert in en) and de.count(wert) == en.count(wert)
         for text in ("Hinweistext", "Meldungstext", "Ablehnungstext"):
             assert (text in de) == (text in en)
@@ -849,10 +800,9 @@ def test_der_sprachkopf_wird_nie_ausgegeben(lan_server, fremd):
     assert "Accept-Language" not in page
 
 
-# --- Hinweis auf das uebernehmende Konto: dauerhaft, nicht nur im Fenster nach "Code anzeigen" ---
+# --- Hinweis auf das uebernehmende Konto: dauerhaft ---
 
-def test_die_seite_zeigt_uebernommen_und_die_maske_dauerhaft_ohne_offenes_fenster(geraet):
-    geraet.code_fenster_bis = None
+def test_die_seite_zeigt_uebernommen_und_die_maske_dauerhaft(geraet):
     stande = (
         (_anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False), False),
         (_anzeige("wartet_auf_einrichtung", eingerichtet=False, konto_hinweis="a***@e***.com"), True),
@@ -861,37 +811,37 @@ def test_die_seite_zeigt_uebernommen_und_die_maske_dauerhaft_ohne_offenes_fenste
     )
     for anzeige, uebernommen in stande:
         geraet.letzte_anzeige = anzeige
-        seite_de = render_html(seite(geraet, geraet.device), "de")
+        seite_de = render_html(seite(geraet), "de")
         assert ("übernommen · a***@e***.com" in seite_de) is uebernommen, anzeige.zustand
-        assert ("claimed · a***@e***.com" in render_html(seite(geraet, geraet.device), "en")) is uebernommen
+        assert ("claimed · a***@e***.com" in render_html(seite(geraet), "en")) is uebernommen
 
 
 def test_die_seite_vor_der_uebernahme_und_ohne_anzeige_zeigt_keine_uebernahme(geraet):
     geraet.letzte_anzeige = None
-    assert "übernommen" not in render_html(seite(geraet, geraet.device), "de")
+    assert "übernommen" not in render_html(seite(geraet), "de")
     geraet.letzte_anzeige = _anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False)
-    data = seite(geraet, geraet.device)
+    data = seite(geraet)
     assert data["konto_hinweis"] is None and data["device_state"] == "nicht_uebernommen"
     assert "übernommen" not in render_html(data, "de").replace(ZUSTAND_TEXTE["nicht_uebernommen"], "")
 
 
 def test_uebernommen_ohne_hinweis_zeigt_nur_uebernommen(geraet):
     geraet.letzte_anzeige = _anzeige("regelt")
-    seite_de = render_html(seite(geraet, geraet.device), "de")
+    seite_de = render_html(seite(geraet), "de")
     assert "<td>übernommen</td>" in seite_de and "·" not in seite_de
-    assert "<td>claimed</td>" in render_html(seite(geraet, geraet.device), "en")
+    assert "<td>claimed</td>" in render_html(seite(geraet), "en")
 
 
 def test_nach_der_freigabe_zeigt_die_seite_keinen_hinweis_mehr(geraet):
     geraet.letzte_anzeige = _anzeige("regelt", konto_hinweis="a***@e***.com")
-    assert "a***@e***.com" in render_html(seite(geraet, geraet.device), "de")
+    assert "a***@e***.com" in render_html(seite(geraet), "de")
     geraet.letzte_anzeige = _anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False)
-    assert "a***@e***.com" not in render_html(seite(geraet, geraet.device), "de")
+    assert "a***@e***.com" not in render_html(seite(geraet), "de")
 
 
 def test_der_hinweis_wird_wie_jedes_feld_maskiert_und_ist_nicht_im_diagnostics_auszug(geraet):
     geraet.letzte_anzeige = _anzeige("regelt", konto_hinweis='a***@<b onload="x">***.com')
-    page = render_html(seite(geraet, geraet.device), "de")
+    page = render_html(seite(geraet), "de")
     assert "<b onload" not in page and "&lt;b onload=&quot;x&quot;&gt;" in page
     assert "konto_hinweis" not in geraet.snapshot()
 

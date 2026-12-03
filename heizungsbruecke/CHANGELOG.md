@@ -3,6 +3,13 @@
 Wird im Update-Dialog des Supervisors angezeigt. Pro Version ein Abschnitt `## X.Y.Z`; der
 Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Release.
 
+## 2.1.1
+
+- Gerätekern (gemeinsam mit dem Gateway): Das Gateway übernimmt per Etikett. Es meldet bei der Anmeldung Seriennummer
+  und Übernahme-Hash aus dem Werk und erzeugt selbst keinen Code; der verzögerte Code der Geräteseite und `code_status`
+  aus 2.1.0 entfallen. Am Add-on ändert sich nichts: der Übernahme-Code entsteht wie bisher, wenn die Einrichtung ihn
+  anfordert.
+
 ## 2.1.0
 
 - Der Gerätekern meldet „Code bereit zur Übernahme“ (`code_status`) nur für einen Code, den die Geräteseite gezeigt hat;

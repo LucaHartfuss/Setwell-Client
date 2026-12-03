@@ -11,7 +11,9 @@ from smartheat_gateway import anmeldung
 from smartheat_host import werk
 
 PASSWORT = "Testpasswort-12345"  # erfunden, nur fuer diese Tests
-ARGS = ["--seriennummer", "P-0001", "--hostname", "setwell-p-0001", "--bespielt", "2026-11-24"]
+UEBERNAHME_HASH = "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"  # erfundener Testvektor
+ARGS = ["--seriennummer", "P-0001", "--hostname", "setwell-p-0001", "--bespielt", "2026-11-24",
+        "--uebernahme-hash", UEBERNAHME_HASH]
 
 
 def _eingabe(*antworten):
@@ -40,9 +42,38 @@ def test_datei_traegt_den_pmk_des_hotspots_aus_passwort_und_ssid(tmp_path):
     ziel = tmp_path / "werk.json"
     assert _lauf(ziel) == 0
     daten = werk.lesen(ziel)
-    assert daten["format"] == "smartheat-werk-2"
+    assert daten["format"] == "smartheat-werk-3"
     assert base64.b64decode(daten["pmk"]) == hashlib.pbkdf2_hmac("sha1", PASSWORT.encode(), b"Setwell-0001", 4096, 32)
     assert PASSWORT not in ziel.read_text()
+
+
+def test_datei_traegt_den_uebernahme_hash_und_der_leser_gibt_ihn_zurueck(tmp_path):
+    ziel = tmp_path / "werk.json"
+    assert _lauf(ziel) == 0
+    assert werk.lesen(ziel)["uebernahme_hash"] == UEBERNAHME_HASH
+
+
+def test_ohne_uebernahme_hash_kein_lauf_und_keine_datei(tmp_path, capsys):
+    ziel = tmp_path / "werk.json"
+    args = [a for a in ARGS if a not in ("--uebernahme-hash", UEBERNAHME_HASH)]
+    with pytest.raises(SystemExit) as fehler:
+        _lauf(ziel, args=args)
+    assert fehler.value.code == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("wert", [
+    UEBERNAHME_HASH.upper(), UEBERNAHME_HASH[:-1], UEBERNAHME_HASH + "0", "", "g" * 64, " " + UEBERNAHME_HASH[1:],
+    UEBERNAHME_HASH + "\n",
+], ids=["gross", "63", "65", "leer", "kein-hex", "leerzeichen", "zeilenende"])
+def test_falscher_uebernahme_hash_ohne_datei_und_ohne_den_wert_in_der_meldung(tmp_path, capsys, wert):
+    ziel = tmp_path / "werk.json"
+    args = [*ARGS, "--uebernahme-hash", wert]  # argparse nimmt den letzten Wert
+    assert _lauf(ziel, args=args) == 2
+    assert list(tmp_path.iterdir()) == []
+    ausgabe = capsys.readouterr()
+    assert "uebernahme_hash" in ausgabe.err
+    assert wert.strip() not in ausgabe.out + ausgabe.err or wert.strip() == ""
 
 
 def test_datei_hat_modus_0600_und_kein_temp_rest(tmp_path):
@@ -61,7 +92,7 @@ def test_salz_ist_je_aufruf_neu(tmp_path):
 
 def test_bespielt_standard_ist_heute(tmp_path):
     ziel = tmp_path / "werk.json"
-    args = ["--seriennummer", "P-0001", "--hostname", "setwell-p-0001"]
+    args = ["--seriennummer", "P-0001", "--hostname", "setwell-p-0001", "--uebernahme-hash", UEBERNAHME_HASH]
     assert _lauf(ziel, args=args) == 0
     assert werk.lesen(ziel)["bespielt"] == werk_erzeugen.date.today().isoformat()
 
@@ -114,7 +145,8 @@ def test_passwort_nur_aus_druckbaren_ascii_zeichen(tmp_path, passwort):
 @pytest.mark.parametrize("nummer", ["SHG-0001", "P-12", "P0001"])
 def test_seriennummer_ohne_ssid_ohne_datei(tmp_path, nummer):
     ziel = tmp_path / "werk.json"
-    assert _lauf(ziel, args=["--seriennummer", nummer, "--hostname", "setwell-x"]) == 2
+    assert _lauf(ziel, args=["--seriennummer", nummer, "--hostname", "setwell-x",
+                             "--uebernahme-hash", UEBERNAHME_HASH]) == 2
     assert list(tmp_path.iterdir()) == []
 
 

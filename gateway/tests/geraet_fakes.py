@@ -31,8 +31,9 @@ def werk_ablegen(host_dir: Path, seriennummer: str = "SHG-0001", **felder) -> No
     passwort = {"verfahren": "scrypt", "n": anmeldung.SCRYPT_N, "r": anmeldung.SCRYPT_R, "p": anmeldung.SCRYPT_P,
                 "salz": base64.b64encode(bytes(anmeldung.SALZ_BYTES)).decode(),
                 "hash": base64.b64encode(bytes(anmeldung.HASH_BYTES)).decode()}
-    werk = {"format": "smartheat-werk-2", "seriennummer": seriennummer, "hostname": "smartheat-0001",
-            "passwort": passwort, "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"} | felder
+    werk = {"format": "smartheat-werk-3", "seriennummer": seriennummer, "hostname": "smartheat-0001",
+            "passwort": passwort, "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
+            "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"} | felder
     (host_dir / anmeldung.WERK_DATEI).write_text(json.dumps(werk))
 
 
@@ -94,9 +95,7 @@ class FakeDeviceSicht:
 
     def __init__(self, konf: dict | None, bedienung: dict | None = None, dirty: bool = False) -> None:
         self.konf, self.bed, self.dirty = konf, bedienung, dirty
-        self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa", claim_code="ABCDEFGHIJKLMNOP")
-        self.uebernahme_code = "ABCDEFGHIJKLMNOP"
-        self.code_fehler_grund = None
+        self.identity = SimpleNamespace(device_id="shg-aaaaaaaaaaaaaaaa")
         self.documents = SimpleNamespace(
             aktuell=lambda art: SimpleNamespace(dirty=self.dirty) if self.bed is not None else None)
         self.wuensche: list = []

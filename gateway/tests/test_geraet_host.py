@@ -152,6 +152,24 @@ def test_without_a_valid_factory_file_the_gateway_has_no_hello_fields(welt, zust
     assert welt.host.hello_felder() == {}
 
 
+def test_the_gateway_registers_serial_number_and_hash_from_the_factory_file(welt):
+    werk_ablegen(welt.host_dir, "P-0003")
+    assert welt.host.register_felder() == {
+        "seriennummer": "P-0003",
+        "claim_code_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"}
+    assert welt.host.code_am_geraet is False
+
+
+@pytest.mark.parametrize("zustand", ["fehlt", "ungueltig", "zusatzfeld"])
+def test_without_a_valid_factory_file_the_gateway_has_no_register_fields(welt, zustand):
+    if zustand == "ungueltig":
+        welt.host_dir.mkdir(parents=True, exist_ok=True)
+        (welt.host_dir / anmeldung.WERK_DATEI).write_text("kein json")
+    elif zustand == "zusatzfeld":
+        werk_ablegen(welt.host_dir, pilot="x")
+    assert welt.host.register_felder() == {}
+
+
 def test_status_and_room_stay_in_the_process(welt):
     welt.host.status_sink.publish({"schema": 2, "status": "regelt"})
     welt.host.raum_merken(1, {"ist": 20.0, "soll": 21.0, "soll_quelle": "portal", "ts": "t"})
@@ -663,7 +681,7 @@ def test_a_persistently_failing_led_write_is_logged_once_per_error_type_and_on_r
     einen ERROR und bei der Erholung eine INFO (nur Typnamen, Regel 6)."""
     fehler: list[Exception] = [OSError("platte voll")]
 
-    def update(zustand, code_fenster=False, **felder):
+    def update(zustand, *, uebernommen=True):
         if fehler:
             raise fehler[0]
 

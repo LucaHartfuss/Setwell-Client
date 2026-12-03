@@ -2,16 +2,15 @@
 alle 10 s. Alles ausser /anmelden verlangt eine Sitzung (anmeldung.py), auch /healthz
 auf diesem Port; der Gesundheitsserver (nur_health, nur Loopback des Hosts) bleibt ohne Sitzung. Kein Server-Banner,
 keine Version. Zeigt den Zustand des Geraetekerns (wie die LED), die Seriennummer, Hinweise des Dienstes
-(Befehl hinweis), eigene Meldungen (Wunsch begrenzt, Soll-Quelle aus), eine abgelehnte Konfiguration und, solange das
-Gateway nicht uebernommen ist (Anzeige.code_zeigen) und nach dem Druck auf "Code anzeigen" das Code-Fenster (15 min) offen
-ist, Geraete-ID und Uebernahme-Code (kein QR-Code und kein Portal-Link mit dem Code) - nur lokal; sonst nach einem Druck den
-Hinweis "keine Verbindung" bzw. "uebernommen". Dauerhaft, auch ohne Fenster, zeigt die Tabelle im Stand uebernommen die Zeile "uebernommen" und
-die Maske der Adresse des Kontos (`a***@e***.com`, nie die volle Adresse), solange das Geraet eine hat.
+(Befehl hinweis), eigene Meldungen (Wunsch begrenzt, Soll-Quelle aus) und eine abgelehnte Konfiguration. Einen
+Uebernahme-Code gibt es am Gateway nicht: die Uebernahme laeuft ueber den Etikett-Code im Portal. Die Tabelle zeigt im Stand
+uebernommen die Zeile "uebernommen" und die Maske der Adresse des Kontos (`a***@e***.com`, nie die volle Adresse), solange
+das Geraet eine hat.
 Bei offener Anmeldung beim Hersteller (`anmeldung`) zeigt die Seite hinter der Sitzung den Abschnitt "Anmelden beim Hersteller"
 mit der Adresse als Link und als QR-Code (Inline-SVG; geheimer state; nur in dieser Antwort, nie im Zustand, in
 diagnostics oder im Log).
 Die festen Texte stehen in lokale_texte.json (de, en); Accept-Language waehlt nur zwischen den beiden (sonst en) und wird nie ausgegeben.
-Formulare hinter der Anmeldung (POST /code): Sitzung, CSRF-Token der Sitzung (verstecktes Feld) und ein passender Origin sind
+Formulare hinter der Anmeldung (die WLAN-Wahl; jeder andere POST-Pfad ist unbekannt, 404): Sitzung, CSRF-Token der Sitzung (verstecktes Feld) und ein passender Origin sind
 Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit form-action und frame-ancestors.
 Die WLAN-Wahl (GET und POST /wlan, Text je Grund des Hosts) gibt es nur hinter der Anmeldung und nur fuer einen Client im
 Hotspot-Netz des Geraets (sonst 404, auch der Link auf der Startseite fehlt); das Passwort geht nur an den Host und
@@ -21,13 +20,13 @@ Sitzung diese mit der Seite selbst (200 mit Set-Cookie), nie per Umleitung auf s
 Captive-Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis und legte je Runde eine Sitzung an.
 GET /anmelden leitet dort ohne Sitzung auf /. Die Umleitungen der Erkennungsabfragen zaehlt das Journal (eine Zeile je
 Minute, ohne Adresse, Host-Header und Pfad).
-Den Uebernahmestand meldet der Server (claim_state, new_claim_code); bis dahin gilt der Stand des Bootstraps. /healthz
+Den Uebernahmestand meldet der Server (claim_state); bis dahin gilt der Stand des Bootstraps. /healthz
 fuer den Updater.
 
 Schutz gegen DNS-Rebinding: jede Route antwortet nur, wenn der Host-Header eine IP-Adresse, `localhost`, der Hostname
 aus werk.json oder ein Name aus SHG_DIAG_HOSTNAMES (kommagetrennt) ist; sonst 403 ohne Inhalt, auch mit gueltiger Sitzung. Sonst koennte eine fremde Webseite ueber einen auf
-die LAN-Adresse umgebogenen Namen den Uebernahme-Code im Browser eines Besuchers lesen. Der Befehl `diagnostics`
-liefert geraet_host.snapshot() OHNE Uebernahme-Code."""
+die LAN-Adresse umgebogenen Namen den Zustand des Geraets im Browser eines Besuchers lesen. Der Befehl `diagnostics`
+liefert geraet_host.snapshot()."""
 import contextlib
 import html
 import ipaddress
@@ -82,15 +81,11 @@ VERBINDUNG_MAX_S = 90
 UMLEITUNG = f"http://{ipaddress.ip_interface(HOTSPOT_ADRESSE).ip}/"
 
 
-def seite(geraet, device) -> dict:
-    """Auszug fuer die lokale Seite: geraet_host.snapshot() plus Geraete-ID und Uebernahme-Code (nur hier, nur im LAN,
-    nur solange das Geraet nicht uebernommen ist und das Code-Fenster nach dem Druck auf "Code anzeigen" offen ist, S-2)
-    und der Hinweis der letzten Anforderung ohne Code (code_hinweis: keine_verbindung, uebernommen)."""
+def seite(geraet) -> dict:
+    """Auszug fuer die lokale Seite: geraet_host.snapshot() plus Uebernahmestand und Kontomaske der letzten Anzeige.
+    Ein Uebernahme-Code entsteht am Gateway nicht und steht nie in diesem Auszug."""
     data = geraet.snapshot()
-    sichtbar = geraet.code_sichtbar()
-    data["code"] = device.uebernahme_code if device is not None and sichtbar else None
-    data["geraet"] = device.identity.device_id if device is not None and sichtbar else None
-    data["code_hinweis"] = geraet.code_hinweis()
+    data.pop("geraet", None)  # die Geraete-ID gehoert nur in die Antwort auf `diagnostics`, nie auf die lokale Seite
     anzeige = geraet.letzte_anzeige
     data["device_state"] = anzeige.device_state if anzeige is not None else None
     data["konto_hinweis"] = anzeige.konto_hinweis if anzeige is not None and anzeige.device_state == "uebernommen" else None
@@ -232,21 +227,6 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         grund = (abgelehnt.get("params") or {}).get("grund")
         satz = hinweis_texte["konfiguration_abgelehnt"] + (f" ({t['label.ablehnung_code']}: {grund})" if grund else "")
         ablehnung = f"<h2>{html.escape(t['abschnitt.abgelehnt'])}</h2><p>{html.escape(satz)}</p>"
-    claim = ""
-    uebernehmen = html.escape(t["abschnitt.uebernehmen"])
-    code_hinweise = lokale_texte.gruppe(sprache, "code_hinweis")
-    if data.get("code"):
-        code = html.escape(data["code"])
-        claim = (f"<p>{html.escape(t['label.geraet'])}: "
-                 f"<strong>{html.escape(str(data.get('geraet')))}</strong></p>"
-                 f"<p>{html.escape(t['label.code'])}: <strong>{code}</strong></p>")
-    elif data.get("code_hinweis") in code_hinweise:
-        claim = f"<p>{html.escape(code_hinweise[data['code_hinweis']])}</p>"
-    if isinstance(data.get("csrf"), str) and data.get("device_state") in (None, "nicht_uebernommen"):
-        claim += (f'<form method="post" action="/code">{_csrf_feld(data["csrf"])}'
-                  f'<p><button type="submit">{html.escape(t["knopf.code_anzeigen"])}</button></p></form>')
-    if claim:
-        claim = f"<h2>{uebernehmen}</h2>{claim}"
     hersteller = ""
     if isinstance(data.get("anmelde_url"), str) and data["anmelde_url"]:
         hersteller = (f"<h2>{html.escape(t['abschnitt.anmelden'])}</h2><p>{html.escape(t['text.anmelden'])}</p>"
@@ -265,7 +245,7 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}"><title>{titel}</title>'
         "<style>body{font-family:sans-serif;margin:16px;max-width:640px}th{text-align:left;padding-right:12px}</style>"
-        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{claim}{hersteller}{wlan}"
+        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{hersteller}{wlan}"
         "</body></html>"
     )
 
@@ -450,8 +430,7 @@ class WlanAnschluss(Protocol):
 def start_server(
     port: int, snapshot_fn: Callable[[], dict], hostnames: Iterable[str] = (),
     *, nur_health: bool = False, zugang: Zugang | None = None, anmeldung: Callable[[], str | None] | None = None,
-    code_anfordern: Callable[[], str | None] | None = None, wlan: WlanAnschluss | None = None,
-    jetzt: Callable[[], float] = time.monotonic,
+    wlan: WlanAnschluss | None = None, jetzt: Callable[[], float] = time.monotonic,
 ) -> ThreadingHTTPServer:
     """`nur_health`: der Gesundheitsserver fuer Compose-Healthcheck und Updater antwortet nur auf /healthz (kein HTML,
     kein Uebernahme-Code, keine Sitzung). Er hat eigene Plaetze und Fristen; die Compose-Datei veroeffentlicht ihn nur
@@ -460,8 +439,7 @@ def start_server(
     Grenzen).
     Die Seite (ohne `nur_health`) verlangt `zugang`: ohne ihn gaebe es keine Anmeldung, und der Server wuerde nicht
     gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
-    nur in die Antwort der Seite hinter der Sitzung. `code_anfordern` erzeugt auf den Druck "Code anzeigen" (POST /code)
-    den Uebernahme-Code des Geraets; ohne ihn gibt es weder Knopf noch Pfad. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
+    nur in die Antwort der Seite hinter der Sitzung. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
     fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link. `jetzt` ist die Uhr der Journal-Drossel
     (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im Test gefaelscht)."""
     if zugang is None and not nur_health:
@@ -753,8 +731,7 @@ def start_server(
             wlan_link = self._wlan_erreichbar()
             data = {**data, "seriennummer": werk["seriennummer"] if werk is not None else None,
                     "anmelde_url": self._anmelde_url(), "wlan_link": wlan_link,
-                    "wlan_verbindungsfehler": self._wlan_verbindungsfehler() if wlan_link else None,
-                    "csrf": self._csrf() if zugang is not None and code_anfordern else None}
+                    "wlan_verbindungsfehler": self._wlan_verbindungsfehler() if wlan_link else None}
             self._seite(200, render_html(data, self._sprache()))
 
         def do_POST(self):
@@ -772,16 +749,13 @@ def start_server(
                     self._wlan_abweisen(401, "sitzung")
                 else:
                     self._answer(401)
-            elif self.path == "/code" and code_anfordern is not None:
-                self._code(treffer, code_anfordern)
-            elif self.path == "/wlan":
-                if self._wlan_erreichbar():
-                    self._wlan_wahl(treffer)
-                else:
-                    self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
-                    self._answer(404)
-            else:
+            elif self.path == "/wlan" and self._wlan_erreichbar():
+                self._wlan_wahl(treffer)
+            elif self.path == "/":
                 self.send_error(501)
+            else:
+                self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
+                self._answer(404)
 
         def _abgewiesen(self, code: int, grund: str, als_seite: bool) -> None:
             """Die Abweisung einer Eingabe: bei `als_seite` (die WLAN-Wahl) die Formularseite mit dem Grund, sonst nur der
@@ -832,15 +806,6 @@ def start_server(
                 self._abgewiesen(403, "herkunft", als_seite)
                 return None
             return felder
-
-        def _code(self, treffer: tuple[str, Sitzungen], anfordern: Callable[[], str | None]) -> None:
-            """Der Knopf "Code anzeigen": Sitzung (schon geprueft), Origin und CSRF-Token der Sitzung; dann fordert das
-            Geraet den Code an, solange es nicht uebernommen ist (die Seite zeigt ihn oder den Hinweis)."""
-            if self._geschuetzt(treffer, max_felder=2) is None:
-                return
-            if snapshot_fn().get("device_state") in (None, "nicht_uebernommen"):
-                anfordern()
-            self._answer(303, extra=(("Location", "/"),))
 
         def _wlan_erreichbar(self) -> bool:
             """Gibt es die WLAN-Wahl fuer diesen Client? Nur mit Anschluss und nur aus dem Hotspot-Netz des Geraets."""
