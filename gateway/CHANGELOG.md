@@ -1,5 +1,12 @@
 # Changelog SmartHeat-Gateway
 
+## Unveröffentlicht
+
+- Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
+  statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
+- Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
+  per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
+
 ## 1.1.0
 
 - Das Werksformat heißt `werk-3` und trägt den Übernahme-Hash; `werk-2` wird abgelehnt. Ein Update von 1.0.0 auf 1.1.0 geht
@@ -28,8 +35,10 @@
   die Firewall verwirft dafür gefälschte Absender aus dem Hotspot-Netz an jeder anderen Schnittstelle.
   Der Hotspot öffnet von selbst nach einem Zeitplan (nie mit Kabel, nie während eines Probestarts), der DNS-Dienst
   des Hotspots und die Umleitung der Geräteseite führen Handys zur Anmeldeseite, und ein Fehler beim Verbinden öffnet ihn für 10 Minuten neu.
-  Ein falsches WLAN-Passwort meldet das Gerät als solches (auch auf der Übersicht); ist der Funk nur belegt, versucht es
-  die Verbindung einmal neu, und das neue Profil verbindet sich nach einem Erfolg auch künftig von selbst.
+  Ein falsches WLAN-Passwort meldet das Gerät als solches (auch auf der Übersicht), solange der Router nur einen Sender
+  dieses Namens zeigt; bei zwei Sendern gleichen Namens (etwa 2,4 und 5 GHz) erscheint stattdessen „Das Netz wurde nicht
+  gefunden.“ oder „Die Verbindung ist fehlgeschlagen.“ (bekannte Grenze, Kurzprobe 2026-12-02). Ist der Funk nur belegt,
+  versucht es die Verbindung einmal neu, und das neue Profil verbindet sich nach einem Erfolg auch künftig von selbst.
 
 - Die Leuchte zeigt zwei Muster der Übernahme: „bereit zur Übernahme“ (dreimal lang, dann Pause) erst, wenn der Server
   den Code angenommen hat und der Code der Geräteseite gezeigt wurde, und den Übernahme-Fehler (fünf schnelle Pulse, dann

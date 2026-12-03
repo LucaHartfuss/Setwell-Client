@@ -141,7 +141,7 @@ def test_without_a_device_the_page_still_renders(geraet):
     geraet.device = None
     data = seite(geraet)
     assert data["zustand"] == "startet"
-    assert "SmartHeat-Gateway" in render_html(data)
+    assert "<title>Setwell-Gateway</title>" in render_html(data) and "SmartHeat" not in render_html(data)
 
 
 def _get(port: int, path: str, host: str) -> tuple[int, bytes, http.client.HTTPMessage]:
@@ -712,7 +712,7 @@ def test_schluessel_de_gleich_en_und_nur_einfache_platzhalter():
             assert "{" not in text.replace("{sekunden}", "") and "}" not in text.replace("{sekunden}", ""), schluessel
             # {produkt} ist eingesetzt; {sekunden} setzt die Erfolgsseite ein
             assert "<" not in text and "&" not in text, schluessel
-    assert "SmartHeat" in de["titel"] and "SmartHeat" in en["titel"]
+    assert de["titel"] == en["titel"] == "Setwell-Gateway"  # Tab-Titel im Browser des Kunden
     rohe = json.loads((Path(lokale_texte.__file__).parent / "lokale_texte.json").read_text(encoding="utf-8"))
     assert set(rohe) == {"de", "en"}
     for sprache in rohe.values():
