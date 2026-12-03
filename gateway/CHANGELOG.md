@@ -12,6 +12,9 @@
   Hotspots nach einem Übernahme-Fehler.
 - Das WLAN-Profil sendet den Hostnamen per DHCP: die Etikett-Adresse `http://setwell-p-nnnn/` löst nun auch ohne Kabel
   auf, sofern der Router Namen aus DHCP auflöst.
+- Werkzeug `release_lokal.sh`: prüft die Passphrase des Release-Schlüssels vor dem Bau und wiederholt einen
+  gescheiterten Signierschritt bis zu dreimal; Labor-Images können mit `--labor --anker DATEI` einen eigenen
+  Vertrauensanker für einen Labor-Server tragen. Werks- und Kunden-Images bleiben unverändert.
 
 ## 1.0.0
 
