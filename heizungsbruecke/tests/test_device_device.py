@@ -948,6 +948,69 @@ def test_ein_gesperrtes_geraet_fragt_den_server_nicht_in_jedem_takt(tmp_path):
     assert len(world.client.calls) == 2
 
 
+GW_HASH = "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"
+
+
+def _gateway_host(**werte):
+    host = FakeHost()
+    host.code_am_geraet = False
+    host.register_werte = {"seriennummer": "P-0003", "claim_code_hash": GW_HASH} | werte
+    return host
+
+
+def test_ein_gateway_meldet_seriennummer_und_hash_aus_dem_werk_und_hat_keinen_code(tmp_path):
+    world = World(tmp_path, _gateway_host(), access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    assert world.device.identity.claim_code is None
+    world.device.schritt()
+    art, args = world.client.calls[0]
+    assert art == "register" and args["seriennummer"] == "P-0003" and args["claim_code_hash"] == GW_HASH
+    assert world.device.identity.claim_code is None and world.device.uebernahme_code is None
+
+
+def test_ein_gateway_ohne_werk_verschiebt_die_registrierung_und_versucht_es_im_naechsten_takt(tmp_path, caplog):
+    host = _gateway_host()
+    host.register_werte = {}
+    world = World(tmp_path, host, access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    for _ in range(3):
+        world.device.schritt()
+    assert world.client.calls == [] and GW_HASH not in caplog.text
+    host.register_werte = {"seriennummer": "P-0003", "claim_code_hash": GW_HASH}
+    world.device.schritt()
+    assert [art for art, _ in world.client.calls] == ["register"]
+
+
+def test_ein_gescheiterter_rueckruf_register_felder_verschiebt_die_registrierung(tmp_path):
+    host = _gateway_host()
+    host.register_werte = OSError("GEHEIM-PFAD")
+    world = World(tmp_path, host, access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    world.device.schritt()
+    assert world.client.calls == []
+    host.register_werte = {"seriennummer": "P-0003", "claim_code_hash": GW_HASH}
+    world.device.schritt()
+    assert len(world.client.calls) == 1
+
+
+def test_ein_gateway_ohne_hash_im_401_weg_sendet_kein_register(tmp_path):
+    host = _gateway_host()
+    host.register_werte = {}
+    world = World(tmp_path, host)
+    world.client.script["certificate"] = [bootstrap.NotAuthenticated("certificate: HTTP 401")]
+    assert world.device._bootstrap.holen(rettung=True) is None
+    assert [art for art, _ in world.client.calls] == ["certificate"]
+
+
+def test_ein_ha_register_hat_keine_felder_des_hosts_und_den_code_des_geraets(tmp_path):
+    world = World(tmp_path, access=False)
+    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
+    world.device.schritt()
+    args = world.client.calls[0][1]
+    assert set(args) == {"version", "host", "capabilities"}
+    assert world.device.identity.claim_code is not None
+
+
 def test_ein_geraet_ohne_zugang_meldet_den_code_mit_der_ersten_registrierung(tmp_path):
     world = _welt_nach_neustart(tmp_path, access=False)
     world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
@@ -967,47 +1030,13 @@ def test_eine_gescheiterte_erste_registrierung_gibt_keinen_code_frei(tmp_path):
     assert world.device.uebernahme_code is None
 
 
-def _angenommen(world):
-    return bootstrap.Antwort("nicht_uebernommen", world.zugang)
-
-
-def test_ein_anhaengiger_code_ruft_das_netz_nicht_und_gilt_sofort(tmp_path):
-    world = World(tmp_path)
-    code = world.device.anhaengigen_code_erzeugen()
-    assert world.client.calls == [] and world.client.idents == []
-    assert world.device.uebernahme_code == code and world.device.code_fehler_grund is None
-    assert code != world.device.identity.claim_code
-
-
-def test_code_angenommen_ist_erst_wahr_wenn_der_server_den_hash_kennt(tmp_path):
-    """Anders als uebernahme_code (zeigt auch einen anhaengigen Code) wird code_angenommen erst nach der Annahme wahr
-    und mit einem Fehlergrund oder einem neuen anhaengigen Code wieder falsch."""
-    world = World(tmp_path)
-    assert world.device.code_angenommen is False
-    world.client.script["register"] = [_angenommen(world)]
-    world.device.anhaengigen_code_erzeugen()
-    assert world.device.uebernahme_code is not None and world.device.code_angenommen is False  # anhaengig
-    world.device.schritt()
-    assert world.device.code_angenommen is True
-    world.device.anhaengigen_code_erzeugen()
-    assert world.device.code_angenommen is False  # der neue Code ist wieder anhaengig
-
-
-def test_code_angenommen_ist_nach_einer_ablehnung_falsch(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [bootstrap.Rejected("register: HTTP 400")]
-    world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    assert world.device.code_fehler_grund == "abgelehnt" and world.device.code_angenommen is False
-
-
-def test_code_angenommen_ist_nach_abgelaufener_frist_falsch(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503")] * 100
-    world.device.anhaengigen_code_erzeugen()
-    world.clock.now += device.ANHAENGIG_SEKUNDEN
-    world.device.schritt()
-    assert world.device.code_fehler_grund == "frist_abgelaufen" and world.device.code_angenommen is False
+def test_ohne_code_am_geraet_entsteht_kein_code_und_nichts_geht_hinaus(tmp_path):
+    """Gateway: der Hash steht im Werk; auch der Befehl new_claim_code erzeugt keinen Code und meldet nichts."""
+    world = World(tmp_path, _gateway_host(), access=False)
+    assert world.device.neuer_uebernahme_code() == "nicht_unterstuetzt"
+    assert world.device._new_claim_code({}) == commands.Failed("nicht_unterstuetzt")
+    assert world.device.identity.claim_code is None and world.device.uebernahme_code is None
+    assert world.device.code_angenommen is False and world.client.calls == []
 
 
 def test_code_angenommen_wird_nach_dem_start_mit_der_annahme_des_registrierten_hashs_wahr(tmp_path):
@@ -1016,185 +1045,6 @@ def test_code_angenommen_wird_nach_dem_start_mit_der_annahme_des_registrierten_h
     assert world.device.code_angenommen is False
     world.device.schritt()
     assert world.device.code_angenommen is True and world.device.uebernahme_code == world.device.identity.claim_code
-
-
-def test_code_bereit_gilt_nicht_fuer_einen_code_nach_dem_start_den_niemand_gesehen_hat(tmp_path):
-    world = _welt_nach_neustart(tmp_path, state="nicht_uebernommen")
-    world.client.script["register"] = [bootstrap.Antwort("nicht_uebernommen", world.zugang)]
-    world.device.schritt()
-    assert world.device.code_angenommen is True  # der Server kennt den Hash
-    assert world.device.code_status == (False, None)  # aber kein Kunde hat den Code gesehen
-
-
-def test_code_bereit_gilt_nicht_nach_der_ersten_registrierung_ohne_angezeigten_code(tmp_path):
-    world = World(tmp_path, access=False)
-    world.client.script["register"] = [_angenommen(world)]
-    world.device.schritt()
-    assert world.device.code_angenommen is True
-    assert world.device.code_status == (False, None)
-
-
-def test_code_bereit_gilt_nach_angezeigtem_und_angenommenem_code_und_nicht_fuer_den_naechsten_ungezeigten(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [_angenommen(world), _angenommen(world)]
-    world.device.anhaengigen_code_erzeugen()
-    assert world.device.code_status == (False, None)  # anhaengig: der Server kennt den Hash noch nicht
-    world.device.schritt()
-    assert world.device.code_status == (True, None)
-    assert world.device.neuer_uebernahme_code() == "neu"  # neuer Hash ohne Anzeige (Neustart, Befehl)
-    assert world.device.code_angenommen is True and world.device.code_status == (False, None)
-
-
-def test_code_status_liefert_bereit_und_fehlergrund_unter_einer_sperre(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [bootstrap.Rejected("register: HTTP 400")]
-    world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    assert world.device.code_status == (False, "abgelehnt")
-
-
-def test_der_anhaengige_code_geht_als_erster_schritt_und_genau_einmal_per_register_hinaus(tmp_path):
-    world = World(tmp_path)
-    vorher = []
-    world.client.script["register"] = [lambda ident: vorher.append(len(world.links)) or _angenommen(world)]
-    code = world.device.anhaengigen_code_erzeugen()
-    for _ in range(3):
-        world.device.schritt()
-        world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    assert [call[0] for call in world.client.calls] == ["register"]
-    assert vorher == [0]  # noch kein Link, kein anderer Verkehr
-    assert world.client.idents[-1].claim_code == code
-    assert world.device.identity.claim_code == code
-    assert world.device.uebernahme_code == code and world.device.code_fehler_grund is None
-    assert not (world.dir / identity.CLAIM_CODE_FILE).exists()
-
-
-def test_ein_neuer_anhaengiger_code_ersetzt_den_alten(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [_angenommen(world)]
-    alt = world.device.anhaengigen_code_erzeugen()
-    neu = world.device.anhaengigen_code_erzeugen()
-    assert neu != alt and world.device.uebernahme_code == neu
-    world.device.schritt()
-    assert len(world.client.calls) == 1 and world.client.idents[-1].claim_code == neu
-    assert world.device.uebernahme_code == neu
-
-
-def test_eine_ablehnung_des_servers_ist_der_grund_abgelehnt_und_ein_neuer_code_loescht_ihn(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [bootstrap.Rejected("register: HTTP 400")]
-    world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    assert world.device.code_fehler_grund == "abgelehnt" and world.device.uebernahme_code is None
-    world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    world.device.schritt()
-    assert len(world.client.calls) == 1  # abgelehnt: kein Wiederholen
-    world.client.script["register"] = [_angenommen(world)]
-    neu = world.device.anhaengigen_code_erzeugen()
-    assert world.device.code_fehler_grund is None and world.device.uebernahme_code == neu
-
-
-@pytest.mark.parametrize("fehler", [bootstrap.Unavailable("register: HTTP 503"),
-                                    bootstrap.NotAuthenticated("register: HTTP 401")])
-def test_ein_nicht_erreichbarer_server_wiederholt_nach_der_pause_ohne_fehlergrund(tmp_path, fehler):
-    world = World(tmp_path)
-    world.client.script["register"] = [fehler, _angenommen(world)]
-    code = world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    assert len(world.client.calls) == 1
-    assert world.device.code_fehler_grund is None and world.device.uebernahme_code == code  # zeigt ihn weiter
-    world.device.schritt()
-    assert len(world.client.calls) == 1  # Pause
-    world.clock.now += bootstrap.RETRY_MIN_SECONDS
-    world.device.schritt()
-    assert len(world.client.calls) == 2 and world.client.idents[-1].claim_code == code
-    assert world.device.identity.claim_code == code and world.device.code_fehler_grund is None
-    world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    world.device.schritt()
-    assert len(world.client.calls) == 2
-
-
-def test_eine_stunde_ohne_registrierung_verwirft_den_code_mit_dem_grund_frist_abgelaufen(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503")] * 100
-    vorher = world.device.identity.claim_code
-    world.device.anhaengigen_code_erzeugen()
-    start = world.clock.now
-    while world.clock.now < start + device.ANHAENGIG_SEKUNDEN - bootstrap.RETRY_MAX_SECONDS:
-        world.clock.now += bootstrap.RETRY_MAX_SECONDS
-        world.device.schritt()
-    assert world.device.code_fehler_grund is None and world.device.uebernahme_code is not None
-    world.clock.now = start + device.ANHAENGIG_SEKUNDEN
-    world.device.schritt()
-    assert world.device.code_fehler_grund == "frist_abgelaufen" and world.device.uebernahme_code is None
-    aufrufe = len(world.client.calls)
-    world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    world.device.schritt()
-    assert len(world.client.calls) == aufrufe and world.device.identity.claim_code == vorher
-
-
-def test_die_antwort_uebernommen_raeumt_den_anhaengigen_code_ohne_fehler_auf(tmp_path):
-    world = World(tmp_path)
-    world.client.script["register"] = [bootstrap.Antwort("uebernommen", world.zugang)]
-    world.device.anhaengigen_code_erzeugen()
-    for _ in range(3):
-        world.device.schritt()
-        world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    assert len(world.client.calls) == 1
-    assert world.device.code_fehler_grund is None and world.device.uebernahme_code is None
-
-
-def test_die_erste_anmeldung_traegt_den_anhaengigen_code_mit_und_registriert_nicht_zweimal(tmp_path):
-    world = World(tmp_path, access=False)
-    world.client.script["register"] = [_angenommen(world)]
-    code = world.device.anhaengigen_code_erzeugen()
-    assert world.client.calls == []
-    for _ in range(3):
-        world.device.schritt()
-        world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    assert [call[0] for call in world.client.calls] == ["register"]
-    assert world.client.idents[-1].claim_code == code
-    assert world.device.uebernahme_code == code and world.device.code_fehler_grund is None
-
-
-def test_eine_ausgebliebene_erste_anmeldung_meldet_den_alten_anhaengigen_code_nie_mehr(tmp_path):
-    world = World(tmp_path, access=False)
-    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503")] * 100
-    code = world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    world.clock.now += device.ANHAENGIG_SEKUNDEN
-    world.device.schritt()
-    assert world.device.code_fehler_grund == "frist_abgelaufen" and world.device.uebernahme_code is None
-    assert world.device.identity.claim_code != code
-
-
-def test_ein_code_waehrend_der_ersten_anmeldung_erzeugt_wird_bleibt_anhaengig(tmp_path):
-    world = World(tmp_path, access=False)
-    spaeter = []
-    world.client.script["register"] = [
-        lambda ident: spaeter.append(world.device.anhaengigen_code_erzeugen()) or _angenommen(world),
-        _angenommen(world)]
-    erster = world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    assert world.client.idents[0].claim_code == erster
-    assert world.device.uebernahme_code == spaeter[0]
-    world.device.schritt()
-    assert len(world.client.calls) == 2 and world.client.idents[-1].claim_code == spaeter[0]
-    assert world.device.uebernahme_code == spaeter[0]
-
-
-def test_der_startcode_verdraengt_den_anhaengigen_code_nicht(tmp_path):
-    """Scheitert die Meldung des anhaengigen Codes, meldet der Takt nicht ersatzweise den unsichtbaren Startcode: der
-    angezeigte Code bliebe sonst ungemeldet."""
-    world = _welt_nach_neustart(tmp_path, state="nicht_uebernommen")
-    world.client.script["register"] = [bootstrap.Unavailable("register: HTTP 503"), _angenommen(world)]
-    code = world.device.anhaengigen_code_erzeugen()
-    world.device.schritt()
-    assert len(world.client.calls) == 1 and world.device.uebernahme_code == code
-    world.clock.now += bootstrap.RETRY_MAX_SECONDS
-    world.device.schritt()
-    assert len(world.client.calls) == 2 and world.client.idents[-1].claim_code == code
-    assert world.device.uebernahme_code == code and world.device.identity.claim_code == code
 
 
 def test_der_code_gelangt_in_kein_log(tmp_path, caplog):

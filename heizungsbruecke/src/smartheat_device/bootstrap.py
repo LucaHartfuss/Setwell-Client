@@ -45,6 +45,10 @@ class BootstrapError(Exception):
     """Bootstrap gescheitert; der Text nennt Route und Status, nie Antwortinhalte."""
 
 
+class Verschoben(BootstrapError):
+    """Die Anfrage geht nicht hinaus: dem Geraet fehlt, was der Host fuer register liefern muss (Werk)."""
+
+
 class NotAuthenticated(BootstrapError):
     """401: Anmeldefehler, Zeitstempel ausserhalb des Fensters oder gesperrt (fuer alle gleich)."""
 
@@ -107,8 +111,10 @@ class BootstrapClient:
         self._ident, self._now, self._timeout = ident, now, timeout
         self._session = session or requests.Session()
 
-    def register(self, *, version: str, host: str, capabilities: dict) -> Antwort:
-        body = identity_module.register_body(self._ident, version=version, host=host, capabilities=capabilities)
+    def register(self, *, version: str, host: str, capabilities: dict, **felder) -> Antwort:
+        """felder: die Felder des Hosts (Gateway: Seriennummer und Hash aus dem Werk), siehe identity.register_body."""
+        body = identity_module.register_body(self._ident, version=version, host=host, capabilities=capabilities,
+                                             **felder)
         return _antwort(self._request("register", body))
 
     def certificate(self, *, erneuerung: bool = False) -> Antwort:

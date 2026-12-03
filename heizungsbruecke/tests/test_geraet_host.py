@@ -93,6 +93,11 @@ def test_clock_is_cached_for_a_minute(tmp_path, monkeypatch):
     assert supervisor.calls == 2
 
 
+def test_the_ha_host_adds_nothing_to_register_and_keeps_the_code_at_the_device(tmp_path, monkeypatch):
+    host, _, _ = _host(tmp_path, monkeypatch, Supervisor())
+    assert host.register_felder() == {} and host.code_am_geraet is True
+
+
 def test_hello_felder_come_from_the_supervisor_switch_and_the_integration(tmp_path, monkeypatch):
     supervisor = Supervisor()
     host, _, clock = _host(tmp_path, monkeypatch, supervisor)

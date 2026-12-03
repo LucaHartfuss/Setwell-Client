@@ -13,18 +13,13 @@ Aufraeumen, das der naechste Start ausfuehrt (vergessen). Die Software-Bruecke s
 Updaters (software_meldungen.json, fortlaufende seq) als up/result mit dokument software und quittiert die zuletzt
 gesendete seq in software_quittung.json.
 
-Der Uebernahme-Code entsteht nur auf Anforderung der Geraeteseite nach der Anmeldung dort (S-2): code_anfordern laeuft im
-Seiten-Thread und erzeugt ueber Device.anhaengigen_code_erzeugen einen Code, nie fuer ein uebernommenes oder gesperrtes
-Geraet; binnen 60 s nach der letzten Erzeugung liefert es denselben Code (Device.uebernahme_code). Jeder Aufruf oeffnet das
-Code-Fenster fuer 15 min neu. Fenster und Drossel stehen nur im Speicher (monotone Uhr). Die LED-Datei meldet das offene Fenster
-als code_fenster, dazu uebernommen, code_bereit (der Server hat den Hash des Codes angenommen, das Geraet ist nicht
-uebernommen) und code_fehler (der Geraetekern nennt einen Fehlergrund). Ein Wechsel auf einen Fehlergrund geht einmal an uebernahme_fehler_melden.
+Am Gateway entsteht und erscheint nie ein Uebernahme-Code: der Hash des Etikett-Codes steht im Werk (host/werk.json) und geht
+mit der Seriennummer in register (register_felder). Die LED-Datei meldet nur zustand, seit, ts und uebernommen.
 
 Einen Werksreset am Geraet gibt es nicht; die Ursprungswerte setzt nur die Abmeldung (sign_off) zurueck. Das hello traegt die
 Seriennummer aus host/werk.json."""
 import logging
 import shutil
-import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -58,8 +53,6 @@ UHR_MAX_ALTER_SECONDS = 300
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
 SOFTWARE_SECONDS = 10
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
-CODE_FENSTER_SEKUNDEN = 900.0  # der Code ist 15 min sichtbar (GPC21)
-CODE_ABSTAND_SEKUNDEN = 60.0  # hoechstens ein neuer Code je 60 s (GPC21)
 
 
 def _iso(wall: float) -> str:
@@ -93,30 +86,25 @@ class StatusSink:
 
 
 class ZustandsDatei:
-    """LED-Datei: {zustand, seit, ts, code_fenster, uebernommen, code_bereit, code_fehler}; bei einem Wechsel eines Felds
-    sofort, sonst mindestens alle `every` s (der LED-Dienst zeigt eine Datei aelter als 5 min als stoerung). Der
-    LED-Dienst liest `code_fenster` (nur ein echtes true zaehlt, smartheat_host.led.state_from_file). Wird hier nie
-    gelesen, nur ueberschrieben."""
+    """LED-Datei: {zustand, seit, ts, uebernommen}; bei einem Wechsel eines Felds sofort, sonst mindestens alle `every` s
+    (der LED-Dienst zeigt eine Datei aelter als 5 min als stoerung). Wird hier nie gelesen, nur ueberschrieben."""
 
     def __init__(self, path: Path, now_iso: Callable[[], str], clock: Callable[[], float],
                  every: float = 60.0) -> None:
         self._path, self._now_iso, self._clock, self._every = path, now_iso, clock, every
-        self._last: tuple[str, bool, bool, bool, bool] | None = None
+        self._last: tuple[str, bool] | None = None
         self._last_at = 0.0
         self._since: str | None = None
 
-    def update(self, zustand: str, code_fenster: bool = False, *, uebernommen: bool = True,
-               code_bereit: bool = False, code_fehler: bool = False) -> None:
+    def update(self, zustand: str, *, uebernommen: bool = True) -> None:
         now = self._clock()
-        stand = (zustand, code_fenster, uebernommen, code_bereit, code_fehler)
+        stand = (zustand, uebernommen)
         if self._last == stand and now - self._last_at < self._every:
             return
         if self._last is None or self._last[0] != zustand:
             self._since = self._now_iso()
         dateien.schreiben_json(self._path, {"zustand": zustand, "seit": self._since, "ts": self._now_iso(),
-                                            "code_fenster": code_fenster, "uebernommen": uebernommen,
-                                            "code_bereit": code_bereit, "code_fehler": code_fehler},
-                               modus=dateien.LESBAR)
+                                            "uebernommen": uebernommen}, modus=dateien.LESBAR)
         self._last, self._last_at = stand, now
 
 
@@ -188,14 +176,14 @@ def vergessen(paths: Paths) -> bool:
 class GatewayDeviceHost(GeraetHostBasis):
     host = "gateway"
     version = GATEWAY_VERSION
+    code_am_geraet = False  # der Hash des Uebernahme-Codes steht im Werk, am Geraet entsteht kein Code
     wunsch_herkunft = "thermostat"
     texts = SHG_TEXTS
 
     def __init__(self, paths: Paths, mirror: ZigbeeMirror, *, host_dir: Path,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
-                 neustart: Callable[[], None] | None = None,
-                 uebernahme_fehler_melden: Callable[[str], object] | None = None) -> None:
+                 neustart: Callable[[], None] | None = None) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
         #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
@@ -212,15 +200,8 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
-        #: Ende des Code-Fensters und Zeitpunkt des letzten neuen Codes (monotone Uhr, nur im Speicher)
-        self.code_fenster_bis: float | None = None
-        self.letzter_code: float | None = None
-        self._code_hinweis: tuple[str, float] | None = None  # (keine_verbindung|uebernommen, bis) des letzten Hinweises
-        self._code_sperre = threading.Lock()  # code_anfordern laeuft im Seiten-Thread, anzeigen im Geraete-Thread
-        self._uebernahme_fehler_melden = uebernahme_fehler_melden
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
-        self._fehler_gemeldet: str | None = None  # Fehlergrund des Geraetekerns, der schon an den Rueckruf ging
         self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
         self._nur_lesen_gemeldet = False  # die Info "nur lesen" ging in diesem Prozess schon an den Geraetekern
 
@@ -290,6 +271,14 @@ class GatewayDeviceHost(GeraetHostBasis):
         werk = anmeldung.werk_lesen(self._host_dir / anmeldung.WERK_DATEI)
         return {"seriennummer": werk["seriennummer"]} if werk is not None else {}
 
+    def register_felder(self) -> dict:
+        """Das Gateway meldet im register die Seriennummer und den Hash des Uebernahme-Codes aus dem Werk
+        (host/werk.json). Ohne gueltiges Werk {}: das Geraet verschiebt dann die Registrierung."""
+        werk = anmeldung.werk_lesen(self._host_dir / anmeldung.WERK_DATEI)
+        if werk is None:
+            return {}
+        return {"seriennummer": werk["seriennummer"], "claim_code_hash": werk["uebernahme_hash"]}
+
     def uhr_synchron(self) -> bool | None:
         """Zeitdienst des Hosts (host/status.json, Dienst hoststatus); aelter als 5 min oder unlesbar = unbekannt."""
         status = dateien.lesen_json(self._host_dir / "status.json")
@@ -355,15 +344,8 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.update_noetig_melden(anzeige)
         self._nur_lesen_melden()
         self._wlan_wechsel_melden(anzeige)
-        self._code_fehler_melden()
-        device = self.device
-        uebernommen = self._uebernommen(anzeige)
-        bereit, fehler_grund = device.code_status if device is not None else (False, None)  # eine Sperre, ein Stand
-        code_bereit = bereit and not uebernommen
-        code_fehler = fehler_grund is not None
         try:
-            self._datei.update(anzeige.zustand, self.code_sichtbar(), uebernommen=uebernommen,
-                               code_bereit=code_bereit, code_fehler=code_fehler)
+            self._datei.update(anzeige.zustand, uebernommen=self._uebernommen(anzeige))
         except Exception as error:  # die Software-Bruecke haengt nicht an der LED-Datei
             # Die Anzeige kommt jeden Takt: nur beim Wechsel der Fehlerart loggen, nicht jeden Takt.
             art = type(error).__name__
@@ -451,57 +433,6 @@ class GatewayDeviceHost(GeraetHostBasis):
                     self._schutz_gemeldet.add(kreis)
                 self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
                                       meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
-
-    # --- Uebernahme-Code (Anforderung der Geraeteseite) ---
-
-    def code_sichtbar(self) -> bool:
-        """Code-Fenster offen und das Geraet fuer die Anzeige des Codes frei (Anzeige.code_zeigen)."""
-        anzeige = self.letzte_anzeige
-        return (anzeige is not None and anzeige.code_zeigen and self.code_fenster_bis is not None
-                and self._clock() < self.code_fenster_bis)
-
-    def code_hinweis(self) -> str | None:
-        """Hinweis statt Code (keine_verbindung, uebernommen), 15 min lang; sonst None."""
-        hinweis = self._code_hinweis
-        return hinweis[0] if hinweis is not None and self._clock() < hinweis[1] else None
-
-    def code_anfordern(self) -> str | None:
-        """Die Geraeteseite fordert nach der Anmeldung den Code an (Seiten-Thread). None, solange das Geraet nicht bereit
-        ist: kein Geraetekern, noch keine Anzeige, gesperrt oder schon uebernommen. Binnen 60 s nach der letzten Erzeugung
-        derselbe Code, sonst ein neuer; jeder Aufruf haelt das Code-Fenster 15 min offen. Ohne Code merkt sich der Host
-        den Grund fuer die Seite (`code_hinweis`, 15 min): `uebernommen` oder `keine_verbindung` (Geraet noch nicht
-        bereit); bei einer Sperre erklaert schon der Zustand der Seite, warum es keinen Code gibt."""
-        with self._code_sperre:
-            anzeige, device = self.letzte_anzeige, self.device
-            now = self._clock()
-            if device is None or anzeige is None:
-                self._code_hinweis = ("keine_verbindung", now + CODE_FENSTER_SEKUNDEN)
-                return None
-            if anzeige.zustand == "gesperrt" or anzeige.device_state not in (None, "nicht_uebernommen"):
-                uebernommen = anzeige.device_state == "uebernommen" and anzeige.zustand != "gesperrt"
-                self._code_hinweis = ("uebernommen", now + CODE_FENSTER_SEKUNDEN) if uebernommen else None
-                return None
-            self._code_hinweis = None
-            self.code_fenster_bis = now + CODE_FENSTER_SEKUNDEN
-            if self.letzter_code is not None and now - self.letzter_code < CODE_ABSTAND_SEKUNDEN:
-                return device.uebernahme_code
-            code = device.anhaengigen_code_erzeugen()
-            self.letzter_code = now
-            return code
-
-    def _code_fehler_melden(self) -> None:
-        """Ein Wechsel des Fehlergrunds des Geraetekerns auf einen Grund geht einmal an den Rueckruf; ein Grund, der
-        wegfaellt, meldet nichts. Ein scheiternder Rueckruf stoert die Anzeige nicht (nur die Art im Log)."""
-        grund = self.device.code_fehler_grund if self.device is not None else None
-        if grund == self._fehler_gemeldet:
-            return
-        self._fehler_gemeldet = grund
-        if grund is None or self._uebernahme_fehler_melden is None:
-            return
-        try:
-            self._uebernahme_fehler_melden(grund)
-        except Exception as error:
-            logger.error("Meldung des Code-Fehlers gescheitert (%s)", type(error).__name__)
 
     # --- Software-Bruecke ---
 

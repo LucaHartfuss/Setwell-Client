@@ -64,10 +64,10 @@ def test_check_47_meldet_fehlende_konstanten():
         "RETRY_REASON fehlt im Gateway-Updater", "REASONS fehlt im Gateway-Updater"]
 
 
-def test_led_liest_das_code_fenster_so_wie_die_laufzeit_es_schreibt(tmp_path):
+def test_die_led_liest_die_felder_die_die_laufzeit_schreibt(tmp_path):
     """Schreiber (smartheat_gateway.geraet_host.ZustandsDatei, Container) und Leser (led.state_from_file, Host) der
-    Datei agent_state.json: `code_fenster` als echtes bool neben `zustand`; ein offenes Fenster zeigt code_sichtbar,
-    ein geschlossenes den Zustand."""
+    Datei agent_state.json: die Laufzeit schreibt genau `zustand`, `seit`, `ts` und `uebernommen`; die LED zeigt den
+    Zustand, Felder einer Code-Anzeige gibt es nicht mehr."""
     import json
 
     from smartheat_gateway.geraet_host import ZustandsDatei
@@ -75,14 +75,10 @@ def test_led_liest_das_code_fenster_so_wie_die_laufzeit_es_schreibt(tmp_path):
 
     pfad = tmp_path / "agent_state.json"
     datei = ZustandsDatei(pfad, lambda: "2027-01-15T07:00:00+00:00", lambda: 0.0)
-    datei.update("nicht_uebernommen", True)
-    assert json.loads(pfad.read_text())["code_fenster"] is True
-    assert led.state_from_file(pfad) == "code_sichtbar"
-    datei.update("nicht_uebernommen", False)
-    assert json.loads(pfad.read_text())["code_fenster"] is False
-    assert led.state_from_file(pfad) == "nicht_uebernommen"
-    datei.update("nicht_uebernommen")  # ohne Angabe: kein Fenster
-    assert led.state_from_file(pfad) == "nicht_uebernommen"
+    for zustand in ("nicht_uebernommen", "regelt", "keine_verbindung"):
+        datei.update(zustand)
+        assert set(json.loads(pfad.read_text())) == {"zustand", "seit", "ts", "uebernommen"}
+        assert led.state_from_file(pfad) == zustand
 
 
 def test_der_hotspot_liest_uebernommen_so_wie_die_laufzeit_es_schreibt(tmp_path):
@@ -123,8 +119,10 @@ def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
     from smartheat_host import wlan_uebergabe as host
 
     for name in ("STANDARD_PFAD", "BEFEHL_MAX_BYTES", "NETZE_MAX", "ART_SCAN", "ART_ZUSTAND", "ART_SPEICHERN",
-                 "ART_VERBINDEN", "ART_UEBERNAHME_FEHLER", "UEBERNAHME_GRUENDE"):
+                 "ART_VERBINDEN"):
         assert getattr(client, name) == getattr(host, name), name
+    for name in ("ART_UEBERNAHME_FEHLER", "UEBERNAHME_GRUENDE"):
+        assert not hasattr(client, name) and not hasattr(host, name), name
     quelle = Path(client.__file__).read_text(encoding="utf-8")
     assert "import smartheat_host" not in quelle and "from smartheat_host" not in quelle
 
@@ -223,10 +221,8 @@ def test_der_wlan_client_spricht_mit_dem_echten_host_server():
         assert client.verbinden().ok and funk.aufrufe == []  # die Antwort kommt vor dem Funk-Versuch
         uebergabe.versuch_ausfuehren()  # den fuehrt der Takt des Dienstes aus
         assert funk.aufrufe == [("verbinden", "Heimnetz", 21)]  # Laenge der Passphrase, nicht eines abgeleiteten Schluessels
-        assert client.uebernahme_fehler("abgelehnt").ok
     finally:
         ende.set()
         thread.join(timeout=10)
         server.schliessen()
         shutil.rmtree(ordner, ignore_errors=True)
-    assert uebergabe.uebernahme_fehler_abholen() == "abgelehnt"

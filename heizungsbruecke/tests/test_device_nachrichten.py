@@ -118,8 +118,15 @@ def test_status_meldung_notifications_ergebnis_register_zertifikat():
         wire.RESULT_TARGETS)
     assert set(nachrichten.zertifikat("csr")) == set(wire.CERTIFICATE_FIELDS)
     assert set(nachrichten.register(**_register_felder())) == set(wire.REGISTER_FIELDS)
-    assert set(nachrichten.register(**_register_felder(), werks_nachweis="n")) \
-        == set(wire.REGISTER_FIELDS) | {"werks_nachweis"}
+    assert set(nachrichten.register(**_register_felder(), werks_nachweis="n", seriennummer="P-0003")) \
+        == set(wire.REGISTER_FIELDS) | set(wire.REGISTER_OPTIONAL)
+
+
+@pytest.mark.parametrize("wert", ["", "klein-0001", 7, None, "A" * 33])
+def test_register_prueft_die_seriennummer_ohne_den_wert_zu_nennen(wert):
+    with pytest.raises(nachrichten.Vertragsfehler, match="register.seriennummer") as fehler:
+        nachrichten.register(**_register_felder(), seriennummer=wert)
+    assert "klein-0001" not in str(fehler.value)
 
 
 def test_status_prueft_zustand_und_raum_ohne_werte():

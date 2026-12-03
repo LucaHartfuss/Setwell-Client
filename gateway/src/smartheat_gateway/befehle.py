@@ -4,8 +4,8 @@ Ausfuehrung, Gruende-Pruefung und Versand macht das Register. Gateway-Befehle: z
 driver_login, inventory (stunden 0: Erkennung des Treibers, sonst Messreihe des Treibers aus der Konfiguration;
 Ergebnis jeweils als up/inventory), diagnostics und sign_off (Markierung, dann startet die Laufzeit als "abgemeldet"
 neu und setzt die Anlage zurueck). hinweis und zertifikat_erneuern kann jedes Geraet (Geraetekern). neue_identitaet und
-new_claim_code lehnt das Gateway ab: es behaelt seine Identitaet, und ein Code entsteht nur nach der Anmeldung an der
-Geraeteseite, nie auf Befehl des Servers. Fehler als Grund und details, nie Texte oder Geheimnisse; DriverError und QuotaExhausted uebersetzt
+new_claim_code lehnt das Gateway ab: es behaelt seine Identitaet, und am Gateway entsteht nie ein Code (der Hash steht
+im Werk). Fehler als Grund und details, nie Texte oder Geheimnisse; DriverError und QuotaExhausted uebersetzt
 fehler_uebersetzen in Vertragsgruende.
 
 Blockierende Treiber-Aufrufe (Cloud-HTTP: Anmeldung, Erkennung, Inventur-Probe; mit Token-Erneuerung und 401-Wiederholung
@@ -376,8 +376,8 @@ def neue_identitaet(ctx: Kontext, payload: dict) -> Outcome:
 
 @_handler("new_claim_code")
 def new_claim_code(ctx: Kontext, payload: dict) -> Outcome:
-    """Ein Code entsteht am Gateway nur nach der Anmeldung an der Geraeteseite; der Server-Befehl darf nie einen Code
-    erzeugen. Dieser Handler ersetzt den des Geraetekerns."""
+    """Am Gateway entsteht nie ein Code, der Hash steht im Werk; der Server-Befehl darf nie einen Code erzeugen.
+    Dieser Handler ersetzt den des Geraetekerns."""
     return Failed("nicht_unterstuetzt")
 
 

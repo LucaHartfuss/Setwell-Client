@@ -104,6 +104,13 @@ class FakeHost:
         self.entfernen_zugestellt = 0
         self.hello_werte: dict = {"auto_update": True, "integration_version": "1.2.0", "seriennummer": "SHG-0001"}
         self.hello_felder_aufrufe = 0
+        self.code_am_geraet = True  # wie der Host ha; das Gateway hat keinen Code am Geraet
+        self.register_werte: dict | Exception = {}
+
+    def register_felder(self):
+        if isinstance(self.register_werte, Exception):
+            raise self.register_werte
+        return dict(self.register_werte)
 
     def hello_felder(self):
         self.hello_felder_aufrufe += 1

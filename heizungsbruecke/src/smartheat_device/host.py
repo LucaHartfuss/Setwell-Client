@@ -69,6 +69,7 @@ class Anzeige:
 class DeviceHost(Protocol):
     host: str  # wire.HOSTS
     version: str  # Software-Version (hello, register, Mindestversion)
+    code_am_geraet: bool  # True (HA): das Geraet erzeugt den Uebernahme-Code; False (Gateway): der Hash kommt aus dem Werk
 
     def faehigkeiten(self) -> dict:
         """hello.faehigkeiten bzw. register.capabilities: drivers, zigbee, optional updater, programm, testphase, kaelteschutz."""
@@ -86,6 +87,12 @@ class DeviceHost(Protocol):
         """Felder des hello, die nur der Host ha sendet: auto_update (Schalter fuer automatische Updates) und
         integration_version, je None = unbekannt. Das Gateway antwortet stattdessen mit der Seriennummer des Werks
         ({"seriennummer": ...}; {} ohne gueltiges Werk, dann baut das Geraet kein hello)."""
+        ...
+
+    def register_felder(self) -> dict:
+        """Felder des register, die der Host beisteuert. Das Gateway liefert die Seriennummer und den Hash des
+        Uebernahme-Codes aus dem Werk ({"seriennummer": ..., "claim_code_hash": ...}; {} ohne gueltiges Werk, dann
+        verschiebt das Geraet die Registrierung); HA liefert immer {} (Code und Hash entstehen am Geraet)."""
         ...
 
     def treiber_pruefen(self, bindung: dict, /) -> dict | None:
