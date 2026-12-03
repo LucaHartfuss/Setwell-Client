@@ -57,6 +57,20 @@ trap cleanup EXIT
 # Test-PKI erst nach dem trap: scheitert sie, raeumt cleanup den CA-Schluessel trotzdem weg. Nach dem chmod 777 oben,
 # damit die Schluessel 0600 bleiben.
 { make_pki "$PKI" "$BROKER" && broker_conf "$PKI"; } || { echo "FAIL: Test-PKI"; exit 1; }
+# Das Werk (werk-3) liegt wie am bespielten Geraet vor dem ersten Start: ohne den Hash des Uebernahme-Codes verschiebt der
+# Geraetekern die Registrierung (device._register_args), und die Seite verlangt das Passwort aus dem Werk.
+python3 - "$DATA/host/werk.json" <<'PY'
+import base64, hashlib, json, sys
+salz = bytes(range(16))
+hash_ = hashlib.scrypt(b"Etikett-Passwort", salt=salz, n=131072, r=8, p=1, maxmem=268435456, dklen=32)
+b64 = lambda roh: base64.b64encode(roh).decode()
+werk = {"format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
+        "passwort": {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": b64(salz), "hash": b64(hash_)},
+        "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
+        "bespielt": "2026-10-27", "hardware": "Test"}
+open(sys.argv[1], "w").write(json.dumps(werk))
+PY
+chmod 0644 "$DATA/host/werk.json"
 
 "${COMPOSE[@]}" up -d --build || { echo "FAIL: compose up"; "${COMPOSE[@]}" logs --no-color | tail -n 80; exit 1; }
 ok=0
@@ -89,18 +103,6 @@ printf '%s' "$healthz" | grep -q '"runtime_status": null' || fail "/healthz: Lau
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz 2>/dev/null)" = 401 ] || fail "/healthz auf Port 80 ohne Sitzung nicht 401"
 [ "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8080/ 2>/dev/null)" = "303 http://127.0.0.1:8080/anmelden" ] \
   || fail "Seite ohne Sitzung leitet nicht auf /anmelden"
-python3 - "$DATA/host/werk.json" <<'PY'
-import base64, hashlib, json, sys
-salz = bytes(range(16))
-hash_ = hashlib.scrypt(b"Etikett-Passwort", salt=salz, n=131072, r=8, p=1, maxmem=268435456, dklen=32)
-b64 = lambda roh: base64.b64encode(roh).decode()
-werk = {"format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
-        "passwort": {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": b64(salz), "hash": b64(hash_)},
-        "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
-        "bespielt": "2026-10-27", "hardware": "Test"}
-open(sys.argv[1], "w").write(json.dumps(werk))
-PY
-chmod 0644 "$DATA/host/werk.json"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -d 'passwort=falsch' http://127.0.0.1:8080/anmelden 2>/dev/null)" = 401 ] \
   || fail "falsches Passwort nicht 401"
 jar="$DATA/cookies.txt"
