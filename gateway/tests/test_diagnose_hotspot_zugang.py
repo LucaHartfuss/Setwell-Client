@@ -23,7 +23,7 @@ AUSSERHALB = ("127.0.0.1", "127.0.0.9", "127.0.0.51", "127.0.0.200")  # unter, v
 BASIS = {
     "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
     "device_state": "nicht_uebernommen", "versionen": {"gateway": "0.6.0"}, "server_ok": True, "laufzeit": None,
-    "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None, "code": None,
+    "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
 }
 
 
@@ -114,7 +114,8 @@ def _csrf(seite: str) -> str:
 
 def _fremd(port, cookie, von) -> list[int]:
     """Statuscodes von GET auf einen unbekannten Pfad (gueltig: 404; ungueltig: 303 zur Anmeldung, nie eine Sitzung),
-    POST /code und POST /wlan ohne gueltiges CSRF-Token (gueltig: 403; ungueltige Sitzung: 401)."""
+    POST auf den frueheren Pfad /code (gueltig: 404; ungueltige Sitzung: 401) und POST /wlan ohne gueltiges CSRF-Token
+    (gueltig: 403; ungueltige Sitzung: 401)."""
     return [_anfrage(port, "GET", "/gibt-es-nicht", von=von, cookie=cookie)[0],
             _anfrage(port, "POST", "/code", von=von, cookie=cookie, felder={"csrf": "x"})[0],
             _anfrage(port, "POST", "/wlan", von=von, cookie=cookie, felder={"csrf": "x", "ssid": "a", "passwort": "b"})[0]]
@@ -270,7 +271,7 @@ def test_sitzung_ist_an_die_adresse_gebunden(aufbau):
     assert status == 200 and _cookie(kopf) != cookie  # der zweite Client bekommt eine eigene Sitzung
 
 
-def test_gebundene_sitzung_ist_auch_fuer_post_code_und_wlan_nur_fuer_ihre_adresse_gueltig(aufbau):
+def test_gebundene_sitzung_ist_auch_fuer_post_nur_fuer_ihre_adresse_gueltig(aufbau):
     port, _, _ = aufbau
     cookie = _sitzung_holen(port, von=IM_BEREICH)
     _, seite, _ = _anfrage(port, "GET", "/wlan", von=IM_BEREICH, cookie=cookie)

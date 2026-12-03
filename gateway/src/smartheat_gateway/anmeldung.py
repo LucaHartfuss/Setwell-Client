@@ -49,8 +49,9 @@ HOTSPOT_SITZUNG_MAX = 8  # eigener Topf der Hotspot-Sitzungen (ohne Passwort): s
 
 WERK_DATEI = "werk.json"
 WERK_MAX_BYTES = 4096
-_FORMAT = "smartheat-werk-2"
-_FELDER = {"format", "seriennummer", "hostname", "passwort", "bespielt", "hardware"}
+_FORMAT = "smartheat-werk-3"
+_FELDER = {"format", "seriennummer", "hostname", "passwort", "uebernahme_hash", "bespielt", "hardware"}
+_UEBERNAHME_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _PASSWORT = {"verfahren", "n", "r", "p", "salz", "hash"}
 _SERIENNUMMER = re.compile(r"[A-Z0-9-]{4,32}", re.ASCII)
 _HOSTNAME = re.compile(r"[a-z0-9-]{1,63}", re.ASCII)
@@ -145,6 +146,8 @@ def _problem(daten) -> str | None:
         return "passwort.salz"
     if not _base64(passwort["hash"], HASH_BYTES):
         return "passwort.hash"
+    if not (_text(daten["uebernahme_hash"]) and _UEBERNAHME_HASH.fullmatch(daten["uebernahme_hash"])):
+        return "uebernahme_hash"
     if not _datum(daten["bespielt"]):
         return "bespielt"
     if not (_text(daten["hardware"]) and len(daten["hardware"]) <= 32):

@@ -197,8 +197,8 @@ def _werk_ablegen(host_dir) -> None:
     hello und baut ohne sie keins. Der Passworteintrag hat nur die Form (gerechnet wird in dieser Welt nichts)."""
     passwort = {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1,
                 "salz": base64.b64encode(bytes(16)).decode(), "hash": base64.b64encode(bytes(32)).decode()}
-    werk = {"format": "smartheat-werk-2", "seriennummer": "AKZ-0001", "hostname": "akzeptanz", "passwort": passwort,
-            "bespielt": "2026-01-01", "hardware": "test"}
+    werk = {"format": "smartheat-werk-3", "seriennummer": "AKZ-0001", "hostname": "akzeptanz", "passwort": passwort,
+            "uebernahme_hash": "0" * 64, "bespielt": "2026-01-01", "hardware": "test"}
     (host_dir / "werk.json").write_text(json.dumps(werk))
 
 
@@ -221,9 +221,9 @@ class Welt(Handgriffe, Diagnose):
         welt = self
 
         class _Host(GatewayDeviceHost):
-            def __init__(self, paths, mirror, *, host_dir, uebernahme_fehler_melden=None):
+            def __init__(self, paths, mirror, *, host_dir):
                 super().__init__(paths, mirror, host_dir=host_dir, clock=welt.uhr, wall=welt.uhr.epoche,
-                                 echt=welt.uhr.epoche, uebernahme_fehler_melden=uebernahme_fehler_melden)
+                                 echt=welt.uhr.epoche)
 
         class _Geraet(Device):
             def __init__(self, host, data_dir, bootstrap_url, *, befehl_fehler):

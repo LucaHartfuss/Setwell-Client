@@ -59,13 +59,10 @@ def test_speichern_schickt_ssid_und_passwort(ordner, wlan_host):
     assert ergebnis.ok is True and ergebnis.zustand.kandidat is True
 
 
-def test_verbinden_und_uebernahme_fehler(ordner, wlan_host):
+def test_verbinden_schickt_die_art_verbinden(ordner, wlan_host):
     s = wlan_host(gut())
-    c = client(ordner)
-    assert c.verbinden().ok is True
-    assert c.uebernahme_fehler("abgelehnt").ok is True
-    assert [json.loads(a) for a in s.anfragen] == [{"art": "verbinden"},
-                                                   {"art": "uebernahme_fehler", "grund": "abgelehnt"}]
+    assert client(ordner).verbinden().ok is True
+    assert [json.loads(a) for a in s.anfragen] == [{"art": "verbinden"}]
 
 
 def test_scan_wartet_auf_einen_host_der_sechs_sekunden_braucht(ordner, wlan_host):
@@ -83,7 +80,7 @@ def test_scan_wartet_auf_einen_host_der_sechs_sekunden_braucht(ordner, wlan_host
 
 def test_die_fristen_je_art_decken_den_scan_und_halten_den_rest_kurz():
     assert wlan_uebergabe.FRIST_SCAN_S >= 25.0
-    for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN, wlan_uebergabe.ART_UEBERNAHME_FEHLER):
+    for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN):
         assert wlan_uebergabe.FRISTEN_S[art] <= 5.0
     assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_SCAN] == wlan_uebergabe.FRIST_SCAN_S
     assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_ZUSTAND] == wlan_uebergabe.FRIST_ZUSTAND_S <= 2.0
@@ -103,12 +100,6 @@ def test_verbinden_gibt_bei_einem_nicht_antwortenden_host_nach_der_kurzen_frist_
     start = time.monotonic()
     _unerreichbar(WlanUebergabe(pfad=ordner / "w.sock").verbinden())
     assert time.monotonic() - start < wlan_uebergabe.FRIST_SCAN_S - 5.0
-
-
-def test_ein_unbekannter_grund_geht_nicht_an_den_host(ordner, wlan_host):
-    s = wlan_host(gut())
-    ergebnis = client(ordner).uebernahme_fehler("irgendwas")
-    assert ergebnis.ok is False and ergebnis.grund == "grund_ungueltig" and s.anfragen == []
 
 
 def test_die_ablehnung_des_hosts_kommt_mit_grund_und_zustand(ordner, wlan_host):

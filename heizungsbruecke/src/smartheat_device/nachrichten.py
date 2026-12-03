@@ -180,6 +180,9 @@ def register(*, werks_nachweis=None, **felder) -> dict:
         body["werks_nachweis"] = werks_nachweis
     pruefen("register", body, wire.REGISTER_FIELDS, wire.REGISTER_OPTIONAL)
     _host("register", body)
+    if "seriennummer" in body and (
+            not isinstance(body["seriennummer"], str) or _SERIENNUMMER.fullmatch(body["seriennummer"]) is None):
+        raise Vertragsfehler("register.seriennummer: nicht in der Form des Werks")
     _faehigkeiten("register.capabilities", body["capabilities"])
     _csr("register", body["csr"])
     return body

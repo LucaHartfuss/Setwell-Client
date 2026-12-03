@@ -1,6 +1,10 @@
 """Erzeuger fuer /werk/werk.json beim Bespielen eines Gateways (Werkzeug am Rechner der Bespiel-Station, nicht auf dem Geraet).
 
-Aufruf:  python3 gateway/release/werk_erzeugen.py --seriennummer P-0001 --hostname setwell-p-0001 ZIEL
+Aufruf:  python3 gateway/release/werk_erzeugen.py --seriennummer P-0001 --hostname setwell-p-0001 \\
+             --uebernahme-hash <64 Hexziffern, klein> ZIEL
+
+Der Hash des Uebernahme-Codes ist Pflicht und wird nur durchgereicht; den Code selbst bekommt der Erzeuger nie. Ein
+Formfehler beendet den Aufruf ohne Datei, die Meldung nennt den Wert nicht.
 
 ZIEL ist der Pfad der Datei auf der eingehaengten Partition `werk` des bespielten Datentraegers. Am Handweg (Aufruf am
 Terminal) nimmt der Erzeuger nur ein selbst erzeugtes Zufallspasswort (`passwort_erzeugen`, kein Handpasswort: aus dem
@@ -52,6 +56,7 @@ def _daten(args: argparse.Namespace, passwort: str) -> dict:
         "hostname": args.hostname,
         "passwort": {"verfahren": "scrypt", **verfahren, "salz": _b64(salz), "hash": _b64(hash_)},
         "pmk": _b64(werk.pmk(passwort, args.seriennummer)),
+        "uebernahme_hash": args.uebernahme_hash,
         "bespielt": args.bespielt,
         "hardware": args.hardware,
     }
@@ -74,6 +79,9 @@ def _parser() -> argparse.ArgumentParser:
                                      "Passwort wird erzeugt und nach dem Schreiben einmal angezeigt")
     parser.add_argument("--seriennummer", required=True)
     parser.add_argument("--hostname", required=True)
+    parser.add_argument("--uebernahme-hash", required=True, dest="uebernahme_hash",
+                        help="Hash des Uebernahme-Codes: genau 64 Hexziffern in Kleinbuchstaben (der Code selbst "
+                             "gehoert nie hierher)")
     parser.add_argument("--hardware", default=HARDWARE_STANDARD)
     parser.add_argument("--bespielt", default=date.today().isoformat(), help="Datum JJJJ-MM-TT (Standard: heute)")
     parser.add_argument("ziel", type=Path, help="Pfad der werk.json auf der eingehaengten Partition werk")
@@ -88,7 +96,7 @@ def main(argv: list[str] | None = None, *, passwort_eingabe: Callable[[str], str
         print(f"Ordner {args.ziel.parent} fehlt (Partition werk eingehaengt?)", file=sys.stderr)
         return 2
     vorab = {"format": werk.FORMAT, "seriennummer": args.seriennummer, "hostname": args.hostname,
-             "pmk": _b64(bytes(werk.PMK_BYTES)), "bespielt": args.bespielt, "hardware": args.hardware}
+             "pmk": _b64(bytes(werk.PMK_BYTES)), "uebernahme_hash": args.uebernahme_hash, "bespielt": args.bespielt, "hardware": args.hardware}
     problem = werk._problem({**vorab, "passwort": {"verfahren": "scrypt", **werk._SCRYPT,
                                                    "salz": _b64(bytes(SALZ_BYTES)), "hash": _b64(bytes(HASH_BYTES))}})
     if problem is None:

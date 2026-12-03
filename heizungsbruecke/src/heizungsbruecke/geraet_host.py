@@ -60,6 +60,7 @@ def _nicht_unterstuetzt(payload: dict) -> Failed:
 class HaDeviceHost(GeraetHostBasis):
     host = "ha"
     version = ADDON_VERSION
+    code_am_geraet = True  # Code und Hash entstehen am Geraet (Uebernahme-Code im Add-on)
     wunsch_herkunft = "soll_entity"
 
     def __init__(self, ha_api, supervisor, *, clock: Callable[[], float] = time.monotonic) -> None:
@@ -158,6 +159,10 @@ class HaDeviceHost(GeraetHostBasis):
             result = None
         self._uhr = (now, result)
         return result
+
+    def register_felder(self) -> dict:
+        """HA steuert nichts zum register bei: Hash und Code entstehen am Geraet, es gibt keine Seriennummer."""
+        return {}
 
     def hello_felder(self) -> dict:
         """Die Felder des hello, die nur dieser Host sendet: der Schalter fuer automatische Updates des Add-ons (nur

@@ -1,6 +1,7 @@
 """Zeitsteuerung der WLAN-Einrichtung: reine Logik ueber Zustand und eine Test-Uhr (`sekunden` stellt der Test vor).
 
 Randwerte: je Grenze eine Sekunde davor und genau an der Grenze; jede Folge laeuft ueber mindestens zwei Zyklen."""
+import dataclasses
 import json
 import os
 import time
@@ -22,12 +23,12 @@ class Lauf:
         self.eingaben.update(eingaben)
         self.entscheidung = None
 
-    def schritt(self, t, *, ereignis=None, versuch=None, **aenderung):
+    def schritt(self, t, *, versuch=None, **aenderung):
         self.eingaben.update(aenderung)
         e = self.eingaben
         eingabe = wlan.Eingabe(sekunden=t, kabel_adresse=e["kabel"], wlan_adresse=e["wlan"], profil_gespeichert=e["profil"],
                                uebernommen=e["uebernommen"], probestart=e["probestart"], netz_kollision=e["kollision"],
-                               uebernahme_fehler=ereignis == "uebernahme_fehler", versuch=versuch)
+                               versuch=versuch)
         self.zustand, self.entscheidung = wlan.schritt(self.zustand, eingabe)
         return self.entscheidung
 
@@ -47,7 +48,9 @@ def test_die_zeitwerte_stehen_wie_in_der_spec():
     assert (wlan.ERSTSTART_WARTEN_S, wlan.ERSTSTART_FENSTER_S, wlan.SUCHE_S) == (2 * MIN, 30 * MIN, 5 * MIN)
     assert (wlan.PROFIL_WARTEN_S, wlan.PROFIL_FENSTER_S) == (10 * MIN, 10 * MIN)
     assert wlan.NACH_UEBERNAHME_S == 30 * MIN
-    assert wlan.UEBERNAHME_FEHLER_FENSTER_S == 10 * MIN
+    assert not hasattr(wlan, "UEBERNAHME_FEHLER_FENSTER_S")
+    assert "uebernahme_fehler" not in {f.name for f in dataclasses.fields(wlan.Eingabe)}
+    assert "uebernahme_fehler_bis" not in {f.name for f in dataclasses.fields(wlan.Zustand)}
     assert wlan.VERBINDUNG_MAX_S == 90  # HS-32
     from smartheat_host import wlan_funk as f
     assert (f.IWD_BEREIT_FRIST_S + f.NETZ_SUCHE_FRIST_S + f.SCAN_WARTEN_S + f.VERBINDEN_FRIST_S
@@ -179,11 +182,7 @@ def test_ein_kabel_bei_offenem_hotspot_schliesst_ihn():
     pruefe_folge(lauf, [(500 + 119, wlan.FUNK_NICHTS), (500 + 120, H)])
 
 
-def test_das_kabel_schliesst_auch_das_fenster_nach_einem_verbindungsfehler_und_nach_dem_uebernahme_fehler():
-    lauf = Lauf(wlan=True, profil=True)
-    lauf.schritt(100, ereignis="uebernahme_fehler")
-    assert lauf.funk(101) == H
-    assert lauf.funk(102, kabel=True) != H
+def test_das_kabel_schliesst_auch_das_fenster_nach_einem_verbindungsfehler():
     lauf = Lauf()
     lauf.schritt(100, versuch=wlan.VERSUCH_PASSWORT_FALSCH)
     assert lauf.funk(101) == H
@@ -208,49 +207,17 @@ def test_nach_dem_probestart_zaehlt_die_wartezeit_ab_dessen_ende():
     assert lauf.funk(420) == H
 
 
-def test_probestart_sperrt_auch_den_uebernahme_fehler_und_den_verbindungsfehler():
-    lauf = Lauf(wlan=True, profil=True, probestart=True)
-    assert lauf.funk(100, ereignis="uebernahme_fehler") != H
+def test_probestart_sperrt_auch_den_verbindungsfehler():
     lauf = Lauf(probestart=True)
     assert lauf.funk(100, versuch=wlan.VERSUCH_NETZ_FEHLT) != H
-
-
-# --- HS-16: Uebernahme-Fehler ----------------------------------------------------------------------------------------
-
-def test_uebernahme_fehler_oeffnet_trotz_netz_einmal_10_min():
-    lauf = Lauf(wlan=True, profil=True)
-    assert lauf.funk(900) == C
-    assert lauf.funk(1000, ereignis="uebernahme_fehler") == H
-    assert "uebernahme" in lauf.entscheidung.grund.lower()
-    pruefe_folge(lauf, [(1599, H), (1600, C)])
-
-
-def test_uebernahme_fehler_oeffnet_kein_zweites_mal_auch_nicht_im_offenen_fenster():
-    lauf = Lauf(wlan=True, profil=True)
-    lauf.schritt(1000, ereignis="uebernahme_fehler")
-    assert lauf.funk(1300, ereignis="uebernahme_fehler") == H  # laeuft weiter, wird nicht verlaengert
-    pruefe_folge(lauf, [(1599, H), (1600, C)])
-    assert lauf.funk(3000, ereignis="uebernahme_fehler") == C
-    pruefe_folge(lauf, [(3001, C), (9000, C)])
-
-
-def test_uebernahme_fehler_nur_solange_nicht_uebernommen():
-    lauf = Lauf(wlan=True, profil=True, uebernommen=True)
-    assert lauf.funk(1000, ereignis="uebernahme_fehler") == C
-    assert lauf.funk(1001) == C
-    # und nach der Uebernahme auch dann nicht, wenn er zuvor schon genutzt war
-    lauf = Lauf(wlan=True, profil=True)
-    lauf.schritt(100, ereignis="uebernahme_fehler")
-    assert lauf.funk(200, uebernommen=True) == C
 
 
 # --- HS-10 / HS-14: Verbindungsversuch -------------------------------------------------------------------------------
 
 def test_liegt_ein_netz_des_geraets_im_hotspot_netz_oeffnet_kein_fenster():
-    """Fail-closed (Planung 2026-11-28): kein Zyklus-Fenster, kein Fenster nach Uebernahme-Fehler oder Fehlschlag; ein
+    """Fail-closed (Planung 2026-11-28): kein Zyklus-Fenster, kein Fenster nach einem Fehlschlag; ein
     offenes Fenster schliesst, der Grund nennt keine Adresse."""
     lauf = Lauf(profil=True, wlan=True, kollision=True)
-    assert lauf.funk(0, ereignis="uebernahme_fehler") == C
     assert lauf.funk(1, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == C
     assert "." not in lauf.entscheidung.grund and "Netz" in lauf.entscheidung.grund
     offen = Lauf()
@@ -352,11 +319,6 @@ def test_ein_fehlschlag_oeffnet_nicht_mehr_wenn_das_heim_wlan_inzwischen_verbund
     assert lauf.funk(700, versuch=wlan.VERSUCH_PASSWORT_FALSCH) == H
     e = lauf.schritt(710, wlan=True)  # die Altprofile sind zurueck und iwd verbindet sich
     assert e.funk == C and "Netz vorhanden" in e.grund
-
-
-def test_ein_uebernahme_fehler_oeffnet_trotz_wlan_netz():
-    lauf = Lauf(profil=True, wlan=True)
-    assert lauf.funk(100, ereignis="uebernahme_fehler") == H
 
 
 def test_die_grundtexte_enthalten_weder_ssid_noch_adresse():

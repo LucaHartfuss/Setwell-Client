@@ -394,23 +394,13 @@ def test_nach_erfolg_bleibt_das_fenster_zu_und_der_versuch_ist_beendet(uebergabe
     assert anfrage(uebergabe, art="scan")["grund"] == "kein_fenster"
 
 
-def test_uebernahme_fehler_wird_weitergereicht(funk):
-    u = Uebergabe(funk)  # auch ohne offenes Fenster: der Fehler oeffnet es erst
-    assert u.uebernahme_fehler_abholen() is None
-    antwort = anfrage(u, art="uebernahme_fehler", grund="abgelehnt")
-    assert antwort["ok"] is True
-    assert u.uebernahme_fehler_abholen() == "abgelehnt"
-    assert u.uebernahme_fehler_abholen() is None  # einmal je Ereignis
-    anfrage(u, art="uebernahme_fehler", grund="frist_abgelaufen")
-    assert u.uebernahme_fehler_abholen() == "frist_abgelaufen"
-
-
-@pytest.mark.parametrize("grund", [None, "", "egal", 3, "Abgelehnt"])
-def test_uebernahme_fehler_mit_unbekanntem_grund(funk, grund):
+@pytest.mark.parametrize("grund", ["abgelehnt", "frist_abgelaufen", None])
+def test_eine_anfrage_uebernahme_fehler_wird_wie_jede_unbekannte_art_abgewiesen(funk, grund):
     u = Uebergabe(funk)
     antwort = anfrage(u, art="uebernahme_fehler", grund=grund)
-    assert antwort["ok"] is False and antwort["grund"] == "grund_ungueltig"
-    assert u.uebernahme_fehler_abholen() is None
+    assert antwort["ok"] is False and antwort["grund"] == "art_unbekannt"
+    assert not hasattr(u, "uebernahme_fehler_abholen")
+    assert not hasattr(wlan_uebergabe, "ART_UEBERNAHME_FEHLER")
 
 
 def test_kein_geheimnis_im_log(uebergabe, caplog):

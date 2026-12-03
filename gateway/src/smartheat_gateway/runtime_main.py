@@ -196,8 +196,8 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     """Die Host-Schritte vor laufen; angelegt bekommt den Geraete-Host, sobald es ihn gibt (fuer vor_der_pause)."""
     ausstehend = aufraeumen(paths)  # vor dem Geraetekern: kein Rennen mit driver_login oder inventory nach hello
     host_dir = Path(os.environ.get("SHG_HOST_DIR", "/host"))
-    wlan = WlanUebergabe()  # Socket des Hosts; ein Fehler der Uebernahme geht ueber ihn an die Zeitsteuerung des Hotspots
-    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir, uebernahme_fehler_melden=wlan.uebernahme_fehler)
+    wlan = WlanUebergabe()  # Socket des Hosts fuer die WLAN-Wahl
+    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir)
     geraet.wlan = wlan
     geraet.start_markierung = ausstehend
     angelegt(geraet)
@@ -208,11 +208,10 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     # Die offene Anmeldung beim Hersteller (Adresse mit geheimem state) liest die Seite hinter der Sitzung aus der privaten
     # Token-Datei des Treibers; der Gesundheitsserver und der Zustand des Geraetekerns kennen sie nicht.
     tokens = oauth.TokenStore(paths.driver_secrets_dir / "vicare.json")
-    diagnose.start_server(DIAG_PORT, lambda: diagnose.seite(geraet, device), hostnames,
-                          zugang=Zugang(host_dir / WERK_DATEI), anmeldung=tokens.offene_anmeldung,
-                          code_anfordern=geraet.code_anfordern, wlan=geraet.wlan)
+    diagnose.start_server(DIAG_PORT, lambda: diagnose.seite(geraet), hostnames,
+                          zugang=Zugang(host_dir / WERK_DATEI), anmeldung=tokens.offene_anmeldung, wlan=geraet.wlan)
     # Dieselben erlaubten Host-Namen: der Docker-Test des Updaters fragt den Dienst `runtime` im Test-Netz.
-    diagnose.start_server(HEALTH_PORT, lambda: diagnose.seite(geraet, device), hostnames, nur_health=True)
+    diagnose.start_server(HEALTH_PORT, lambda: diagnose.seite(geraet), hostnames, nur_health=True)
     software_soll_nachholen(geraet, device)  # vor dem Geraete-Thread: kein Rennen mit einer neuen Konfiguration
     return geraet, device
 

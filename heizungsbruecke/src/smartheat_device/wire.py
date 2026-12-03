@@ -40,7 +40,7 @@ HOSTS = ("gateway", "ha")
 REGISTER_FIELDS = (
     "device_id", "public_key", "claim_code_hash", "version", "host", "capabilities", "csr",
 )
-REGISTER_OPTIONAL = ("werks_nachweis",)  # fehlt = kein Nachweis (Pruefung: eigene Spec vor der Freischaltung)
+REGISTER_OPTIONAL = ("werks_nachweis", "seriennummer")  # fehlt = kein Nachweis bzw. Host ha
 CERTIFICATE_FIELDS = ("csr",)
 CERTIFICATE_OPTIONAL = ("erneuerung",)  # true = Erneuerung auf Anforderung (Befehl zertifikat_erneuern), fehlt = false
 CAPABILITY_FIELDS = ("drivers", "zigbee")
