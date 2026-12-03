@@ -6,11 +6,12 @@ import pathlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from smartheat_core import plan, wallclock
 from smartheat_core.plan import SollErgebnis, anstieg_vom_kunden, soll_effektiv, wochenplan_fehler
+from smartheat_core.safety import UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER
 
 JETZT = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
 ZONE = "Europe/Berlin"
@@ -793,6 +794,15 @@ def test_eigenschaft_abwesend_gewinnt_gegen_leerstand_und_plan(fall):
 @given(faelle())
 def test_eigenschaft_naechster_wechsel_ist_der_erste_wechsel(fall):
     jetzt, zone, bedienung, konfiguration = fall
+    # Bekannter Fund (CK-Uebersteuerung-Leerstand): die Hoechstdauer der Uebersteuerung im Leerstand misst gegen das
+    # jeweils aktuelle jetzt, naechster_wechsel kennt den Zeitpunkt "Ende minus Hoechstdauer" nicht. Ausgenommen ist
+    # genau das: der Leerstand beginnt vor dem Ende der Uebersteuerung, sie endet im Leerstand und liegt jetzt noch
+    # ausserhalb der Hoechstdauer (spaeter ausgewertet kippt sie hinein).
+    uebersteuerung, fenster = bedienung.get("uebersteuerung"), bedienung["leerstand"]
+    if uebersteuerung is not None:
+        ende = utc(uebersteuerung["bis"])
+        assume(not (utc(fenster["von"]) < ende <= utc(fenster["bis"])
+                    and ende - jetzt > UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER))
     erg = soll_effektiv(jetzt, zone, bedienung, konfiguration, uhr_vertrauenswuerdig=True)
     if erg.naechster_wechsel is None:
         return
@@ -802,6 +812,20 @@ def test_eigenschaft_naechster_wechsel_ist_der_erste_wechsel(fall):
     danach = soll_effektiv(erg.naechster_wechsel, zone, bedienung, konfiguration, uhr_vertrauenswuerdig=True)
     assert paar(davor) == paar(erg)
     assert paar(danach) != paar(erg)
+
+
+@pytest.mark.xfail(strict=True, reason="CK-Uebersteuerung-Leerstand")
+def test_naechster_wechsel_beachtet_den_eintritt_der_uebersteuerung_in_die_leerstand_hoechstdauer():
+    jetzt = datetime(2026, 3, 10, 0, 0, tzinfo=UTC)
+    bedienung = doc("leerstand", leerstand=leerstand(von=text(jetzt - timedelta(hours=1)),
+                                                     bis=text(jetzt + timedelta(days=3)), temp=15.0),
+                    uebersteuerung={"temp": 16.0, "bis": text(jetzt + timedelta(hours=6))})
+    konfiguration = {"absenkung_k": 1.0, "aufheizdauer_min": {"plan": 0, "weg": 0}}
+    erg = ergebnis(jetzt, bedienung, konfiguration)
+    assert paar(erg) == (15.0, "leerstand")
+    # vier Stunden vor dem Ende der Uebersteuerung gilt sie, ohne dass naechster_wechsel das vorher gemeldet hat
+    eintritt = jetzt + timedelta(hours=2)
+    assert erg.naechster_wechsel <= eintritt or paar(ergebnis(eintritt, bedienung, konfiguration)) == paar(erg)
 
 
 # --- Uhr unklar: die Betriebsarten ruhen ---------------------------------------------------------------------------

@@ -56,6 +56,17 @@ def _ohne_fsync(monkeypatch):
     monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
+def _gleicher_inhalt(links, rechts) -> bool:
+    """Gleichheit zweier Dokumente, in der NaN gleich NaN ist (`==` ist dort nie wahr, auch nicht fuer dasselbe Dokument)."""
+    if isinstance(links, dict) and isinstance(rechts, dict):
+        return links.keys() == rechts.keys() and all(_gleicher_inhalt(links[schluessel], rechts[schluessel]) for schluessel in links)
+    if isinstance(links, list | tuple) and isinstance(rechts, list | tuple):
+        return len(links) == len(rechts) and all(_gleicher_inhalt(a, b) for a, b in zip(links, rechts, strict=True))
+    if isinstance(links, float) and isinstance(rechts, float) and math.isnan(links) and math.isnan(rechts):
+        return True
+    return type(links) is type(rechts) and links == rechts
+
+
 def _nur_endliche_zahlen(wert) -> bool:
     if isinstance(wert, dict):
         return all(_nur_endliche_zahlen(kind) for kind in wert.values())
@@ -275,7 +286,22 @@ def test_beliebiger_wert_an_einer_stelle_lehnt_ab_und_behaelt_das_vorige_dokumen
         if not ergebnis.ok:
             assert (store.version(art), store.inhalt(art)) == vorher
         elif ergebnis.uebernommen:
-            assert _store(Path(verzeichnis)).inhalt(art) == store.inhalt(art)
+            assert _gleicher_inhalt(_store(Path(verzeichnis)).inhalt(art), store.inhalt(art))
+
+
+def test_angenommenes_dokument_mit_nan_ist_nach_dem_neustart_dasselbe(tmp_path):
+    """Fester Fall der Eigenschaft: NaN ist nie gleich NaN, der Vergleich nach dem Neustart muss es trotzdem sein;
+    abgelehnt bleibt das vorige Dokument."""
+    (_name, art, gut, _optional), pfad = next(
+        stelle for stelle in STELLEN if stelle[0][0] == "konfiguration_mit_ursprung" and stelle[1] == ("push_regeln",))
+    store = _store(tmp_path)
+    assert store.empfangen(art, {**gut, "version": 1}).uebernommen
+    vorher = (store.version(art), store.inhalt(art))
+    ergebnis = store.empfangen(art, ersetze({**gut, "version": 2}, pfad, math.nan))
+    if ergebnis is not None and ergebnis.ok and ergebnis.uebernommen:
+        assert _gleicher_inhalt(_store(tmp_path).inhalt(art), store.inhalt(art))
+    else:
+        assert (store.version(art), store.inhalt(art)) == vorher
 
 
 @given(st.sampled_from(STELLEN))
