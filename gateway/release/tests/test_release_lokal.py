@@ -1273,7 +1273,9 @@ def test_defekter_pem_schluessel_zeigt_die_meldung_von_openssl(werk):
     ergebnis = _lauf(werk, "--probe", "--schluessel", str(kaputt), "--zertifikat", str(werk.test_kette / "release.crt"),
                      "--roots", str(werk.test_kette / "root.crt"), "--aus", str(werk.aus))
     assert ergebnis.returncode == 1 and ergebnis.stdout == ""
-    assert "Could not find private key" in ergebnis.stderr  # die Meldung von openssl pkey, nicht verschluckt
+    # die Meldung von openssl pkey, nicht verschluckt; ihr Wortlaut haengt an der openssl-Fassung (3.5: „Could not find
+    # private key“, CI-Runner: „Could not read key from <datei>“)
+    assert any(m in ergebnis.stderr for m in ("Could not find private key", "Could not read key from"))
     assert _log(werk, "docker.log") == []
 
 
