@@ -144,8 +144,9 @@ class Device:
         self._link_factory = link_factory
         self._inbox: queue.Queue = queue.Queue()
         self._stop = threading.Event()
-        # Ein beim Neustart liegengebliebener Wechsel zaehlt nicht: es gilt das alte Paar, der Befehl endet als intern.
-        bootstrap.erneuerung_verwerfen(self._dir)
+        # Ein beim Neustart liegengebliebener Wechsel zaehlt nicht: es gilt das alte Paar, der Befehl endet als intern;
+        # nur ein begonnener Tausch der Dateien wird zu Ende gefuehrt (sonst blieben Schluessel und Zertifikat ungleich).
+        bootstrap.erneuerung_fortsetzen(self._dir)
         identity.fortsetzen(self._dir)  # ein vor dem Absturz begonnenes Verwerfen der Identitaet zu Ende fuehren
         self._wechsel: _Wechsel | None = None
         self._identitaet_erneuern = False  # das Verwerfen ist geschehen, der Takt wechselt Link und Identitaet

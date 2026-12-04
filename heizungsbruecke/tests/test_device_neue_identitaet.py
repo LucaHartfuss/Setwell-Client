@@ -216,3 +216,4 @@ def test_weder_schluessel_noch_pem_stehen_im_log(tmp_path, caplog):
 def test_die_dateinamen_des_verwerfens_sind_die_des_bootstraps():
     assert (identity.CERTIFICATE_FILE, identity.ENDPOINT_FILE, identity.STATE_FILE, identity.NEU_SUFFIX) == (
         bootstrap.CERTIFICATE_FILE, bootstrap.ENDPOINT_FILE, bootstrap.STATE_FILE, bootstrap.NEU_SUFFIX)
+    assert identity.TAUSCH_MARKER_FILE == bootstrap.UEBERNAHME_MARKER

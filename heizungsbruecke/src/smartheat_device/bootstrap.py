@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 CERTIFICATE_FILE = "certificate.pem"
 NEU_SUFFIX = ".neu"  # Dateien eines laufenden Zertifikatswechsels neben den aktuellen
+#: Marker eines begonnenen Tauschs von neuem und altem Paar: liegt vor dem ersten Tausch und geht nach dem letzten.
+UEBERNAHME_MARKER = "zertifikat_tausch.marker"
 ENDPOINT_FILE = "endpoint.json"
 STATE_FILE = "bootstrap.json"
 GESPERRT_SECONDS = 6 * 3600
@@ -218,9 +220,29 @@ def erneuerung_ablegen(device_dir: Path, ident: identity_module.Identity, certif
 
 
 def erneuerung_uebernehmen(device_dir: Path) -> None:
-    """Das neue Paar ersetzt das alte (je Datei atomar, Zertifikat zuletzt: seine Datei heisst Bootstrap fertig)."""
-    os.replace(device_dir / _neu(identity_module.TLS_KEY_FILE), device_dir / identity_module.TLS_KEY_FILE)
-    os.replace(device_dir / _neu(CERTIFICATE_FILE), device_dir / CERTIFICATE_FILE)
+    """Das neue Paar ersetzt das alte (je Datei atomar, Zertifikat zuletzt: seine Datei heisst Bootstrap fertig).
+    Ein Marker liegt vor dem ersten Tausch und geht nach dem letzten; bricht der Prozess dazwischen ab, fuehrt
+    `erneuerung_fortsetzen` beim Start die Tausche zu Ende, sodass nie Schluessel und Zertifikat verschiedener Paare bleiben."""
+    dateien.schreiben_text(device_dir / UEBERNAHME_MARKER, "", modus=dateien.PRIVAT)
+    _tauschen(device_dir)
+
+
+def _tauschen(device_dir: Path) -> None:
+    """Die Tausche, die noch ausstehen (Datei mit Endung vorhanden), dann der Marker; wiederholbar."""
+    for name in (identity_module.TLS_KEY_FILE, CERTIFICATE_FILE):
+        neu = device_dir / _neu(name)
+        if neu.exists():
+            os.replace(neu, device_dir / name)
+    (device_dir / UEBERNAHME_MARKER).unlink(missing_ok=True)
+
+
+def erneuerung_fortsetzen(device_dir: Path) -> None:
+    """Beim Start: ein begonnener Tausch wird zu Ende gefuehrt, ein nicht begonnener Wechsel verworfen."""
+    if (device_dir / UEBERNAHME_MARKER).exists():
+        _tauschen(device_dir)
+        logger.info("Zertifikatswechsel nach Abbruch zu Ende gefuehrt")
+    else:
+        erneuerung_verwerfen(device_dir)
 
 
 def erneuerung_verwerfen(device_dir: Path) -> None:
