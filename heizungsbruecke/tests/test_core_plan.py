@@ -351,8 +351,12 @@ def test_uebersteuerung_im_leerstand_hat_dieselben_grenzen():
     jetzt = utc("2026-11-05T12:00:00Z")
     bis = "2026-11-05T16:00:00Z"
     for ungueltig in (15.5, 25.5):
-        erg = ergebnis(jetzt, doc("leerstand", leerstand=leerstand(), uebersteuerung={"temp": ungueltig, "bis": bis}))
+        erg = ergebnis(jetzt, doc("leerstand", leerstand=leerstand(),
+                                  uebersteuerung={"temp": ungueltig, "bis": bis, "gesetzt": "2026-11-05T12:00:00Z"}))
         assert paar(erg) == (16.0, "leerstand"), ungueltig
+    gueltig = ergebnis(jetzt, doc("leerstand", leerstand=leerstand(),
+                                  uebersteuerung={"temp": 17.0, "bis": bis, "gesetzt": "2026-11-05T12:00:00Z"}))
+    assert paar(gueltig) == (17.0, "uebersteuert")
 
 
 def test_abwesend_bis_hoechstens_365_tage_ab_der_geraeteuhr():
@@ -436,25 +440,67 @@ def test_uebersteuerung_endet_vor_dem_aufheizbeginn():
 
 def test_uebersteuerung_im_leerstand_endet_mit_dem_leerstand():
     bedienung = doc("leerstand", leerstand=leerstand(bis="2026-11-05T16:00:00Z"),
-                    uebersteuerung={"temp": 19.0, "bis": "2026-11-06T00:00:00Z"})
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-06T00:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"})
     assert ergebnis(utc("2026-11-05T12:00:00Z"), bedienung).soll_art == "leerstand"
 
 
-def test_uebersteuerung_im_leerstand_gilt_hoechstens_vier_stunden_ab_jetzt():
+def test_uebersteuerung_im_leerstand_gilt_hoechstens_vier_stunden_ab_dem_setzen():
     jetzt = utc("2026-11-05T12:00:00Z")
     ende = utc("2026-11-20T10:00:00Z")
-    genau = doc("leerstand", leerstand=leerstand(), uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:00Z"})
+    genau = doc("leerstand", leerstand=leerstand(),
+                uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"})
     erg = ergebnis(jetzt, genau)
     assert paar(erg) == (19.0, "uebersteuert")
     assert erg.naechster_wechsel == utc("2026-11-05T16:00:00Z")
-    zu_lang = doc("leerstand", leerstand=leerstand(), uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:01Z"})
+    zu_lang = doc("leerstand", leerstand=leerstand(),
+                  uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:01Z", "gesetzt": "2026-11-05T12:00:00Z"})
     erg = ergebnis(jetzt, zu_lang)
     assert paar(erg) == (16.0, "leerstand")
     assert erg.naechster_wechsel == ende  # kein Scheinwechsel zum Ende der verworfenen Uebersteuerung
 
 
+def test_uebersteuerung_im_leerstand_zaehlt_die_vier_stunden_ab_dem_setzen_nicht_ab_jetzt():
+    # zehn Stunden gesetzt: sie gilt zu keiner Zeit, auch nicht kurz vor ihrem Ende
+    bedienung = doc("leerstand", leerstand=leerstand(),
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T22:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"})
+    for stunde in range(12, 22):
+        assert paar(ergebnis(utc(f"2026-11-05T{stunde}:00:00Z"), bedienung)) == (16.0, "leerstand"), stunde
+    # vier Stunden gesetzt: zwei Stunden spaeter noch gueltig
+    bedienung["uebersteuerung"] = {"temp": 19.0, "bis": "2026-11-05T16:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"}
+    assert paar(ergebnis(utc("2026-11-05T14:00:00Z"), bedienung)) == (19.0, "uebersteuert")
+
+
+def test_uebersteuerung_im_leerstand_ohne_oder_mit_unbrauchbarem_setzzeitpunkt_gilt_nicht():
+    jetzt = utc("2026-11-05T12:00:00Z")
+    ueber = {"temp": 19.0, "bis": "2026-11-05T14:00:00Z"}
+    for gesetzt in (None, "", "gestern", 7, "2026-11-05T12:00:00"):
+        bedienung = doc("leerstand", leerstand=leerstand(), uebersteuerung={**ueber, "gesetzt": gesetzt})
+        assert paar(ergebnis(jetzt, bedienung)) == (16.0, "leerstand"), gesetzt
+    erg = ergebnis(jetzt, doc("leerstand", leerstand=leerstand(), uebersteuerung=ueber))
+    assert paar(erg) == (16.0, "leerstand")
+    assert erg.naechster_wechsel == utc("2026-11-20T10:00:00Z")
+
+
+def test_uebersteuerung_im_leerstand_mit_setzzeitpunkt_in_der_zukunft_gilt_nicht():
+    jetzt = utc("2026-11-05T12:00:00Z")
+    bedienung = doc("leerstand", leerstand=leerstand(),
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T14:00:00Z", "gesetzt": "2026-11-05T12:00:01Z"})
+    assert paar(ergebnis(jetzt, bedienung)) == (16.0, "leerstand")
+    bedienung["uebersteuerung"]["gesetzt"] = "2026-11-05T12:00:00Z"
+    assert paar(ergebnis(jetzt, bedienung)) == (19.0, "uebersteuert")
+
+
+def test_setzzeitpunkt_aendert_ausserhalb_des_leerstands_nichts():
+    kuehl = utc("2026-11-02T23:00:00Z")
+    bis = "2026-11-03T05:00:00Z"
+    for gesetzt in (None, "2026-11-02T22:00:00Z", "2026-11-04T00:00:00Z"):
+        ueber = {"temp": 20.0, "bis": bis, "gesetzt": gesetzt}
+        assert paar(ergebnis(kuehl, doc(wochenplan=wochenplan(), uebersteuerung=ueber))) == (20.0, "uebersteuert")
+
+
 def test_uebersteuerung_im_leerstand_faellt_nach_ihrem_ende_auf_die_leerstandstemperatur_zurueck():
-    bedienung = doc("leerstand", leerstand=leerstand(), uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:00Z"})
+    bedienung = doc("leerstand", leerstand=leerstand(),
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"})
     assert paar(ergebnis(utc("2026-11-05T15:59:59Z"), bedienung)) == (19.0, "uebersteuert")
     erg = ergebnis(utc("2026-11-05T16:00:00Z"), bedienung)
     assert paar(erg) == (16.0, "leerstand")
@@ -463,7 +509,7 @@ def test_uebersteuerung_im_leerstand_faellt_nach_ihrem_ende_auf_die_leerstandste
 
 def test_uebersteuerung_im_leerstand_hinter_dem_leerstandsende_gilt_nicht():
     bedienung = doc("leerstand", leerstand=leerstand(bis="2026-11-05T14:00:00Z"),
-                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T14:00:01Z"})
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T14:00:01Z", "gesetzt": "2026-11-05T12:00:00Z"})
     assert ergebnis(utc("2026-11-05T12:00:00Z"), bedienung).soll_art == "leerstand"
 
 
@@ -471,7 +517,7 @@ def test_vier_stunden_gelten_nur_im_laufenden_leerstand_nicht_vor_seinem_beginn(
     # geplanter Leerstand ab Morgen, Uebersteuerung von 6 h in der kuehlen Phase des Plans: gilt bis zu ihrem Ende
     bedienung = doc("leerstand", wochenplan=wochenplan(),
                     leerstand=leerstand(von="2026-11-03T12:00:00Z", bis="2026-11-20T10:00:00Z"),
-                    uebersteuerung={"temp": 20.0, "bis": "2026-11-03T05:00:00Z"})
+                    uebersteuerung={"temp": 20.0, "bis": "2026-11-03T05:00:00Z", "gesetzt": "2026-11-02T22:30:00Z"})
     erg = ergebnis(utc("2026-11-02T23:00:00Z"), bedienung)
     assert paar(erg) == (20.0, "uebersteuert")
     assert erg.naechster_wechsel == utc("2026-11-03T05:00:00Z")
@@ -559,12 +605,12 @@ def test_uebersteuerung_die_jetzt_endet_gilt_nicht_mehr():
 
 def test_uebersteuerung_im_leerstand_gilt_bis_zum_leerstandsende_einschliesslich():
     bedienung = doc("leerstand", leerstand=leerstand(bis="2026-11-05T16:00:00Z"),
-                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:00Z"})
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T16:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"})
     erg = ergebnis(utc("2026-11-05T12:00:00Z"), bedienung)
     assert paar(erg) == (19.0, "uebersteuert")
     assert erg.naechster_wechsel == utc("2026-11-05T16:00:00Z")
     bedienung = doc("leerstand", leerstand=leerstand(bis="2026-11-05T16:00:00Z"),
-                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T12:00:00Z"})
+                    uebersteuerung={"temp": 19.0, "bis": "2026-11-05T12:00:00Z", "gesetzt": "2026-11-05T10:00:00Z"})
     assert ergebnis(utc("2026-11-05T12:00:00Z"), bedienung).soll_art == "leerstand"
 
 
@@ -746,6 +792,8 @@ def faelle(draw, *, ueberlagerung=None, mit_aufheizen=True, mit_uebersteuerung=T
     if mit_uebersteuerung and draw(st.booleans()):
         ende = jetzt + timedelta(minutes=draw(st.integers(-60, 1000)))
         bedienung["uebersteuerung"] = {"temp": draw(st.floats(10.0, 25.0)), "bis": text(ende)}
+        if draw(st.booleans()):  # nie nach jetzt: ein spaeterer Setzzeitpunkt wird erst mit ihm gueltig, das meldet kein Wechsel
+            bedienung["uebersteuerung"]["gesetzt"] = text(jetzt - timedelta(minutes=draw(st.integers(0, 1500))))
     weg = draw(st.integers(0, 1500)) if mit_aufheizen else 0
     konfiguration = {"absenkung_k": draw(st.floats(0.0, 20.0)),
                      "aufheizdauer_min": {"plan": draw(st.integers(0, 1500)) if mit_aufheizen else 0, "weg": weg}}
@@ -794,15 +842,6 @@ def test_eigenschaft_abwesend_gewinnt_gegen_leerstand_und_plan(fall):
 @given(faelle())
 def test_eigenschaft_naechster_wechsel_ist_der_erste_wechsel(fall):
     jetzt, zone, bedienung, konfiguration = fall
-    # Bekannter Fund (CK-Uebersteuerung-Leerstand): die Hoechstdauer der Uebersteuerung im Leerstand misst gegen das
-    # jeweils aktuelle jetzt, naechster_wechsel kennt den Zeitpunkt "Ende minus Hoechstdauer" nicht. Ausgenommen ist
-    # genau das: der Leerstand beginnt vor dem Ende der Uebersteuerung, sie endet im Leerstand und liegt jetzt noch
-    # ausserhalb der Hoechstdauer (spaeter ausgewertet kippt sie hinein).
-    uebersteuerung, fenster = bedienung.get("uebersteuerung"), bedienung["leerstand"]
-    if uebersteuerung is not None:
-        ende = utc(uebersteuerung["bis"])
-        assume(not (utc(fenster["von"]) < ende <= utc(fenster["bis"])
-                    and ende - jetzt > UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER))
     erg = soll_effektiv(jetzt, zone, bedienung, konfiguration, uhr_vertrauenswuerdig=True)
     if erg.naechster_wechsel is None:
         return
@@ -814,18 +853,17 @@ def test_eigenschaft_naechster_wechsel_ist_der_erste_wechsel(fall):
     assert paar(danach) != paar(erg)
 
 
-@pytest.mark.xfail(strict=True, reason="CK-Uebersteuerung-Leerstand")
-def test_naechster_wechsel_beachtet_den_eintritt_der_uebersteuerung_in_die_leerstand_hoechstdauer():
+def test_uebersteuerung_im_leerstand_wird_nie_von_selbst_aktiv():
     jetzt = datetime(2026, 3, 10, 0, 0, tzinfo=UTC)
     bedienung = doc("leerstand", leerstand=leerstand(von=text(jetzt - timedelta(hours=1)),
                                                      bis=text(jetzt + timedelta(days=3)), temp=15.0),
-                    uebersteuerung={"temp": 16.0, "bis": text(jetzt + timedelta(hours=6))})
+                    uebersteuerung={"temp": 16.0, "bis": text(jetzt + timedelta(hours=6)), "gesetzt": text(jetzt)})
     konfiguration = {"absenkung_k": 1.0, "aufheizdauer_min": {"plan": 0, "weg": 0}}
     erg = ergebnis(jetzt, bedienung, konfiguration)
     assert paar(erg) == (15.0, "leerstand")
-    # vier Stunden vor dem Ende der Uebersteuerung gilt sie, ohne dass naechster_wechsel das vorher gemeldet hat
-    eintritt = jetzt + timedelta(hours=2)
-    assert erg.naechster_wechsel <= eintritt or paar(ergebnis(eintritt, bedienung, konfiguration)) == paar(erg)
+    # vier Stunden vor ihrem Ende wird sie nicht aktiv: die Hoechstdauer zaehlt ab dem Setzen
+    for stunden in (2, 3, 5):
+        assert paar(ergebnis(jetzt + timedelta(hours=stunden), bedienung, konfiguration)) == paar(erg)
 
 
 # --- Uhr unklar: die Betriebsarten ruhen ---------------------------------------------------------------------------
