@@ -6,7 +6,9 @@ Plausibilitaetsgrenzen seines Eintrags ergibt kein Signal. Gelesen wird erst nac
 und Kennungsregister, `_pruefen`: erreichbar, nicht erreichbar, kein Weishaupt-Muster); sie wiederholt sich nach jedem Ausfall
 und bei anderer Adresse. Nach einem Ausfall wartet der Treiber mit verdoppelter Wartezeit (Takt bis 300 s), bevor er wieder
 eine Verbindung aufbaut; die Erkennung prueft sofort. Jeder Lesefehler (ein Register oder die Verbindung) laesst den
-ganzen Stand fallen: der Cache altert, bis die Abfrage wieder gelingt. Je Abfrage liest der Treiber seriell, eine
+ganzen Stand fallen: der Cache altert, bis die Abfrage wieder gelingt. Einzige Ausnahme: meldet das Geraet bei einem
+optionalen Register (nicht jedes Modell hat es) die Modbus-Ausnahme 2 oder 3, fehlt nur dieses Signal; der Rest des
+Standes gilt, es gibt weder neue Pruefung noch Drosselung, das Log nennt es einmal je Sitzung und Register. Je Abfrage liest der Treiber seriell, eine
 Verbindung nach der anderen (der Leser baut sie je Aufruf auf und schliesst sie). Die Adresse steht nie in Log, Fehler
 oder Erkennung (S-12). Der Treiber prueft die Adresse selbst (nur private IPv4, nicht das Netz des Gateways): beim Bau
 und erneut unmittelbar vor jeder Abfrage, auch wenn der Server sie schon geprueft hat. Eine unzulaessige Adresse
@@ -21,7 +23,7 @@ from smartheat_core.zahlen import ist_endliche_zahl
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, KIND_LOCAL, DriverError, erkennung_daten
 from smartheat_gateway.drivers.weishaupt_modbus import registers
 from smartheat_gateway.drivers.weishaupt_modbus.adresse import AdresseFehler, adresse_pruefen
-from smartheat_gateway.drivers.weishaupt_modbus.leser import ModbusFehler, lesen
+from smartheat_gateway.drivers.weishaupt_modbus.leser import ModbusAusnahme, ModbusFehler, lesen
 from smartheat_gateway.paths import Paths
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,7 @@ ERREICHBAR = "erreichbar"
 NICHT_ERREICHBAR = "nicht_erreichbar"
 KEIN_WEISHAUPT = "kein_weishaupt"
 _NETZ_GRUENDE = frozenset({"nicht_erreichbar", "zeitueberschreitung", "verbindung_abgebrochen"})
+_FEHLT_AUSNAHMEN = frozenset({2, 3})  # illegal data address / value: das Register gibt es an diesem Modell nicht
 BACKOFF_MAX_S = 300.0  # laengste Wartezeit zwischen zwei Verbindungsversuchen nach einem Ausfall
 
 
@@ -96,6 +99,7 @@ class WeishauptModbusDriver:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._geprueft_adresse: str | None = None  # Adresse der gelungenen Pruefung; None: Pruefung steht aus
+        self._optional_gemeldet: set[str] = set()  # Rollen optionaler Register, die diese Sitzung schon gemeldet sind
         self._ausfaelle = 0  # Fehlschlaege in Folge
         self._naechster_versuch: float | None = None  # frueheste Uhrzeit der naechsten Verbindung nach einem Ausfall
 
@@ -183,11 +187,18 @@ class WeishauptModbusDriver:
                     self._ausfall()
                     raise DriverError("anlage_nicht_erreichbar")
                 self._geprueft_adresse = adresse
+                self._optional_gemeldet.clear()  # neue Sitzung: jedes fehlende optionale Register wieder einmal melden
             for eintrag in belegt:
                 try:
                     roh = self._leser(adresse, registers.PORT, registers.UNIT_ID, eintrag.funktion, eintrag.register,
                                       1, frist_s=FRIST_S)[0]
                 except ModbusFehler as fehler:
+                    if eintrag.optional and isinstance(fehler, ModbusAusnahme) and fehler.code in _FEHLT_AUSNAHMEN:
+                        if eintrag.rolle not in self._optional_gemeldet:  # einmal je Sitzung und Register
+                            self._optional_gemeldet.add(eintrag.rolle)
+                            logger.warning("weishaupt_modbus: optionales Register fuer %s nicht verfuegbar (Ausnahme %d),"
+                                           " kein Signal", eintrag.rolle, fehler.code)
+                        continue
                     logger.warning("weishaupt_modbus: Abfrage fehlgeschlagen (%s)", fehler.grund)
                     self._ausfall()
                     raise DriverError("anlage_nicht_erreichbar") from None

@@ -36,7 +36,8 @@ DATENTYPEN = ("u16", "s16")  # ein Register; 32-Bit-Werte kommen mit der Registe
 class Eintrag:
     """Ein Messwert: Rolle (Signalname), Ort, Datentyp, Faktor und Plausibilitaetsgrenzen (inklusive). Wert =
     Rohwert x faktor. `ungueltig`: Rohwerte (unsigniert, 0 bis 65535), die der Hersteller als Sonderwert meldet und die
-    kein Signal ergeben. Datentyp UNBEKANNT: noch nicht belegt, die uebrigen Felder duerfen dann fehlen."""
+    kein Signal ergeben. `optional`: das Register gibt es nicht bei jedem Modell (Modul nicht aktiv); meldet das Geraet dort
+    die Modbus-Ausnahme 2 oder 3, fehlt nur dieses Signal. Datentyp UNBEKANNT: noch nicht belegt, die uebrigen Felder duerfen dann fehlen."""
 
     rolle: str
     funktion: int | None
@@ -47,8 +48,11 @@ class Eintrag:
     untergrenze: float | None
     obergrenze: float | None
     ungueltig: frozenset[int] = frozenset()
+    optional: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.optional, bool):
+            raise ValueError(f"Eintrag {self.rolle}: optional muss ein Wahrheitswert sein")
         if self.funktion is not None and self.funktion not in ERLAUBTE_FUNKTIONEN:
             raise ValueError("Funktionscode ist kein Lesecode")
         if (not isinstance(self.ungueltig, frozenset)
@@ -79,8 +83,11 @@ REGISTER: tuple[Eintrag, ...] = (
     Eintrag("outdoor_temp", FC_INPUT, 30001, "s16", 0.1, "degC", -40.0, 60.0, _KEIN_FUEHLER),
     Eintrag("flow_temperature", FC_INPUT, 33104, "s16", 0.1, "degC", 0.0, 90.0, _KEIN_FUEHLER),  # WP-Vorlauf
     Eintrag("return_temperature", FC_INPUT, 33105, "s16", 0.1, "degC", 0.0, 90.0, _KEIN_FUEHLER),
-    Eintrag("energy_thermal_heating", FC_INPUT, 36201, "u16", 1.0, "kWh", 0.0, 1e5),  # Tageszaehler
-    Eintrag("energy_thermal_dhw", FC_INPUT, 36301, "u16", 1.0, "kWh", 0.0, 1e5),  # Tageszaehler
-    Eintrag("energy_electrical_total", FC_INPUT, 36701, "u16", 1.0, "kWh", 0.0, 1e5),  # Tageszaehler; nicht jedes Modell
+    Eintrag("energy_thermal_heating", FC_INPUT, 36201, "u16", 1.0, "kWh", 0.0, 1e5,
+            optional=True),  # Tageszaehler
+    Eintrag("energy_thermal_dhw", FC_INPUT, 36301, "u16", 1.0, "kWh", 0.0, 1e5,
+            optional=True),  # Tageszaehler
+    Eintrag("energy_electrical_total", FC_INPUT, 36701, "u16", 1.0, "kWh", 0.0, 1e5,
+            optional=True),  # Tageszaehler; nicht jedes Modell (Ausnahme 2: Modul nicht aktiv)
     _offen("generator_state", "", None, None, register=33101),  # Betrieb: Aufzaehlung, Zuordnung zu Statustexten offen
 )

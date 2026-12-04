@@ -716,3 +716,108 @@ def test_gegen_den_simulator_andere_unit_id_am_geraet(data_dir, clock):
         instanz.poll_once()
         assert instanz.signals() == {} and instanz._pruefen() == KEIN_WEISHAUPT
         assert set(sim.funktionscodes) <= {FC_INPUT}
+
+
+# --- optionale Register: ein Modul, das nicht jedes Modell hat, laesst nicht den ganzen Stand fallen ---
+
+OPTIONAL = ("energy_thermal_heating", "energy_thermal_dhw", "energy_electrical_total")
+PFLICHT = ("outdoor_temp", "flow_temperature", "return_temperature")
+_JE_ROLLE = {e.rolle: e for e in registers.REGISTER}
+
+
+def _echte_tabelle_ohne(*rollen):
+    fehlt = {_JE_ROLLE[r].register for r in rollen}
+    return {schluessel: wert for schluessel, wert in _echte_tabelle().items() if schluessel[2] not in fehlt}
+
+
+def _meldungen(caplog) -> int:
+    return sum("nicht verfuegbar" in r.getMessage() for r in caplog.records)
+
+
+def _leser_mit_fehler(rolle, fehler):
+    ziel = _JE_ROLLE[rolle].register
+
+    def leser(host, port, unit, funktion, start, anzahl, *, frist_s):
+        if start == ziel:
+            raise fehler
+        return (300,) * anzahl
+
+    return leser
+
+
+def test_optional_ist_genau_bei_den_drei_energiezaehlern_gesetzt():
+    assert {e.rolle for e in registers.REGISTER if e.optional} == set(OPTIONAL)
+    assert registers.Eintrag("x", FC_INPUT, 1, "u16", 1.0, "", 0.0, 1.0).optional is False
+
+
+def test_simulator_ohne_elektrische_energie_liefert_den_uebrigen_stand(data_dir, clock, caplog):
+    with ModbusSimulator(_echte_tabelle_ohne("energy_electrical_total")) as sim:
+        instanz = _echter_treiber(sim, data_dir, clock)
+        with caplog.at_level(logging.WARNING):
+            instanz.poll_once()
+        assert set(instanz.signals()) == set(PFLICHT) | {"energy_thermal_heating", "energy_thermal_dhw"}
+        assert instanz.read_signal("energy_thermal_dhw") == 3.0
+        assert instanz._ausfaelle == 0 and instanz._naechster_versuch is None  # keine Drosselung
+        assert instanz._geprueft_adresse == ADRESSE  # keine neue Pruefung verlangt
+        assert sim.anfragen == 7 and set(sim.funktionscodes) == {FC_INPUT}
+        assert _meldungen(caplog) == 1
+        assert str(_JE_ROLLE["energy_electrical_total"].register) not in caplog.text and ADRESSE not in caplog.text
+
+
+def test_ohne_alle_optionalen_register_bleiben_die_pflichtsignale_und_die_pruefung_haelt(data_dir, clock):
+    with ModbusSimulator(_echte_tabelle_ohne(*OPTIONAL)) as sim:
+        instanz = _echter_treiber(sim, data_dir, clock)
+        instanz.poll_once()
+        clock.advance(POLL)
+        instanz.poll_once()
+        assert set(instanz.signals()) == set(PFLICHT)
+        assert instanz._ausfaelle == 0 and instanz._geprueft_adresse == ADRESSE
+        assert sim.anfragen == 1 + 6 + 6  # eine Pruefung, danach je Abfrage sechs Register
+
+
+@pytest.mark.parametrize("code", [2, 3])
+def test_ausnahme_2_oder_3_am_optionalen_register_nur_dieses_signal_fehlt(data_dir, clock, code):
+    instanz = bau(data_dir, clock, _leser_mit_fehler("energy_thermal_dhw", ModbusAusnahme(code)),
+                  tabelle=registers.REGISTER)
+    instanz.poll_once()
+    assert set(instanz.signals()) == set(PFLICHT) | {"energy_thermal_heating", "energy_electrical_total"}
+    assert instanz._ausfaelle == 0 and instanz._geprueft_adresse == ADRESSE
+
+
+def test_log_einmal_je_sitzung_und_register_nach_neuer_pruefung_wieder(data_dir, clock, caplog):
+    with ModbusSimulator(_echte_tabelle_ohne("energy_electrical_total")) as sim:
+        instanz = _echter_treiber(sim, data_dir, clock)
+        with caplog.at_level(logging.WARNING):
+            instanz.poll_once()
+            clock.advance(POLL)
+            instanz.poll_once()
+            assert _meldungen(caplog) == 1
+            instanz._geprueft_adresse = None  # neue Sitzung (nach Ausfall oder Adresswechsel)
+            clock.advance(POLL)
+            instanz.poll_once()
+            assert _meldungen(caplog) == 2
+
+
+@pytest.mark.parametrize("rolle", ["flow_temperature", "return_temperature"])
+def test_ausnahme_an_pflichtregister_laesst_den_ganzen_stand_fallen(data_dir, clock, rolle):
+    with ModbusSimulator(_echte_tabelle_ohne(rolle)) as sim:  # Simulator antwortet mit Ausnahme 2
+        instanz = _echter_treiber(sim, data_dir, clock)
+        instanz.poll_once()
+        assert instanz._cache == {} and instanz._ausfaelle == 1
+        assert instanz._geprueft_adresse is None and instanz._naechster_versuch is not None
+
+
+@pytest.mark.parametrize("grund", ["zeitueberschreitung", "verbindung_abgebrochen", "antwort_ungueltig",
+                                   "nicht_erreichbar"])
+def test_anderer_fehler_an_optionalem_register_laesst_den_ganzen_stand_fallen(data_dir, clock, grund):
+    instanz = bau(data_dir, clock, _leser_mit_fehler("energy_electrical_total", ModbusFehler(grund)),
+                  tabelle=registers.REGISTER)
+    instanz.poll_once()
+    assert instanz._cache == {} and instanz._ausfaelle == 1 and instanz._geprueft_adresse is None
+
+
+def test_andere_ausnahme_an_optionalem_register_laesst_den_ganzen_stand_fallen(data_dir, clock):
+    instanz = bau(data_dir, clock, _leser_mit_fehler("energy_electrical_total", ModbusAusnahme(4)),
+                  tabelle=registers.REGISTER)
+    instanz.poll_once()
+    assert instanz._cache == {} and instanz._ausfaelle == 1
