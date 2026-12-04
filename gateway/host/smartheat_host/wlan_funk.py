@@ -267,6 +267,10 @@ class SchliessenOffen(OSError):
     der Aufrufer muss das Schliessen wiederholen."""
 
 
+class _VersuchAbgelaufen(Exception):
+    """Die Gesamtfrist des Verbindungsversuchs ist aufgebraucht (kein `OSError`: kein Fehler des Funks)."""
+
+
 class FunkAnbindung:
     """Hotspot und Heim-WLAN hinter der Schnittstelle der Uebergabe (`scan`, `verbinden`, `profil_ersetzen`) plus
     `hotspot_oeffnen`/`hotspot_schliessen` fuer die Zeitsteuerung. Nicht threadsicher."""
@@ -289,14 +293,41 @@ class FunkAnbindung:
         self._dns: Prozess | None = None  # dnsmasq: gleicher Lebenszyklus, nie im Station-Betrieb
         self._zuletzt: list[str] = []  # zuletzt gescannte Netze (fuer den Hotspot-Zustand)
         self._ergebnis: str | None = None
+        self._deckel: float | None = None  # Ende des laufenden Verbindungsversuchs auf der Uhr (`wlan.VERBINDUNG_MAX_S`)
 
     # --- Hilfen ---
 
     def _befehl(self, argv: list[str], frist_s: float = BEFEHL_FRIST_S) -> str:
-        rc, ausgabe = self._laeufer.ausfuehren(argv, frist_s)
+        rc, ausgabe = self._ausfuehren(argv, frist_s)
         if rc != 0:
             raise OSError(f"Befehl {argv[0]} fehlgeschlagen")
         return ausgabe
+
+    def _ausfuehren(self, argv: list[str], frist_s: float) -> tuple[int, str]:
+        """Fuehrt einen Befehl aus. Laeuft ein Verbindungsversuch (`_deckel` gesetzt), bekommt er hoechstens die Restzeit bis
+        zum Ende des Versuchs; ist sie aufgebraucht oder laeuft der Befehl in die gekuerzte Frist, endet der Versuch."""
+        if self._deckel is None:
+            return self._laeufer.ausfuehren(argv, frist_s)
+        rest = self._deckel - self._uhr()
+        if rest <= 0:
+            raise _VersuchAbgelaufen
+        try:
+            return self._laeufer.ausfuehren(argv, min(frist_s, rest))
+        except TimeoutError:
+            if rest < frist_s:
+                raise _VersuchAbgelaufen from None
+            raise
+
+    def _warten(self, sekunden: float) -> None:
+        """Schlaeft, im Verbindungsversuch nicht ueber dessen Ende hinaus."""
+        if self._deckel is not None:
+            sekunden = min(sekunden, max(self._deckel - self._uhr(), 0.0))
+        self._schlafen(sekunden)
+
+    def _ende(self, frist_s: float) -> float:
+        """Ende einer Wartefrist, im Verbindungsversuch hoechstens das Ende des Versuchs."""
+        ende = self._uhr() + frist_s
+        return ende if self._deckel is None else min(ende, self._deckel)
 
     @property
     def hotspot_offen(self) -> bool:
@@ -500,8 +531,8 @@ class FunkAnbindung:
 
     def _station_scan(self) -> list[str]:
         with contextlib.suppress(OSError):  # laeuft schon ein Scan, liefert get-networks trotzdem die bekannte Liste
-            self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "scan"], BEFEHL_FRIST_S)
-        self._schlafen(SCAN_WARTEN_S)
+            self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "scan"], BEFEHL_FRIST_S)
+        self._warten(SCAN_WARTEN_S)
         netze = _ssids_aus_iwctl(self._befehl(["iwctl", "station", SCHNITTSTELLE, "get-networks"]))
         self._zuletzt = netze
         return list(netze)
@@ -514,13 +545,21 @@ class FunkAnbindung:
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
         self._ergebnis = None
+        beginn = self._uhr()
         try:
             self.profile_zurueckspielen()  # Rest eines frueheren Versuchs zuerst auf den Altstand
             self._sichern()
             self._profil_schreiben(ssid, passwort)
             if self.hotspot_offen:
-                self.hotspot_schliessen()
-            ergebnis = self._versuch(ssid)
+                self.hotspot_schliessen()  # nicht gekuerzt (ein halb geschlossener Hotspot waere gefaehrlicher), zaehlt aber mit
+            self._deckel = beginn + wlan.VERBINDUNG_MAX_S
+            try:
+                ergebnis = self._versuch(ssid)
+            except _VersuchAbgelaufen:
+                log.info("Verbindungsversuch: Gesamtfrist aufgebraucht")
+                ergebnis = wlan.VERSUCH_NETZ_FEHLT
+            finally:
+                self._deckel = None
         except Exception:
             with contextlib.suppress(OSError):  # bleibt der Ordner, spielt ihn der naechste Start oder Versuch zurueck
                 self.profile_zurueckspielen()
@@ -651,11 +690,12 @@ class FunkAnbindung:
         """Das Netz stand vor `connect` im Scan. Nur "Operation failed" (die Ablehnung der Anmeldung, belegt: SAE-Status 16)
         gilt als falsches Passwort; "not found" ist `netz_fehlt`. "busy" wird einmal nach kurzer Wartezeit wiederholt, bleibt
         es so, und bei "aborted" oder einer unbekannten Antwort ist es kein Beleg fuer das Passwort: `OSError` (Funk-Fehler,
-        Altprofile kommen zurueck)."""
+        Altprofile kommen zurueck). Ist die Gesamtfrist des Versuchs (`_deckel`) aufgebraucht, wirft ein Befehl oder eine
+        Wartezeit `_VersuchAbgelaufen`."""
         if not self._auf_station_warten() or not self._auf_netz_warten(ssid):
             return wlan.VERSUCH_NETZ_FEHLT
         for versuch in range(CONNECT_VERSUCHE):
-            rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
+            rc, ausgabe = self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
             if rc == 0:
                 return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
             kategorie = _connect_kategorie(ausgabe)
@@ -665,25 +705,25 @@ class FunkAnbindung:
             if kategorie == "operation_failed":
                 return wlan.VERSUCH_PASSWORT_FALSCH
             if kategorie == "busy" and versuch + 1 < CONNECT_VERSUCHE:
-                self._schlafen(CONNECT_BUSY_WARTEN_S)
+                self._warten(CONNECT_BUSY_WARTEN_S)
                 continue
             break
         raise OSError("iwctl connect ohne verwertbare Antwort")
 
     def _auf_station_warten(self) -> bool:
-        ende = self._uhr() + IWD_BEREIT_FRIST_S
+        ende = self._ende(IWD_BEREIT_FRIST_S)
         while True:
-            rc, _ = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "show"], BEFEHL_FRIST_S)
+            rc, _ = self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "show"], BEFEHL_FRIST_S)
             if rc == 0:
                 return True
             if self._uhr() >= ende:
                 return False
-            self._schlafen(1.0)
+            self._warten(1.0)
 
     def _auf_netz_warten(self, ssid: str) -> bool:
         """True, sobald `ssid` im Scan der Station steht. Direkt nach dem Start antwortet iwd schon, kennt aber noch kein
         Netz, und connect scheitert sofort mit "Network not found" (Labor 2026-11-29)."""
-        ende = self._uhr() + NETZ_SUCHE_FRIST_S
+        ende = self._ende(NETZ_SUCHE_FRIST_S)
         while True:
             try:
                 if ssid in self._station_scan():  # wartet selbst SCAN_WARTEN_S
@@ -707,11 +747,11 @@ class FunkAnbindung:
             self._schlafen(0.2)
 
     def _auf_adresse_warten(self) -> bool:
-        ende = self._uhr() + ADRESSE_FRIST_S
+        ende = self._ende(ADRESSE_FRIST_S)
         while True:
-            rc, ausgabe = self._laeufer.ausfuehren(["ip", "-4", "-o", "addr", "show", "dev", SCHNITTSTELLE], BEFEHL_FRIST_S)
+            rc, ausgabe = self._ausfuehren(["ip", "-4", "-o", "addr", "show", "dev", SCHNITTSTELLE], BEFEHL_FRIST_S)
             if rc == 0 and " inet " in ausgabe:
                 return True
             if self._uhr() >= ende:
                 return False
-            self._schlafen(1.0)
+            self._warten(1.0)
