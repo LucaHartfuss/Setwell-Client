@@ -63,6 +63,15 @@ def test_verwerfen_raeumt_auch_die_dateien_eines_halben_zertifikatswechsels_weg(
     assert sorted(p.name for p in ordner.iterdir()) == ["backup.json", "sicherheitssatz.json"]
 
 
+def test_verwerfen_raeumt_auch_den_marker_eines_begonnenen_paartauschs_weg(tmp_path):
+    ordner = _gerat_bereit(tmp_path)
+    (ordner / bootstrap.UEBERNAHME_MARKER).write_text("")
+
+    identity.verwerfen(ordner)
+
+    assert sorted(p.name for p in ordner.iterdir()) == ["backup.json", "sicherheitssatz.json"]
+
+
 def test_der_marker_liegt_vor_dem_ersten_loeschen(tmp_path, monkeypatch):
     ordner = _gerat_bereit(tmp_path)
     gesehen = []
