@@ -69,6 +69,32 @@ def test_erster_start_ohne_wlan_wartet_2_min_und_bleibt_dann_dauerhaft_offen_ohn
         assert "such" not in entscheidung.grund.lower()
 
 
+def test_profil_geloescht_waehrend_der_suche_oeffnet_sofort_das_dauerfenster():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [(1100, H), (1300, C)])  # Suche zwischen zwei Fenstern
+    pruefe_folge(lauf, [(1301, C)])
+    assert lauf.funk(1302, profil=False) == H
+    for t in (1500, 2200, 3000, 9000):
+        entscheidung = lauf.schritt(t)
+        assert entscheidung.funk == H, f"t={t}"
+        assert "such" not in entscheidung.grund.lower()
+
+
+def test_profil_geloescht_waehrend_eines_fensters_haelt_es_offen_ohne_suche():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [(700, H)])
+    assert lauf.funk(1150, profil=False) == H
+    for t in (1250, 1400, 2400, 9000):
+        assert lauf.funk(t) == H, f"t={t}"
+
+
+def test_profil_geloescht_nach_uebernahme_haelt_die_30_min_grenze():
+    lauf = Lauf(uebernommen=True, profil=True)
+    pruefe_folge(lauf, [(1300, C)])
+    assert lauf.funk(1302, profil=False) == H
+    pruefe_folge(lauf, [(1799, H), (1800, wlan.FUNK_NICHTS), (5000, wlan.FUNK_NICHTS)])
+
+
 def test_ohne_gespeichertes_wlan_oeffnet_nach_einem_netzverlust_das_fenster_ohne_ende():
     lauf = Lauf(wlan=True)
     pruefe_folge(lauf, [(0, wlan.FUNK_NICHTS), (5000, wlan.FUNK_NICHTS)])
