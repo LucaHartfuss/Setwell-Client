@@ -164,6 +164,7 @@ def test_kreise_einer_anlage_haben_denselben_hebelsatz():
 
 # --- Wege --------------------------------------------------------------------------------------------------------
 
+@pytest.mark.xfail(strict=True, reason="wartet auf Regel-4-Freigabe config_check.py WEG_DES_TREIBERS (Task 4)")
 def test_die_wege_des_vertrags():
     assert cc.WEGE == wire.WEGE and "vaillant_ebus" in cc.WEGE
     assert cc.WEG_DER_PLATTFORM == wire.WEG_DER_PLATTFORM and cc.WEG_DES_TREIBERS == wire.WEG_DES_TREIBERS
