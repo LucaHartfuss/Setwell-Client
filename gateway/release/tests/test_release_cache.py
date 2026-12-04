@@ -142,6 +142,53 @@ def test_schluessel_nennt_die_dockerfile_option_auf_der_kommandozeile(kontext):
     assert lauf.stdout.strip() == _kontext_schluessel(kontext)
 
 
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_geholte_datei_hat_den_modus_eines_frischen_baus(tmp_path, umask):
+    cache, quelle, ziel = tmp_path / "cache", tmp_path / "q.tar", tmp_path / "z.tar"
+    quelle.write_bytes(b"archiv")
+    release_cache.ablegen(cache, "oci-archiv", "a" * 64, quelle)
+    alt = os.umask(umask)
+    try:
+        assert release_cache.hole(cache, "oci-archiv", "a" * 64, ziel) is True
+        frisch = tmp_path / "frisch"
+        frisch.write_bytes(b"x")
+    finally:
+        os.umask(alt)
+    assert ziel.stat().st_mode & 0o777 == frisch.stat().st_mode & 0o777 == 0o666 & ~umask
+
+
+def test_copy_zeile_mit_fortsetzung_wird_zusammengefuegt():
+    text = "FROM scratch\nCOPY a/x \\\n  b/y ./ziel/\nRUN echo \\\n  COPY nicht/das\n"
+    assert release_cache.copy_quellen(text) == ["a/x", "b/y"]
+
+
+@pytest.mark.parametrize("zeile", [
+    "COPY src/*.py ./", "COPY src/a?.py ./", "COPY src/[ab] ./", "COPY --chown=1:1 src/* ./",
+    "COPY --from=bau /x ./", "COPY --from bau /x ./", "ADD src/a ./", "add https://example.org/x ./",
+    "COPY <<EOF ./x\nhallo\nEOF", 'COPY ["a b", "./"]',
+])
+def test_nicht_auswertbare_copy_und_add_zeilen_scheitern_laut(zeile):
+    with pytest.raises(ValueError, match="nicht auswertbar"):
+        release_cache.copy_quellen(f"FROM scratch\n{zeile}\n")
+
+
+def test_leeres_verzeichnis_unter_einer_copy_quelle_aendert_den_schluessel(kontext):
+    grund = _kontext_schluessel(kontext)
+    (kontext / "src" / "a" / "leer").mkdir()
+    mit = _kontext_schluessel(kontext)
+    assert mit != grund  # der Bau legt das leere Verzeichnis im Image an
+    (kontext / "src" / "a" / "leer").chmod(0o700)
+    assert _kontext_schluessel(kontext) != mit
+    (kontext / "src" / "a" / "leer").chmod(0o755)
+    assert _kontext_schluessel(kontext) == mit
+
+
+def test_vom_dockerignore_ausgeschlossenes_leeres_verzeichnis_zaehlt_nicht(kontext):
+    grund = _kontext_schluessel(kontext)
+    (kontext / "src" / "a" / "__pycache__").mkdir()
+    assert _kontext_schluessel(kontext) == grund
+
+
 GATEWAY = SKRIPT.parents[1]
 
 

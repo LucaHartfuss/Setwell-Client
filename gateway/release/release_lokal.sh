@@ -89,7 +89,7 @@
 # Schluessel (release_cache.py key): Commit, Diff, Inhalt unversionierter Dateien, jede Datei des Build-Kontexts auf der
 # Platte unter den COPY-Quellen des Dockerfiles (auch git-ignorierte, mit Dateimodus; ausser was Dockerfile.dockerignore
 # ausschliesst), Zeitstempel, Version von buildx und Docker-Server, Builder (Name, Treiber, BuildKit-Version), BUILDX_BUILDER,
-# DOCKER_HOST, SBOM-Generator, Plattform und bei --anker die Anker-Datei; beim SBOM Inhalt des Archivs und syft-Image. Nach
+# DOCKER_HOST, DOCKER_CONTEXT samt aktivem Docker-Kontext (`docker context show`), SBOM-Generator, Plattform und bei --anker die Anker-Datei; beim SBOM Inhalt des Archivs und syft-Image. Nach
 # dem Bau wird der Schluessel neu berechnet: hat sich der Kontext waehrend des Baus geaendert, wird nichts abgelegt (WARNUNG).
 # Ein Treffer verlangt Schluessel, Groesse und SHA-256 des Eintrags (Abweichung: Eintrag geloescht, neu gebaut) und wird mit
 # "aus Cache: ..." gemeldet. Die Pruefsumme schuetzt vor Beschaedigung, nicht vor jemandem mit Schreibrecht auf den Cache:
@@ -369,8 +369,10 @@ if [ "$cache_an" = 1 ]; then
   # gehoeren zum Schluessel: derselbe Quelltext baut mit einem anderen Builder ein anderes Archiv.
   buildx_auskunft="$(docker buildx inspect --bootstrap | grep -E '^(Name|Driver|BuildKit version):')" && [ -n "$buildx_auskunft" ] \
     || fehler "docker buildx inspect nicht lesbar (Cache-Schluessel)"
+  docker_kontext="$(docker context show)" && [ -n "$docker_kontext" ] || fehler "docker context show nicht lesbar (Cache-Schluessel)"
   schluessel_args=(--repo "$repo" --dockerfile "$repo/gateway/Dockerfile" --extra "epoche=$epoche" --extra "buildx=$buildx_version"
                    --extra "docker=$docker_version" --extra "buildx-builder=${BUILDX_BUILDER-}" --extra "docker-host=${DOCKER_HOST-}"
+                   --extra "docker-context=${DOCKER_CONTEXT-}" --extra "docker-context-aktiv=$docker_kontext"
                    --extra "builder=$buildx_auskunft" --extra "sbom-generator=$SBOM_GENERATOR" --extra "plattform=linux/arm64")
   [ -z "$anker" ] || schluessel_args+=(--datei "$anker")
   cache_schluessel_archiv="$(py "$here/release_cache.py" key "${schluessel_args[@]}")" || fehler "Cache-Schluessel des Archivs nicht berechnet"

@@ -45,6 +45,9 @@ logs = Path(os.environ["ATTRAPPE_LOGS"])
 if sys.argv[1:3] == ["buildx", "version"]:  # Werkzeug-Versionen fuer den Cache-Schluessel: nicht protokolliert
     print(os.environ.get("ATTRAPPE_BUILDX_VERSION", "github.com/docker/buildx v0.0.0"))
     sys.exit(0)
+if sys.argv[1:3] == ["context", "show"]:  # Docker-Kontext fuer den Cache-Schluessel: nicht protokolliert
+    print(os.environ.get("ATTRAPPE_DOCKER_CONTEXT", "default"))
+    sys.exit(0)
 if sys.argv[1:2] == ["version"]:
     print(os.environ.get("ATTRAPPE_DOCKER_VERSION", "0.0.0"))
     sys.exit(0)
@@ -1804,6 +1807,8 @@ BUILDER_VARIANTEN = {
     "buildername": {"ATTRAPPE_BUILDX_INSPECT": "Name:   anderer\nDriver: docker\nBuildKit version: v0.0.0"},
     "builder-umgebung": {"BUILDX_BUILDER": "anderer"},
     "docker-host": {"DOCKER_HOST": "unix:///anderer.sock"},
+    "docker-context-umgebung": {"DOCKER_CONTEXT": "anderer"},
+    "docker-context-auskunft": {"ATTRAPPE_DOCKER_CONTEXT": "anderer"},
 }
 
 

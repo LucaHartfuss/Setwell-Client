@@ -75,17 +75,36 @@ def _git(repo: Path, *args: str) -> bytes:
 # --- Build-Kontext: COPY-Quellen und Dockerfile.dockerignore -----------------------------------------------------------
 
 def copy_quellen(dockerfile_text: str) -> list[str]:
-    """Die Quellen der COPY-Zeilen aus dem Build-Kontext (ohne `COPY --from=`), relativ und normalisiert."""
+    """Die Quellen der COPY-Zeilen aus dem Build-Kontext, relativ und normalisiert. Fortsetzungszeilen (`\\`) werden
+    zusammengefuegt; was sich nicht sicher auswerten laesst (Wildcards, `--from`, ADD, Heredoc, JSON-Form), ist ein ValueError."""
     quellen: list[str] = []
-    for zeile in dockerfile_text.splitlines():
+    for zeile in _logische_zeilen(dockerfile_text):
         teile = zeile.split()
-        if not teile or teile[0].upper() != "COPY" or any(t.startswith("--from") for t in teile[1:]):
+        if not teile or teile[0].upper() not in ("COPY", "ADD"):
             continue
         argumente = [t for t in teile[1:] if not t.startswith("--")]
-        if any(a.startswith("[") or a.startswith("<<") for a in argumente) or len(argumente) < 2:
+        if (teile[0].upper() == "ADD" or any(t.startswith("--from") for t in teile[1:]) or len(argumente) < 2
+                or any(a.startswith("[") or a.startswith("<<") or any(w in a for w in "*?[") for a in argumente)):
             raise ValueError(f"COPY-Zeile nicht auswertbar: {zeile!r}")
         quellen.extend(posixpath.normpath(q) for q in argumente[:-1])
     return quellen
+
+
+def _logische_zeilen(text: str) -> list[str]:
+    """Dockerfile-Zeilen mit zusammengefuegten Fortsetzungen; Kommentarzeilen innerhalb einer Fortsetzung entfallen."""
+    ergebnis, offen = [], ""
+    for zeile in text.splitlines():
+        if offen and zeile.lstrip().startswith("#"):
+            continue
+        zeile = offen + zeile
+        offen = ""
+        if zeile.rstrip().endswith("\\"):
+            offen = zeile.rstrip()[:-1] + " "
+            continue
+        ergebnis.append(zeile)
+    if offen:
+        ergebnis.append(offen)
+    return ergebnis
 
 
 def _muster_regex(muster: str) -> re.Pattern:
@@ -157,11 +176,13 @@ def _ausschluss_laden(repo: Path, dockerfile: Path) -> Ausschluss:
     return Ausschluss([])
 
 
-def _kontext_dateien(repo: Path, dockerfile: Path) -> list[str]:
-    """Alle Dateien (und Symlinks) unter den COPY-Quellen, die der Bau sieht: auf der Platte, nicht nur in git."""
+def _kontext_dateien(repo: Path, dockerfile: Path) -> tuple[list[str], list[str]]:
+    """Alle Dateien (und Symlinks) sowie alle leeren Verzeichnisse unter den COPY-Quellen, die der Bau sieht: auf der Platte,
+    nicht nur in git."""
     repo, dockerfile = Path(repo), Path(dockerfile)
     ausschluss = _ausschluss_laden(repo, dockerfile)
     gefunden: set[str] = set()
+    leer: set[str] = set()
     for quelle in copy_quellen(dockerfile.read_text()):
         wurzel = repo / quelle
         if wurzel.is_symlink() or wurzel.is_file():
@@ -171,7 +192,10 @@ def _kontext_dateien(repo: Path, dockerfile: Path) -> list[str]:
                 rel = Path(ordner).relative_to(repo).as_posix()
                 links = [d for d in unterordner if (Path(ordner) / d).is_symlink()]
                 gefunden.update(f"{rel}/{name}" for name in (*dateien, *links))
-    return sorted(pfad for pfad in gefunden if not ausschluss.schliesst_aus(pfad))
+                if not unterordner and not dateien:
+                    leer.add(rel)
+    return (sorted(pfad for pfad in gefunden if not ausschluss.schliesst_aus(pfad)),
+            sorted(pfad for pfad in leer if not ausschluss.schliesst_aus(pfad)))
 
 
 def ignorierte_im_kontext(repo: Path, dockerfile: Path) -> list[str]:
@@ -198,7 +222,10 @@ def schluessel(repo: Path | None, extras: list[str], dateien: list[Path], docker
             inhalt = os.readlink(pfad).encode() if pfad.is_symlink() else _datei_hash(pfad).encode()
             _feld(hasher, "inhalt", inhalt)
         if dockerfile is not None:
-            for rel in _kontext_dateien(repo, dockerfile):
+            dateien_im_kontext, leere_ordner = _kontext_dateien(repo, dockerfile)
+            for rel in leere_ordner:
+                _feld(hasher, "kontext-ordner", f"{rel}:{stat.S_IMODE((repo / rel).stat().st_mode):o}".encode())
+            for rel in dateien_im_kontext:
                 pfad = repo / rel
                 if pfad.is_symlink():
                     _feld(hasher, "kontext", f"{rel}:link".encode())
@@ -272,6 +299,10 @@ def _kopieren(quelle, ziel: Path, sha: str, groesse: int) -> None:
     try:
         hasher, gelesen = hashlib.sha256(), 0
         with os.fdopen(fd, "wb") as aus:
+            # mkstemp legt 0600 an; ein frischer Bau schreibt 0666 abzueglich umask
+            umask = os.umask(0)
+            os.umask(umask)
+            os.fchmod(aus.fileno(), 0o666 & ~umask)
             while True:
                 try:
                     block = quelle.read(_BLOCK)
