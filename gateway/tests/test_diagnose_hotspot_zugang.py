@@ -382,15 +382,55 @@ def test_healthz_404_und_post_geben_keine_sitzung(aufbau):
         assert antwort[0] in (401, 429, 503) and _ohne_sitzung(antwort), pfad
 
 
-@pytest.mark.parametrize("herkunft", ["cross-site", "same-site"])
-def test_fremde_seite_bekommt_keine_sitzung(aufbau, herkunft):
+@pytest.mark.parametrize("herkunft", ["cross-site", "same-site", "none"])
+@pytest.mark.parametrize("pfad", ["/", "/wlan"])
+def test_das_laden_der_seite_im_hotspot_gilt_auch_als_fremder_aufruf(aufbau, herkunft, pfad):
+    """Das Captive-Fenster von Android und iOS ruft die Seite aus der Umleitung mit `Sec-Fetch-Site: cross-site` ab: im
+    offenen Hotspot bekommt auch dieser GET die Seite samt Sitzung (die Seite selbst ist ohne Token wertlos)."""
     port, _, _ = aufbau
-    for pfad in ("/", "/wlan", "/anmelden"):
-        status, _, kopf = _anfrage(port, "GET", pfad, kopf={"Sec-Fetch-Site": herkunft})
-        assert pfad == "/anmelden" or (status == 303 and kopf["Location"] == "/anmelden"), pfad
-        assert "Set-Cookie" not in kopf, pfad
-    status, _, kopf = _anfrage(port, "GET", "/", kopf={"Sec-Fetch-Site": "none"})  # der Nutzer tippt die Adresse selbst
+    status, seite, kopf = _anfrage(port, "GET", pfad, kopf={"Sec-Fetch-Site": herkunft, "Sec-Fetch-Mode": "navigate"})
     assert status == 200 and "Set-Cookie" in kopf
+    assert _csrf(_anfrage(port, "GET", "/wlan", kopf={"Sec-Fetch-Site": herkunft}, cookie=_cookie(kopf))[1])
+
+
+@pytest.mark.parametrize("herkunft", ["cross-site", "same-site"])
+def test_die_ausnahme_fuers_laden_gilt_nur_im_offenen_hotspot(aufbau, herkunft):
+    """Ausserhalb des DHCP-Bereichs (Hausnetz) und ohne offenen Hotspot bleibt der fremde Aufruf ohne Sitzung."""
+    port, wlan, _ = aufbau
+    kopf = {"Sec-Fetch-Site": herkunft}
+    for von in AUSSERHALB:
+        for pfad in ("/", "/wlan"):
+            status, _, antwort = _anfrage(port, "GET", pfad, von=von, kopf=kopf)
+            assert (status, antwort["Location"], "Set-Cookie" in antwort) == (303, "/anmelden", False), (von, pfad)
+    wlan.aktiv = False
+    for pfad in ("/", "/wlan"):
+        status, _, antwort = _anfrage(port, "GET", pfad, kopf=kopf)
+        assert (status, antwort["Location"], "Set-Cookie" in antwort) == (303, "/anmelden", False), pfad
+    wlan.aktiv, wlan.funk = True, "heim"
+    status, _, antwort = _anfrage(port, "GET", "/", kopf=kopf)
+    assert (status, antwort["Location"], "Set-Cookie" in antwort) == (303, "/anmelden", False)
+
+
+@pytest.mark.parametrize("modus", ["cors", "no-cors", "websocket"])
+def test_ein_unterressourcen_abruf_einer_fremden_seite_bekommt_keine_sitzung(aufbau, modus):
+    """Nur das Laden der Seite (Navigation) ist ausgenommen, nicht ein Abruf aus einer fremden Seite heraus."""
+    port, _, _ = aufbau
+    status, _, kopf = _anfrage(port, "GET", "/", kopf={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": modus})
+    assert status == 303 and "Set-Cookie" not in kopf
+
+
+def test_ein_absenden_aus_fremder_seite_bleibt_abgewiesen_auch_mit_der_sitzung_des_captive_fensters(aufbau):
+    port, wlan, _ = aufbau
+    fremd = {"Sec-Fetch-Site": "cross-site"}
+    status, seite, kopf = _anfrage(port, "GET", "/wlan", kopf=fremd)
+    assert status == 200
+    felder = {"csrf": _csrf(seite), "ssid": "Haus", "passwort": "geheim123"}
+    status, _, _ = _anfrage(port, "POST", "/wlan", cookie=_cookie(kopf), felder=felder, kopf=fremd)
+    assert status == 403 and [a for a in wlan.aufrufe if a[0] not in ("zustand", "scan")] == []
+    status, _, kopf2 = _anfrage(port, "POST", "/wlan", felder=felder, kopf=fremd)  # ohne Cookie: keine neue Sitzung
+    assert status == 401 and "Set-Cookie" not in kopf2
+    status, _, _ = _anfrage(port, "POST", "/wlan", cookie=_cookie(kopf), felder=felder)  # Gegenprobe: eigener Ursprung
+    assert status == 200 and ("speichern", "Haus") in wlan.aufrufe
 
 
 def test_fremder_origin_bekommt_keine_sitzung(aufbau):

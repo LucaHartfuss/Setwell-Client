@@ -2,6 +2,12 @@
 
 ## Unveröffentlicht
 
+- Geräteseite im Hotspot: Das Captive-Fenster von Android und iOS ruft die Seite als fremde Seite (`Sec-Fetch-Site:
+  cross-site`) ab; das Laden der Seite per GET im offenen Hotspot gilt deshalb nicht mehr als Fremdaufruf (nur als
+  Navigation, nur im Hotspot; jedes Absenden behält Token und Origin-Prüfung).
+- Die WLAN-Seite fragt den Host höchstens alle 10 s nach einem neuen Scan (Zwischenspeicher, ein Scan zugleich); ein
+  Verbindungsversuch verwirft ihn, das Absenden nutzt ihn nie.
+- Die WLAN-Seite erklärt, warum der Browser sie als „nicht sicher“ (http) melden kann.
 - WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
   mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist

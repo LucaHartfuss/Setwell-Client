@@ -58,6 +58,9 @@ SITZUNG_ATTRIBUTE = "HttpOnly; SameSite=Strict; Path=/; Max-Age=3600"
 ANMELDUNG_MAX_BYTES = 256  # Koerper des Anmeldeformulars; groesser wird nicht gelesen
 LAENGE_STELLEN_MAX = len(str(ANMELDUNG_MAX_BYTES))  # mehr Ziffern ergeben ohnehin mehr als 256 (und kein int() ueber 4300 Stellen)
 CROSS_SITE = ("cross-site", "same-site")  # Sec-Fetch-Site: eine fremde Seite loest die Anfrage aus
+# Wie lange ein Scan-Ergebnis fuer weitere Seitenaufrufe gilt: jeder Scan blockiert den einthreadigen Takt des Hosts bis zu
+# 20 s, ein Neuladen im Sekundentakt soll ihn nicht ausbremsen.
+SCAN_CACHE_SEKUNDEN = 10.0
 FORMULAR_TYP = "application/x-www-form-urlencoded"
 MAX_VERBINDUNGEN = 64  # gleichzeitig bediente Verbindungen; weitere werden sofort geschlossen
 ANFRAGE_MAX_BYTES = 16384  # alles, was eine Verbindung lesen darf (Anfragezeile, Kopf, Koerper); mehr schliesst sie
@@ -294,6 +297,7 @@ def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STAND
     return (
         f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1>{fehler}<table>{zeilen}</table>"
         f"<p>{html.escape(t['wlan.hinweis'])}</p>"
+        f"<p>{html.escape(t['wlan.http_hinweis'])}</p>"
         f'<form method="post" action="/wlan" autocomplete="off">{_csrf_feld(csrf)}'
         f'<p><label>{html.escape(t["wlan.label.ssid"])} <input type="text" name="ssid" list="netze" required '
         'maxlength="32" autocapitalize="none" spellcheck="false"></label>'
@@ -448,6 +452,26 @@ def start_server(
     frist = VERBINDUNG_FRIST_SECONDS
     arbeit_frist = WLAN_ARBEIT_FRIST_SECONDS
     wlan_sperre = threading.Lock()  # ein Kandidat je Zeit: speichern und verbinden zweier Anfragen mischen sich nicht
+    scan_sperre = threading.Lock()  # ein Scan zugleich; wer wartet, bekommt danach dessen Ergebnis
+    scan_stand: list = [None, None]  # [Zeitpunkt, Ergebnis] des letzten Scans (nur die Seitenaufrufe lesen ihn)
+
+    def scan_holen() -> Ergebnis:
+        """Das Ergebnis des Scans fuer einen Seitenaufruf: der Zwischenspeicher, solange er hoechstens
+        `SCAN_CACHE_SEKUNDEN` alt ist, sonst ein neuer Scan am Host. Nur `GET /wlan` ruft das; das Absenden fragt den Host
+        immer selbst."""
+        assert wlan is not None
+        with scan_sperre:
+            if scan_stand[0] is not None and jetzt() - scan_stand[0] < SCAN_CACHE_SEKUNDEN:
+                return scan_stand[1]
+            ergebnis = wlan.scan()
+            scan_stand[0], scan_stand[1] = jetzt(), ergebnis
+            return ergebnis
+
+    def scan_verwerfen() -> None:
+        """Nach einem Verbindungsversuch ist die Netzliste veraltet."""
+        with scan_sperre:
+            scan_stand[0] = scan_stand[1] = None
+
     zaehler_sperre = threading.Lock()
     zaehler: dict[str, list] = {}  # je Schluessel: [Zahl seit der letzten Journalzeile, Zeitpunkt dieser Zeile]
 
@@ -546,14 +570,20 @@ def start_server(
                 return allowed | {werk["hostname"]}
             return allowed
 
-        def _fremder_ursprung(self) -> bool:
+        def _fremder_ursprung(self, seite_laden: bool = False) -> bool:
             """Loest eine fremde Webseite im Browser eines Bewohners diese Anfrage aus? Dann wuerde sie die globale Sperre
             der Anmeldung herbeifuehren (Aussperren des Kunden). Sec-Fetch-Site cross-site/same-site, ein Origin `null`,
             ein Origin mit Host ausserhalb der erlaubten Namen (wie der Host-Header) oder mit einem anderen Host als der
             Host-Header der Anfrage zaehlt dazu (ein IP-Literal einer fremden Seite besteht die Namensliste, aber nicht
-            den Vergleich); ohne Origin (curl, aeltere Clients) bleibt der POST erlaubt."""
+            den Vergleich); ohne Origin (curl, aeltere Clients) bleibt der POST erlaubt.
+            `seite_laden` (nur das Laden einer Seite per GET im offenen Hotspot): das Captive-Fenster von Android und iOS
+            ruft die Seite aus der Umleitung als fremde Seite ab (`cross-site`); das gilt dann nicht als fremd, solange
+            es eine Navigation ist (`Sec-Fetch-Mode` fehlt oder `navigate`), nicht ein Abruf aus einer Seite heraus. Der
+            Origin-Vergleich bleibt, und jedes Absenden ruft das ohne `seite_laden` auf."""
             if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() in CROSS_SITE:
-                return True
+                modus = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
+                if not (seite_laden and modus in ("", "navigate")):
+                    return True
             namen = self._namen()
             eigener = _host_vergleich(self.headers.get("Host"))
             for ursprung in self.headers.get_all("Origin", []):
@@ -680,17 +710,18 @@ def start_server(
             token = sitzungen.neu(adresse)
             self._answer(303, extra=(("Location", ziel), ("Set-Cookie", f"{SITZUNG_COOKIE}={token}; {SITZUNG_ATTRIBUTE}")))
 
-        def _hotspot_beitritt(self) -> bool:
+        def _hotspot_beitritt(self, seite_laden: bool = False) -> bool:
             """Darf diese Anfrage ohne Sitzung im offenen Hotspot eine bekommen (Zugang, kein Gesundheitsserver, kein
-            fremder Ursprung, `_hotspot_ohne_passwort`)? Gefragt bei GET auf Seiten und bei der Antwort auf eine
-            abgewiesene WLAN-Eingabe (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
+            fremder Ursprung, `_hotspot_ohne_passwort`)? Gefragt bei GET auf Seiten (`seite_laden`: mit der Ausnahme fuer
+            das Captive-Fenster, s. `_fremder_ursprung`) und bei der Antwort auf eine abgewiesene WLAN-Eingabe
+            (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
             return (zugang is not None and not nur_health and self._sitzung() is None
-                    and not self._fremder_ursprung() and self._hotspot_ohne_passwort())
+                    and not self._fremder_ursprung(seite_laden) and self._hotspot_ohne_passwort())
 
         def do_GET(self):
             if not self._zugelassen():
                 return
-            if self.path in ("/", "/wlan") and self._hotspot_beitritt():
+            if self.path in ("/", "/wlan") and self._hotspot_beitritt(seite_laden=True):
                 # Die Sitzung kommt mit der Antwort, nie per Umleitung auf sich selbst: eine cross-site Kette (Captive-
                 # Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis.
                 assert zugang is not None
@@ -817,8 +848,7 @@ def start_server(
                 self._answer(404)
                 return
             self._arbeitsfrist()
-            ergebnis = wlan.scan()
-            self._seite(200, render_wlan(ergebnis, self._csrf() or "", self._sprache()))
+            self._seite(200, render_wlan(scan_holen(), self._csrf() or "", self._sprache()))
 
         def _wlan_wahl(self, treffer: tuple[str, Sitzungen]) -> None:
             """POST /wlan (Sitzung und Hotspot-Netz schon geprueft): Netz und Passwort an den Host, bei Annahme der
@@ -835,6 +865,7 @@ def start_server(
                 ergebnis = wlan.speichern(ssid[0], passwort[0])
                 if ergebnis.ok:
                     ergebnis = wlan.verbinden()
+            scan_verwerfen()
             if ergebnis.ok:
                 self._seite(200, render_wlan_ergebnis(self._sprache()))
             else:  # der Host lehnt ab: das Formular mit dem Grund oben, frisch, mit dem Token der Sitzung

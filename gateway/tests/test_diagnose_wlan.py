@@ -5,6 +5,7 @@ import http.client
 import ipaddress
 import logging
 import socket
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -70,9 +71,9 @@ class FakeWlan:
 def starten(monkeypatch):
     gestartet = []
 
-    def _start(wlan, *, hotspot=True):
+    def _start(wlan, *, hotspot=True, jetzt=time.monotonic):
         monkeypatch.setattr(diagnose, "im_hotspot_netz", lambda adresse: hotspot)
-        server = start_server(0, lambda: BASIS, zugang=ZUGANG, wlan=wlan)
+        server = start_server(0, lambda: BASIS, zugang=ZUGANG, wlan=wlan, jetzt=jetzt)
         gestartet.append(server)
         return server.server_address[1]
 
@@ -232,6 +233,78 @@ def test_die_seite_zeigt_netze_formular_und_zustand_ohne_selbstaktualisierung(st
     assert 'type="password"' in text and 'name="passwort"' in text and 'name="ssid"' in text
     t = lokale_texte.alle("en")
     assert t["wlan.funk.hotspot"] in text and t["wlan.verbindungsfehler.passwort_falsch"] in text
+
+
+# --- Scan-Drossel und Hinweis zu http ---
+
+def test_zwei_seitenaufrufe_nacheinander_loesen_einen_scan_aus_und_nach_ablauf_einen_neuen(starten):
+    uhr = [100.0]
+    wlan = FakeWlan()
+    port = starten(wlan, jetzt=lambda: uhr[0])
+    erste = _anfrage(port, "GET", "/wlan")
+    uhr[0] += diagnose.SCAN_CACHE_SEKUNDEN - 0.5
+    zweite = _anfrage(port, "GET", "/wlan")
+    assert erste[0] == zweite[0] == 200 and wlan.aufrufe == [("scan",)]
+    assert '<option value="Haus">' in zweite[1]  # auch die zweite Antwort traegt die Netzliste
+    uhr[0] += 1.0
+    _anfrage(port, "GET", "/wlan")
+    assert wlan.aufrufe == [("scan",), ("scan",)]
+
+
+def test_gleichzeitige_seitenaufrufe_teilen_sich_einen_scan(starten):
+    freigabe, begonnen = threading.Event(), threading.Event()
+
+    class LangsamerScan(FakeWlan):
+        def scan(self):
+            self.aufrufe.append(("scan",))
+            begonnen.set()
+            assert freigabe.wait(5)
+            return self._scan
+
+    wlan = LangsamerScan()
+    port = starten(wlan)
+    status: list[int] = []
+    arbeiter = [threading.Thread(target=lambda: status.append(_anfrage(port, "GET", "/wlan")[0])) for _ in range(3)]
+    arbeiter[0].start()
+    assert begonnen.wait(5)
+    for thread in arbeiter[1:]:
+        thread.start()
+    time.sleep(0.2)  # die beiden anderen warten jetzt auf den laufenden Scan
+    freigabe.set()
+    for thread in arbeiter:
+        thread.join(10)
+    assert status == [200, 200, 200] and wlan.aufrufe == [("scan",)]
+
+
+def test_ein_post_nutzt_den_zwischengespeicherten_scan_nie_und_verwirft_ihn(starten):
+    """Das Absenden geht immer an den Host; seine Antwort (hier der Grund einer Ablehnung) ist die Seite, nie der
+    Scan von vorhin. Nach einem Versuch gilt die Netzliste als veraltet: der naechste Aufruf scannt neu."""
+    wlan = FakeWlan(speichern=Ergebnis(False, "passwort_ungueltig", _zustand(("Anderes",))))
+    port = starten(wlan)
+    assert _anfrage(port, "GET", "/wlan")[0] == 200
+    status, text, _ = _post(port)
+    assert status == 200 and wlan.aufrufe == [("scan",), ("speichern", "Haus", GEHEIM)]
+    assert lokale_texte.alle("en")["wlan.grund.passwort_ungueltig"] in text
+    assert '<option value="Anderes">' in text and '<option value="Haus">' not in text
+    _anfrage(port, "GET", "/wlan")
+    assert wlan.aufrufe[-1] == ("scan",) and wlan.aufrufe.count(("scan",)) == 2
+
+
+def test_ein_abgewiesener_post_loest_keinen_scan_aus_und_laesst_den_zwischenspeicher_stehen(starten):
+    wlan = FakeWlan()
+    port = starten(wlan)
+    _anfrage(port, "GET", "/wlan")
+    assert _post(port, csrf="falsch")[0] == 403
+    _anfrage(port, "GET", "/wlan")
+    assert wlan.aufrufe.count(("scan",)) == 1
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+def test_die_seite_nennt_den_grund_der_http_warnung_des_browsers(starten, sprache):
+    port = starten(FakeWlan())
+    text = _anfrage(port, "GET", "/wlan", sprache=sprache)[1]
+    assert _text(sprache, "wlan.http_hinweis") in text
+    assert "http" in lokale_texte.alle(sprache)["wlan.http_hinweis"]
 
 
 def test_der_grund_funk_fehler_hat_einen_eigenen_text_in_beiden_sprachen(starten):
