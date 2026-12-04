@@ -257,6 +257,26 @@ def test_verwerfen_stellt_die_uebersteuerung_von_vor_der_eingabe_wieder_her(tmp_
     assert a.store.uebersteuerung() == {"temp": 19.0, "bis": VORHER}
 
 
+def test_verwerfen_behaelt_den_alten_setzzeitpunkt_und_verlaengert_die_hoechstdauer_nicht(tmp_path):
+    a = Aufbau(tmp_path, entprellen_s=10.0)
+    spaeter = "2026-01-15T23:00:00Z"
+    a.store.uebersteuerung_wiederherstellen({"temp": 19.0, "bis": spaeter, "gesetzt": "2026-01-15T18:00:00Z"})
+    a.weiter(timedelta(hours=1))
+    a.post(20.0, SOURCE_THERMOSTAT, herkunft="soll_entity")
+    assert a.store.uebersteuerung_gesetzt() == "2026-01-15T21:00:00Z"  # die neue Eingabe setzt neu
+    a.modus("off")
+    assert a.store.uebersteuerung() == {"temp": 19.0, "bis": spaeter}
+    assert a.store.uebersteuerung_gesetzt() == "2026-01-15T18:00:00Z"
+
+
+def test_verwerfen_ohne_vorherige_uebersteuerung_laesst_auch_keinen_setzzeitpunkt_zurueck(tmp_path):
+    a = Aufbau(tmp_path, entprellen_s=10.0)
+    a.post(19.0, SOURCE_THERMOSTAT, herkunft="soll_entity")
+    assert a.store.uebersteuerung_gesetzt() == "2026-01-15T20:00:00Z"
+    a.modus("off")
+    assert a.store.uebersteuerung_gesetzt() is None
+
+
 def test_verwerfen_nach_zwei_eingaben_stellt_die_uebersteuerung_vor_der_ersten_wieder_her(tmp_path):
     a = Aufbau(tmp_path, entprellen_s=10.0)
     a.store.uebersteuerung_setzen(19.0, VORHER)
@@ -410,6 +430,7 @@ def test_leerstand_erste_aenderung_ist_eine_uebersteuerung_von_vier_stunden(tmp_
     a.post(19.0, SOURCE_THERMOSTAT, herkunft="soll_entity", durch="nutzer")
     bis = _zeit(a.jetzt + UEBERSTEUERUNG_DAUER)
     assert a.store.uebersteuerung() == {"temp": 19.0, "bis": bis}
+    assert a.store.uebersteuerung_gesetzt() == _zeit(a.jetzt)  # die vier Stunden zaehlen ab hier
     assert a.gesendet == [(19.0, bis, "soll_entity", "nutzer")]
     assert a.beendet == [] and a.wuensche == [] and a.store.leerstand_zaehler.anzahl() == 1
 

@@ -265,12 +265,16 @@ def _abwesend_lesen(wert: object, jetzt: datetime) -> _Fenster | None:
     return _Fenster(None, bis, temp, _zeitpunkt(wert.get("aufheizen_ab")))
 
 
-def _uebersteuerung_lesen(wert: object) -> tuple[float, datetime] | None:
+def _uebersteuerung_lesen(wert: object, jetzt: datetime) -> tuple[float, datetime, datetime | None] | None:
+    """(Temperatur, Ende, Setzzeitpunkt): der Setzzeitpunkt ist None, wenn er fehlt, unlesbar ist oder in der Zukunft liegt."""
     if not isinstance(wert, Mapping):
         return None
     temp = _raumtemperatur(wert.get("temp"), uebersteuerung_temperatur_gueltig)
     bis = _zeitpunkt(wert.get("bis"))
-    return (temp, bis) if temp is not None and bis is not None else None
+    if temp is None or bis is None:
+        return None
+    gesetzt = _zeitpunkt(wert.get("gesetzt"))
+    return temp, bis, (gesetzt if gesetzt is not None and gesetzt <= jetzt else None)
 
 
 @dataclass(frozen=True)
@@ -296,7 +300,7 @@ class _Rechnung:
         self._zeiten = zeiten
         self._leerstand = _leerstand_lesen(bedienung.get("leerstand"), jetzt) if modus == "leerstand" else None
         self._abwesend = _abwesend_lesen(bedienung.get("abwesend"), jetzt) if modus == "abwesend" else None
-        self._uebersteuerung = _uebersteuerung_lesen(bedienung.get("uebersteuerung"))
+        self._uebersteuerung = _uebersteuerung_lesen(bedienung.get("uebersteuerung"), jetzt)
         aufheizdauer = konfiguration.get("aufheizdauer_min")
         if aufheizdauer is None:
             plan_dauer, weg_dauer = timedelta(0), timedelta(0)
@@ -402,16 +406,19 @@ class _Rechnung:
             return None
         return _Zustand(self._plan_zustand(fenster.bis).soll, SOLL_ART_AUFHEIZEN)
 
-    def _uebersteuerung_im_leerstand(self, zeitpunkt: datetime, bis: datetime, leerstand: _Fenster) -> bool:
+    def _uebersteuerung_im_leerstand(self, zeitpunkt: datetime, bis: datetime, gesetzt: datetime | None,
+                                     leerstand: _Fenster) -> bool:
         """Im laufenden Leerstand gilt eine Uebersteuerung nur bis zum Ende des Leerstands und hoechstens
-        UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER ab jetzt: eine laengere gilt wie nicht gesetzt (die Leerstandstemperatur)."""
-        return zeitpunkt < bis <= leerstand.bis and bis - self._jetzt <= UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER
+        UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER ab dem Setzen: eine laengere oder eine ohne gueltigen Setzzeitpunkt gilt
+        wie nicht gesetzt (die Leerstandstemperatur)."""
+        return (gesetzt is not None and zeitpunkt < bis <= leerstand.bis
+                and bis - gesetzt <= UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER)
 
     def zustand(self, zeitpunkt: datetime) -> _Zustand:
         leerstand, abwesend = self._leerstand, self._abwesend
         if leerstand is not None and leerstand.von is not None and leerstand.von <= zeitpunkt < leerstand.bis:
             if self._uebersteuerung is not None and self._uebersteuerung_im_leerstand(
-                    zeitpunkt, self._uebersteuerung[1], leerstand):
+                    zeitpunkt, self._uebersteuerung[1], self._uebersteuerung[2], leerstand):
                 return _Zustand(self._uebersteuerung[0], SOLL_ART_UEBERSTEUERT)
             return self._aufheizzustand(leerstand, zeitpunkt) or _Zustand(leerstand.temp, SOLL_ART_LEERSTAND)
         if abwesend is not None and zeitpunkt < abwesend.bis:

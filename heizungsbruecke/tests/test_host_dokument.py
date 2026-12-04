@@ -193,11 +193,12 @@ def test_an_operation_that_arrived_during_a_restart_keeps_a_running_override_in_
     pfad = config.room_target_path(1)
     pfad.parent.mkdir(parents=True, exist_ok=True)
     ueb = {"temp": 19.0, "bis": "2099-01-01T00:00:00Z"}
-    pfad.with_name(pfad.stem + ".uebersteuerung.json").write_text(json.dumps(ueb))
+    pfad.with_name(pfad.stem + ".uebersteuerung.json").write_text(json.dumps({**ueb, "gesetzt": "2098-12-31T22:00:00Z"}))
     lage = SollErgebnis(soll=16.0, soll_art="leerstand", naechster_wechsel=None)
     host, _, _, _ = _climate_start(env, angezeigt=19.0, bedienung=bedienung_inhalt(22.0), lage=lage,
                                    gespeichert={"value": 19.5, "source": "portal", "ts": "x"})
     assert host.store.value == 22.0 and host.store.uebersteuerung() == ueb and env.ha.writes == []
+    assert host.store.uebersteuerung_gesetzt() == "2098-12-31T22:00:00Z"  # der Neustart behaelt den Setzzeitpunkt
 
 
 def test_a_failed_start_alignment_is_done_again_on_connect(env):

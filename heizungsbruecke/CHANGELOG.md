@@ -3,6 +3,12 @@
 Wird im Update-Dialog des Supervisors angezeigt. Pro Version ein Abschnitt `## X.Y.Z`; der
 Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Release.
 
+## Unveröffentlicht
+
+- Eine Übersteuerung im Leerstand gilt höchstens 4 Stunden ab dem Setzen (bisher ab dem jeweiligen Tick, eine längere
+  wurde zu früh von selbst aktiv); das Gerät merkt sich dafür den Setzzeitpunkt. Eine gespeicherte Übersteuerung ohne
+  Setzzeit gilt nach dem Update im Leerstand nicht, außerhalb des Leerstands wirkt sie weiter.
+
 ## 2.1.1
 
 - Gerätekern (gemeinsam mit dem Gateway): Das Gateway übernimmt per Etikett. Es meldet bei der Anmeldung Seriennummer

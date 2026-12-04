@@ -107,11 +107,14 @@ def test_die_eingabe_des_geraets_liest_beide_dokumente_bei_jedem_aufruf():
 
 
 class _Speicher:
-    def __init__(self, ueb):
-        self.ueb = ueb
+    def __init__(self, ueb, gesetzt=None):
+        self.ueb, self.gesetzt = ueb, gesetzt
 
     def uebersteuerung(self):
         return self.ueb
+
+    def uebersteuerung_gesetzt(self):
+        return self.gesetzt if self.ueb is not None else None
 
 
 class _Dokumente:
@@ -134,11 +137,42 @@ def test_die_lokale_uebersteuerung_gilt_in_der_planeingabe_wenn_der_server_keine
     assert "uebersteuerung" not in eingabe_des_geraets(_Dokumente(), 1).bedienung
 
 
+def test_die_lokale_uebersteuerung_bringt_ihren_setzzeitpunkt_mit():
+    ueber = {"temp": 19.0, "bis": "2026-11-03T04:30:00Z"}
+    eingabe = eingabe_des_geraets(_Dokumente(), 1, _Speicher(ueber, "2026-11-02T23:00:00Z"))
+    assert eingabe.bedienung["uebersteuerung"] == {**ueber, "gesetzt": "2026-11-02T23:00:00Z"}
+    assert ueber == {"temp": 19.0, "bis": "2026-11-03T04:30:00Z"}  # der Speicher bleibt unberuehrt
+
+
 def test_die_gespiegelte_uebersteuerung_des_servers_geht_der_lokalen_vor():
     server = {"temp": 20.0, "bis": "2026-11-03T04:30:00Z"}
     lokal = {"temp": 19.0, "bis": "2026-11-03T04:30:00Z"}
-    eingabe = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(lokal))
-    assert eingabe.bedienung["uebersteuerung"] == server
+    eingabe = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(lokal, "2026-11-02T23:00:00Z"))
+    assert eingabe.bedienung["uebersteuerung"] == server  # andere Temperatur: der Eintrag des Servers, ohne Setzzeitpunkt
+    server = {"temp": 19.0, "bis": "2026-11-03T04:35:00Z"}
+    eingabe = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(lokal, "2026-11-02T23:00:00Z"))
+    assert eingabe.bedienung["uebersteuerung"] == server  # anderes Ende: ebenso
+
+
+def test_die_gespiegelte_uebersteuerung_des_servers_bekommt_den_lokalen_setzzeitpunkt_wenn_sie_dieselbe_ist():
+    server = {"temp": 19.0, "bis": "2026-11-03T04:30:00Z"}
+    lokal = {"temp": 19.0, "bis": "2026-11-03T04:30:00Z"}
+    eingabe = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(lokal, "2026-11-02T23:00:00Z"))
+    assert eingabe.bedienung["uebersteuerung"] == {**server, "gesetzt": "2026-11-02T23:00:00Z"}
+    ohne = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(lokal, None))
+    assert ohne.bedienung["uebersteuerung"] == server
+    ohne_lokal = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(None))
+    assert ohne_lokal.bedienung["uebersteuerung"] == server
+
+
+def test_ein_setzzeitpunkt_im_eintrag_des_servers_gilt_nie():
+    server = {"temp": 19.0, "bis": "2026-11-03T04:30:00Z", "gesetzt": "2026-11-03T04:00:00Z"}
+    lokal = {"temp": 19.0, "bis": "2026-11-03T04:30:00Z"}
+    for speicher in (_Speicher(None), _Speicher(lokal, None), None):
+        eingabe = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, speicher)
+        assert "gesetzt" not in eingabe.bedienung["uebersteuerung"]
+    eingabe = eingabe_des_geraets(_Dokumente(uebersteuerung=server), 1, _Speicher(lokal, "2026-11-02T23:00:00Z"))
+    assert eingabe.bedienung["uebersteuerung"]["gesetzt"] == "2026-11-02T23:00:00Z"
 
 
 def test_die_lokale_uebersteuerung_wirkt_im_soll_und_endet_zum_aufheizbeginn():
@@ -207,15 +241,18 @@ def test_uebersteuerung_im_leerstand_endet_nach_vier_stunden_und_laengere_gilt_n
     leerstand = {"von": "2026-11-01T00:00:00Z", "bis": "2026-11-20T10:00:00Z", "temp": 16.0, "aufheizen_ab": None}
     aufheizdauer = {"plan": 0, "weg": 0}
 
-    def im_leerstand(jetzt, bis):
+    def im_leerstand(jetzt, bis, gesetzt="2026-11-05T12:00:00Z"):
         return _soll(jetzt, aufheizdauer, modus="leerstand", leerstand=leerstand,
-                     uebersteuerung={"temp": 19.0, "bis": bis})
+                     uebersteuerung={"temp": 19.0, "bis": bis, "gesetzt": gesetzt})
 
     assert im_leerstand("2026-11-05T12:00:00Z", "2026-11-05T16:00:00Z") == (19.0, "uebersteuert",
                                                                            _zeit("2026-11-05T16:00:00Z"))
     assert im_leerstand("2026-11-05T16:00:00Z", "2026-11-05T16:00:00Z") == (16.0, "leerstand",
                                                                            _zeit("2026-11-20T10:00:00Z"))
     assert im_leerstand("2026-11-05T12:00:00Z", "2026-11-05T16:00:01Z") == (16.0, "leerstand",
+                                                                           _zeit("2026-11-20T10:00:00Z"))
+    # zehn Stunden gesetzt gilt auch kurz vor dem Ende nicht
+    assert im_leerstand("2026-11-05T20:00:00Z", "2026-11-05T22:00:00Z") == (16.0, "leerstand",
                                                                            _zeit("2026-11-20T10:00:00Z"))
 
 
@@ -247,7 +284,7 @@ def test_in_away_ist_die_betriebsart_abwesend():
 
 
 def test_eine_uebersteuerung_im_leerstand_aendert_die_betriebsart_nicht():
-    ueber = {"temp": 19.0, "bis": "2026-11-05T16:00:00Z"}
+    ueber = {"temp": 19.0, "bis": "2026-11-05T16:00:00Z", "gesetzt": "2026-11-05T12:00:00Z"}
     lage = _betriebsart("2026-11-05T12:00:00Z", modus="leerstand", leerstand=LEERSTAND, uebersteuerung=ueber)
 
     assert lage.art == "leerstand" and lage.danach.soll_art == "wunsch"

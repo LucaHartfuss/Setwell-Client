@@ -117,10 +117,22 @@ def eingabe_des_geraets(geraet, kreis: int, speicher=None) -> PlanEingabe | None
     Aufruf frisch gelesen. Kennt die Bedienung keine Uebersteuerung, gilt die lokale aus dem Soll-Speicher des Kreises
     (`speicher.uebersteuerung()`): sie wirkt sofort und uebersteht einen Neustart, ein Eintrag des Servers geht vor."""
     eingabe = plan_eingabe(geraet.konfiguration(), geraet.bedienung()[0], kreis)
-    if eingabe is None or speicher is None or isinstance(eingabe.bedienung.get("uebersteuerung"), Mapping):
+    if eingabe is None:
         return eingabe
-    lokal = speicher.uebersteuerung()
-    if lokal is None:
+    lokal = speicher.uebersteuerung() if speicher is not None else None
+    gesetzt = speicher.uebersteuerung_gesetzt() if speicher is not None and lokal is not None else None
+    vom_server = eingabe.bedienung.get("uebersteuerung")
+    if isinstance(vom_server, Mapping):
+        # Den Setzzeitpunkt kennt nur das Geraet: ein Eintrag des Servers traegt ihn nie, auch wenn er einen mitschickt;
+        # er bekommt den lokalen nur, wenn er dieselbe Uebersteuerung meint.
+        eintrag = {k: v for k, v in vom_server.items() if k != "gesetzt"}
+        if gesetzt is not None and lokal is not None and lokal["temp"] == eintrag.get("temp") and lokal["bis"] == eintrag.get("bis"):
+            eintrag["gesetzt"] = gesetzt
+        return PlanEingabe(zone=eingabe.zone, bedienung={**eingabe.bedienung, "uebersteuerung": eintrag},
+                           konfiguration=eingabe.konfiguration)
+    if speicher is None or lokal is None:
         return eingabe
+    if gesetzt is not None:
+        lokal = {**lokal, "gesetzt": gesetzt}
     return PlanEingabe(zone=eingabe.zone, bedienung={**eingabe.bedienung, "uebersteuerung": lokal},
                        konfiguration=eingabe.konfiguration)

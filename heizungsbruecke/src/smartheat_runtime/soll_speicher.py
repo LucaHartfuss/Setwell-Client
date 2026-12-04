@@ -23,7 +23,7 @@ und der Geraetekern (documents.py) nutzt diese Funktion; die Gleichheit der Gren
 (smartheat_device.wire.RAUM_SOLL_*) sichert test_soll_speicher.py."""
 import logging
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from smartheat_core import dateien
@@ -307,12 +307,25 @@ class TargetStore:
         """Die lokale Uebersteuerung {temp, bis} oder None (nicht gesetzt, abgelaufen). `bis`: UTC-Zeitpunkt als Text."""
         if self._ueb is not None and self._abgelaufen(self._ueb["bis"]):
             self.uebersteuerung_aufheben()
-        return dict(self._ueb) if self._ueb is not None else None
+        return {"temp": self._ueb["temp"], "bis": self._ueb["bis"]} if self._ueb is not None else None
+
+    def uebersteuerung_gesetzt(self) -> str | None:
+        """Der Zeitpunkt (UTC-Text), zu dem die lokale Uebersteuerung gesetzt wurde; None ohne Uebersteuerung oder
+        ohne gespeicherten Zeitpunkt. Er bleibt im Geraet und geht nie an den Server."""
+        self.uebersteuerung()  # eine abgelaufene Uebersteuerung faellt vorher weg
+        return self._ueb.get("gesetzt") if self._ueb is not None else None
 
     def uebersteuerung_setzen(self, temp: float, bis: str) -> None:
-        """Uebersteuerung der kuehlen Phase bis `bis`; der Aufrufer hat Temperatur und Ende geprueft. Der Wunsch
-        bleibt unveraendert."""
-        self._ueb = {"temp": float(temp), "bis": bis}
+        """Uebersteuerung der kuehlen Phase bis `bis`, gesetzt jetzt; der Aufrufer hat Temperatur und Ende geprueft.
+        Der Wunsch bleibt unveraendert."""
+        gesetzt = self.jetzt().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._ueb = {"temp": float(temp), "bis": bis, "gesetzt": gesetzt}
+        self._speichern(self._ueb_path, self._ueb)
+
+    def uebersteuerung_wiederherstellen(self, vorher: dict) -> None:
+        """Genau den Zustand einer frueheren Uebersteuerung (`temp`, `bis`, ggf. `gesetzt`) wieder einsetzen: ohne
+        gespeicherten Zeitpunkt entsteht keiner, ein verworfener Dreh verlaengert die Hoechstdauer im Leerstand nicht."""
+        self._ueb = self._ueb_lesen(vorher)
         self._speichern(self._ueb_path, self._ueb)
 
     def uebersteuerung_aufheben(self) -> None:
@@ -343,7 +356,15 @@ class TargetStore:
                 return None
         except ValueError:
             return None
-        return {"temp": float(stored["temp"]), "bis": bis}
+        ueb = {"temp": float(stored["temp"]), "bis": bis}
+        gesetzt = stored.get("gesetzt")
+        if isinstance(gesetzt, str):
+            try:
+                if datetime.fromisoformat(gesetzt).utcoffset() is not None:
+                    ueb["gesetzt"] = gesetzt
+            except ValueError:
+                pass
+        return ueb
 
     @staticmethod
     def _angezeigt_lesen(stored) -> float | None:

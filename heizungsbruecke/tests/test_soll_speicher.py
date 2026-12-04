@@ -465,6 +465,34 @@ def test_uebersteuerung_uebersteht_den_neustart_und_laesst_den_wunsch_stehen(tmp
     assert (neu.value, neu.source) == (20.0, SOURCE_PORTAL)
 
 
+def test_die_uebersteuerung_merkt_ihren_setzzeitpunkt_ueber_den_neustart(tmp_path, clock):
+    store = _store(tmp_path, clock)  # jetzt: 2026-01-15T08:00:00+01:00 = 07:00 UTC
+    assert store.uebersteuerung_gesetzt() is None
+    store.uebersteuerung_setzen(18.5, BIS)
+    assert store.uebersteuerung_gesetzt() == "2026-01-15T07:00:00Z"
+    assert store.uebersteuerung() == {"temp": 18.5, "bis": BIS}  # nur Temperatur und Ende, wie am Draht
+    assert _store(tmp_path, clock).uebersteuerung_gesetzt() == "2026-01-15T07:00:00Z"
+    store.uebersteuerung_wiederherstellen({"temp": 19.0, "bis": BIS, "gesetzt": "2026-01-15T05:30:00Z"})
+    assert _store(tmp_path, clock).uebersteuerung_gesetzt() == "2026-01-15T05:30:00Z"  # ein alter Zeitpunkt bleibt
+    store.uebersteuerung_wiederherstellen({"temp": 19.0, "bis": BIS})  # ohne Zeitpunkt entsteht keiner
+    assert store.uebersteuerung_gesetzt() is None and store.uebersteuerung() == {"temp": 19.0, "bis": BIS}
+    assert _store(tmp_path, clock).uebersteuerung_gesetzt() is None
+    store.uebersteuerung_aufheben()
+    assert store.uebersteuerung_gesetzt() is None
+    assert _store(tmp_path, clock).uebersteuerung_gesetzt() is None
+
+
+@pytest.mark.parametrize("gesetzt", [None, "", "gestern", 7, "2026-01-15T05:30:00"],
+                         ids=["fehlt", "leer", "text", "zahl", "ohne-zone"])
+def test_eine_gespeicherte_uebersteuerung_ohne_brauchbaren_setzzeitpunkt_hat_keinen(tmp_path, clock, gesetzt):
+    datei = tmp_path / "runtime" / "room_target.uebersteuerung.json"
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    datei.write_text(json.dumps({"temp": 18.5, "bis": BIS, "gesetzt": gesetzt}))
+    store = _store(tmp_path, clock)
+    assert store.uebersteuerung() == {"temp": 18.5, "bis": BIS}
+    assert store.uebersteuerung_gesetzt() is None
+
+
 def test_abgelaufene_oder_kaputte_uebersteuerung_gilt_nicht(tmp_path, clock):
     store = _store(tmp_path, clock)
     store.uebersteuerung_setzen(18.5, "2026-01-15T06:00:00Z")  # jetzt (07:00 UTC) schon vorbei
