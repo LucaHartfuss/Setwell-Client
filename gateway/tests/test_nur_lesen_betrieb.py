@@ -2,6 +2,8 @@
 ein ausser Betrieb genommener Kreis bleibt es. Kaelteschutz und Notfall-Boost loesen weiter aus, schreiben aber nichts und
 melden das genau einmal als Meldung ohne Eingriff (nie als manuellen Eingriff). Rueckstellung und Abmelden
 antworten bei Sperre, dass nichts zurueckgestellt wurde."""
+from datetime import timedelta
+
 import pytest
 from configs import SENSOR, bedienung, konfiguration
 from world import GatewayWorld
@@ -9,6 +11,7 @@ from world import GatewayWorld
 from smartheat_core import kreisansicht
 from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers.simulation import SimulationDriver
+from smartheat_runtime import entitlement
 from smartheat_runtime.status import KREIS_ZUSTAND_AUSSER_BETRIEB, KREIS_ZUSTAND_REGELT, KREIS_ZUSTAND_TESTPHASE
 
 LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
@@ -256,6 +259,119 @@ def test_unlocked_frost_protection_sends_no_message_without_intervention(world, 
     _viertelstunden(world, 6, 3.0)
     assert _kaelteschutz(world) == "frost"
     assert _kaelteschutz_meldungen(world) == []
+
+
+# --- Pilotkombination: Schreibsperre, Kreis testphase_ohne, Abo-Abfrage und Fristende ---
+
+FROST = 3.0
+
+
+def _pilot(abo: str) -> dict:
+    """Der Kreis der Pilotanlage: Testphase ohne Setwell, Abo `aktiv` oder `inaktiv` (Abo-Abfrage aus dem Dokument)."""
+    dokument = _dokument(kreisansicht.TESTPHASE_OHNE)
+    dokument["kreise"][0]["abo"] = abo
+    return dokument
+
+
+def _frist_beginnt_vor(world: GatewayWorld, *, tage: float) -> None:
+    """Das Abo ist seit `tage` Tagen inaktiv gespeichert (Wanduhr der Welt); vor dem Start der Laufzeit aufrufen."""
+    entitlement.mark_inactive(world.paths.entitlement(1), world.wall.now() - timedelta(days=tage))
+
+
+def _kennzeichen(world: GatewayWorld) -> list:
+    """`kaelteschutz`-Kennzeichen der Telemetriepakete (fehlt im Paket nur mit Raumwerten)."""
+    return [eintrag.get("kaelteschutz", "fehlt") for eintrag in world.link.of("telemetry")]
+
+
+def test_pilot_with_an_active_subscription_reports_and_flags_the_frost_protection(world, gesperrt, schreibaufrufe):
+    _einrichten(world, _pilot("aktiv"))
+    _viertelstunden(world, 4, FROST)
+    assert _kaelteschutz(world) == "frost"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert _kennzeichen(world)[-1] == "frost"
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_pilot_with_an_inactive_subscription_before_the_end_reports_the_frost_protection(world, gesperrt, schreibaufrufe):
+    """Abo-Abfrage `inaktiv`: Notbetrieb bis zum Fristende, der lokale Check laeuft weiter; die Telemetrie schickt nur
+    Raumwerte, ohne Kennzeichen (die Meldung ist dann der einzige Hinweis an den Server)."""
+    _einrichten(world, _pilot("inaktiv"))
+    assert world.result.store.state.abo_inactive_since is not None
+    _viertelstunden(world, 4, FROST)
+    assert _kaelteschutz(world) == "frost"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert world.link.of("telemetry") and set(_kennzeichen(world)) == {"fehlt"}
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_pilot_with_an_inactive_subscription_reports_the_deviation_trigger_before_the_end(world, gesperrt):
+    _einrichten(world, _pilot("inaktiv"))
+    _viertelstunden(world, 16, 17.5)
+    assert _kaelteschutz(world) == "soll"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+@pytest.mark.xfail(strict=True, reason="Luecke GA: nach dem Fristende (abo_finished, Ruhezustand) laeuft kein lokaler Check, "
+                   "also weder Kaelteschutz noch Meldung ohne Eingriff")
+def test_pilot_after_the_end_of_the_grace_period_still_reports_the_frost_protection(world, gesperrt, schreibaufrufe):
+    """Start nach dem Fristende (31 Tage inaktiv, Ende schon abgewickelt): die Runtime ist im Ruhezustand."""
+    _frist_beginnt_vor(world, tage=31)
+    _einrichten(world, _pilot("inaktiv"))
+    assert world.result.reason == "abo_beendet"
+    _viertelstunden(world, 8, FROST)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+@pytest.mark.xfail(strict=True, reason="Luecke GA: im Ruhezustand nach dem Fristende sendet der Kreis keine Telemetrie "
+                   "(Kanal gestoppt), auch kein Kennzeichen kaelteschutz")
+def test_pilot_after_the_end_of_the_grace_period_flags_the_frost_protection_in_the_telemetry(world, gesperrt):
+    _frist_beginnt_vor(world, tage=31)
+    _einrichten(world, _pilot("inaktiv"))
+    _viertelstunden(world, 8, FROST)
+    assert world.link.of("telemetry")
+    assert _kennzeichen(world)[-1] == "frost"
+
+
+@pytest.mark.xfail(strict=True, reason="Luecke GA: nach dem Fristende im laufenden Betrieb gilt dasselbe wie nach einem "
+                   "Start danach (Ruhezustand ohne lokalen Check), ein spaeterer Frost bleibt ungemeldet")
+def test_pilot_when_the_grace_period_ends_while_running_still_reports_a_later_frost_protection(
+        world, gesperrt, schreibaufrufe):
+    """Die Frist laeuft waehrend des Betriebs ab (check_grace_end); danach kommt der Frost."""
+    _frist_beginnt_vor(world, tage=29.9)
+    _einrichten(world, _pilot("inaktiv"))
+    assert not entitlement.ist_beendet(world.paths.entitlement(1))
+    _viertelstunden(world, 24, 20.0)  # sechs Stunden: das Fristende (30 Tage) liegt dahinter
+    assert entitlement.ist_beendet(world.paths.entitlement(1))
+    assert world.result.idle
+    _viertelstunden(world, 8, FROST)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_pilot_frost_protection_started_before_the_end_is_reported_and_the_end_clears_it(world, gesperrt):
+    """Ein vor dem Fristende gestarteter Lauf ist gemeldet; das Ende beendet den Lauf (Ruhezustand ohne Kaelteschutz)."""
+    _frist_beginnt_vor(world, tage=29.9)
+    _einrichten(world, _pilot("inaktiv"))
+    _viertelstunden(world, 4, FROST)
+    assert _kaelteschutz(world) == "frost"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    _viertelstunden(world, 24, FROST)  # das Fristende faellt in diese Zeit, der Raum bleibt im Frost
+    assert world.result.idle
+    assert _kaelteschutz(world) == "aus"
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+def test_unlocked_after_the_end_of_the_grace_period_the_frost_protection_does_not_act(world, monkeypatch):
+    """Ohne Sperre gilt nach dem Fristende dasselbe: kein lokaler Kaelteschutz mehr (die Anlage steht auf den
+    wiederhergestellten Ursprungswerten und ihrem eigenen Frostschutz)."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    _frist_beginnt_vor(world, tage=31)
+    _einrichten(world, _pilot("inaktiv"))
+    assert world.result.reason == "abo_beendet"
+    _viertelstunden(world, 8, FROST)
+    assert _kaelteschutz(world) == "aus"
+    assert _set_nachrichten(world) == []
 
 
 # --- Abmelden antwortet "nicht zurueckgestellt" ---
