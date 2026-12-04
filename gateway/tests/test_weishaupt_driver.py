@@ -25,6 +25,7 @@ from smartheat_gateway.paths import Paths
 
 ADRESSE = "192.168.7.23"
 POLL = 30.0
+MINDESTPAUSE_S = 30.0
 TABELLE = (
     registers.Eintrag("outdoor_temp", FC_INPUT, 100, "s16", 0.1, "degC", -40.0, 60.0),
     registers.Eintrag("flow_temperature", FC_INPUT, 101, "u16", 0.1, "degC", 0.0, 90.0),
@@ -321,6 +322,7 @@ def test_unerwarteter_fehler_in_der_schleife_beendet_den_thread_nicht(data_dir, 
 
     def leser(host, port, unit_id, funktion, start, anzahl, *, frist_s):
         stand["n"] += 1
+        clock.advance(MINDESTPAUSE_S)  # die Uhr steht still; der kurze Takt dieses Tests soll nicht an der Mindestpause haengen
         if stand["n"] == 1:
             erster.set()
             raise RuntimeError("unerwartet")
@@ -487,6 +489,7 @@ def test_gegen_den_simulator_werte_aus_der_tabelle_und_nur_lesecodes(data_dir, c
         assert instanz.read_signal("outdoor_temp") == -2.0
         assert instanz.read_signal("flow_temperature") == 35.5
         assert instanz.read_signal("return_temperature") == 40.0
+        clock.advance(MINDESTPAUSE_S)
         assert instanz.erkennung()["features"][0]["properties"]["signale"]["value"] == sorted(instanz.signals())
         assert sim.anfragen >= 6 and set(sim.funktionscodes) == {FC_HOLDING, FC_INPUT}
 
@@ -671,6 +674,7 @@ def test_erkennung_prueft_sofort_auch_waehrend_der_drosselung(data_dir, clock, l
     instanz = bau(data_dir, clock, leser)
     instanz.poll_once()
     leser.werte[KENNUNG] = 0xFFEC
+    clock.advance(MINDESTPAUSE_S)
     assert instanz.erkennung()["features"][0]["properties"]["signale"]["value"]
     instanz.poll_once()  # die Drosselung ist mit der gelungenen Pruefung vorbei
     assert instanz.read_signal("outdoor_temp") == -2.0
@@ -821,3 +825,49 @@ def test_andere_ausnahme_an_optionalem_register_laesst_den_ganzen_stand_fallen(d
                   tabelle=registers.REGISTER)
     instanz.poll_once()
     assert instanz._cache == {} and instanz._ausfaelle == 1
+
+
+# --- Mindestpause zwischen zwei Verbindungsaufbauten ---
+
+def test_erkennung_zweimal_in_5_s_baut_nur_eine_verbindung_auf_und_nach_30_s_wieder(data_dir, clock):
+    tabelle = {(registers.UNIT_ID, FC_INPUT, 100): 0xFFEC, (registers.UNIT_ID, FC_INPUT, 101): 355,
+               (registers.UNIT_ID, FC_HOLDING, 7): 80}
+    with ModbusSimulator(tabelle) as sim:
+        instanz = bau(data_dir, clock, _gegen(sim))
+        erste = instanz.erkennung()
+        anfragen = sim.anfragen
+        assert anfragen > 0
+        clock.advance(5)
+        assert instanz.erkennung() == erste and sim.anfragen == anfragen  # letztes Ergebnis, keine Verbindung
+        clock.advance(MINDESTPAUSE_S - 5)
+        assert instanz.erkennung() == erste and sim.anfragen == 2 * anfragen
+
+
+def test_erkennung_in_der_pause_nach_fehlschlag_nennt_den_bisherigen_grund_ohne_verbindung(data_dir, clock, leser):
+    leser.werte[KENNUNG] = ModbusFehler("nicht_erreichbar")
+    instanz = bau(data_dir, clock, leser)
+    with pytest.raises(DriverError):
+        instanz.erkennung()
+    anzahl = len(leser.aufrufe)
+    clock.advance(5)
+    leser.werte[KENNUNG] = 0xFFEC  # das Geraet ist wieder da, die Pause gilt trotzdem
+    with pytest.raises(DriverError) as fehler:
+        instanz.erkennung()
+    assert fehler.value.grund == "anlage_nicht_erreichbar" and len(leser.aufrufe) == anzahl
+    clock.advance(MINDESTPAUSE_S)
+    assert instanz.erkennung()["features"] and len(leser.aufrufe) > anzahl
+
+
+def test_erkennung_nach_dem_regulaeren_lesen_haelt_die_pause_ein(treiber, leser):
+    anzahl = len(leser.aufrufe)
+    treiber.erkennung()
+    assert len(leser.aufrufe) == anzahl
+
+
+def test_regulaeres_lesen_bleibt_im_takt(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    anzahl = len(leser.aufrufe)
+    clock.advance(POLL)
+    instanz.poll_once()
+    assert len(leser.aufrufe) == anzahl + 3  # Takt = Mindestpause: gelesen wird, ohne neue Pruefung

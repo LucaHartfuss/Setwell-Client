@@ -44,6 +44,7 @@ NICHT_ERREICHBAR = "nicht_erreichbar"
 KEIN_WEISHAUPT = "kein_weishaupt"
 _NETZ_GRUENDE = frozenset({"nicht_erreichbar", "zeitueberschreitung", "verbindung_abgebrochen"})
 _FEHLT_AUSNAHMEN = frozenset({2, 3})  # illegal data address / value: das Register gibt es an diesem Modell nicht
+MINDESTPAUSE_S = 30.0  # je Treiber-Instanz zwischen zwei Verbindungsaufbauten, auch fuer die Erkennung
 BACKOFF_MAX_S = 300.0  # laengste Wartezeit zwischen zwei Verbindungsversuchen nach einem Ausfall
 
 
@@ -102,6 +103,8 @@ class WeishauptModbusDriver:
         self._optional_gemeldet: set[str] = set()  # Rollen optionaler Register, die diese Sitzung schon gemeldet sind
         self._ausfaelle = 0  # Fehlschlaege in Folge
         self._naechster_versuch: float | None = None  # frueheste Uhrzeit der naechsten Verbindung nach einem Ausfall
+        self._letzter_aufbau: float | None = None  # Uhrzeit des letzten Verbindungsaufbaus (Mindestpause)
+        self._letzter_stand: dict[str, float | str] | None = None  # Ergebnis dieser Abfrage; None: sie ist gescheitert
 
     @property
     def description(self) -> BindingDescription:
@@ -130,6 +133,7 @@ class WeishauptModbusDriver:
         """Nach jedem Fehlschlag: neue Pruefung verlangen und die naechste Verbindung drosseln (Wartezeit je Fehlschlag in
         Folge verdoppelt, vom Takt bis BACKOFF_MAX_S, nie unter dem Takt)."""
         self._geprueft_adresse = None
+        self._letzter_stand = None
         self._ausfaelle += 1
         wartezeit = min(max(BACKOFF_MAX_S, self.poll_seconds), self.poll_seconds * 2 ** (self._ausfaelle - 1))
         self._naechster_versuch = self._clock() + wartezeit
@@ -172,7 +176,8 @@ class WeishauptModbusDriver:
     def _lese_alles(self, erzwingen: bool = False) -> dict[str, float | str]:
         """Prueft (einmal je Sitzung: nach Start, Ausfall und Adresswechsel) und liest dann alle belegten Eintraege;
         DriverError anlage_nicht_erreichbar bei jedem Fehler, auch wenn die Pruefung scheitert oder die Wiederholung noch
-        gedrosselt ist (dann ohne Verbindung). erzwingen (Erkennung): sofort und mit frischer Pruefung."""
+        gedrosselt ist (dann ohne Verbindung). erzwingen (Erkennung): sofort und mit frischer Pruefung, aber nie vor
+        Ablauf der Mindestpause seit dem letzten Verbindungsaufbau (dann das letzte Ergebnis bzw. der bisherige Grund)."""
         adresse = self._zieladresse()
         belegt = [eintrag for eintrag in self._tabelle if eintrag.belegt]
         if not belegt:
@@ -182,6 +187,13 @@ class WeishauptModbusDriver:
         with _ABFRAGE:
             if not erzwingen and self._naechster_versuch is not None and self._clock() < self._naechster_versuch:
                 raise DriverError("anlage_nicht_erreichbar")  # gedrosselt: keine Verbindung
+            jetzt = self._clock()
+            if self._letzter_aufbau is not None and jetzt - self._letzter_aufbau < MINDESTPAUSE_S:
+                # Mindestpause (gilt auch fuer erzwingen): letztes Ergebnis bzw. bisheriger Grund, keine Verbindung
+                if self._letzter_stand is None:
+                    raise DriverError("anlage_nicht_erreichbar")
+                return dict(self._letzter_stand)
+            self._letzter_aufbau = jetzt
             if erzwingen or adresse != self._geprueft_adresse:
                 if self._kennung_pruefen(adresse) != ERREICHBAR:
                     self._ausfall()
@@ -211,6 +223,7 @@ class WeishauptModbusDriver:
                     logger.warning("weishaupt_modbus: Wert fuer %s ausserhalb der Plausibilitaet, kein Signal",
                                    eintrag.rolle)
             self._ausfaelle, self._naechster_versuch = 0, None  # gelungen: die Drosselung beginnt beim naechsten Ausfall neu
+            self._letzter_stand = dict(stand)
         return stand
 
     def poll_once(self) -> None:
