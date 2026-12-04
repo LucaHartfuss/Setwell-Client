@@ -1833,6 +1833,15 @@ def test_nicht_lesbare_builder_auskunft_bricht_vor_dem_bau_ab(werk):
     assert _aufrufe(werk, "buildx") == 0
 
 
+def test_mit_system_landet_nur_archiv_und_sbom_im_cache(werk_system):
+    """Werks-Image, System-Bundle, Bundle und Signatur werden nie gecacht, auch nicht im Lauf mit System."""
+    werk = werk_system
+    _signierter_tag(werk)
+    ergebnis = _system_lauf(werk, roots=False)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert sorted(p.name for p in werk.cache.iterdir()) == ["oci-archiv", "sbom"]
+
+
 def test_abbruch_nach_dem_bau_haelt_das_archiv_im_cache(werk):
     erster = _probe(werk, umgebung={"ATTRAPPE_SYFT_FEHLER": "1"})
     assert erster.returncode != 0
