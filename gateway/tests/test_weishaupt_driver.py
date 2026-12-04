@@ -1,0 +1,275 @@
+"""Treiber `weishaupt_modbus`: nur Lesen ueber den Modbus-Leser; Cache und Altersgrenze wie bei den Cloud-Treibern,
+Wert ausserhalb der Plausibilitaet = kein Signal, jeder Schreibversuch scheitert, der Leser sieht nur die Lesecodes."""
+import logging
+
+import pytest
+from modbus_simulator import ModbusSimulator
+
+from smartheat_device import wire
+from smartheat_gateway.drivers import registry
+from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, DRIVER_ERROR_TEXTE, DriverError
+from smartheat_gateway.drivers.weishaupt_modbus import registers
+from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver
+from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_HOLDING, FC_INPUT, ModbusFehler, lesen
+from smartheat_gateway.paths import Paths
+
+ADRESSE = "192.168.7.23"
+POLL = 30.0
+TABELLE = (
+    registers.Eintrag("outdoor_temp", FC_INPUT, 100, "s16", 0.1, "degC", -40.0, 60.0),
+    registers.Eintrag("flow_temperature", FC_INPUT, 101, "u16", 0.1, "degC", 0.0, 90.0),
+    registers.Eintrag("return_temperature", FC_HOLDING, 7, "u16", 0.5, "degC", 0.0, 90.0),
+    registers.Eintrag("generator_state", FC_HOLDING, 33101, registers.UNBEKANNT, None, "", None, None),
+)
+WERTE = {(FC_INPUT, 100): 0xFFEC, (FC_INPUT, 101): 355, (FC_HOLDING, 7): 80}  # -2,0 / 35,5 / 40,0
+
+
+class Attrappe:
+    """Leser ohne Netz: Werte je (Funktion, Register); eine Ausnahme als Wert wird ausgeloest."""
+
+    def __init__(self, werte=None) -> None:
+        self.werte = dict(WERTE if werte is None else werte)
+        self.aufrufe: list[tuple] = []
+
+    def __call__(self, host, port, unit_id, funktion, start, anzahl, *, frist_s):
+        self.aufrufe.append((host, port, unit_id, funktion, start, anzahl, frist_s))
+        wert = self.werte[(funktion, start)]
+        if isinstance(wert, Exception):
+            raise wert
+        return (wert,) * anzahl
+
+    @property
+    def funktionen(self) -> set[int]:
+        return {aufruf[3] for aufruf in self.aufrufe}
+
+
+def bau(data_dir, clock, leser, *, parameter=None, tabelle=TABELLE) -> WeishauptModbusDriver:
+    parameter = {"adresse": ADRESSE, "heizkreis": 0, "poll_seconds": POLL} if parameter is None else parameter
+    return WeishauptModbusDriver(parameter, Paths(data_dir), clock=clock, leser=leser, tabelle=tabelle)
+
+
+@pytest.fixture
+def leser():
+    return Attrappe()
+
+
+@pytest.fixture
+def treiber(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    return instanz
+
+
+def test_klasse_beschreibt_einen_lokalen_treiber_ohne_anmeldung():
+    assert (WeishauptModbusDriver.driver_id, WeishauptModbusDriver.kind, WeishauptModbusDriver.login_kind) == (
+        "weishaupt_modbus", "local", None)
+    assert WeishauptModbusDriver.IDENTITY_PARAMETERS == ("adresse", "heizkreis")
+    assert registry.DRIVERS["weishaupt_modbus"] is WeishauptModbusDriver
+
+
+def test_signale_aus_der_tabelle_skaliert_mit_vorzeichen(treiber):
+    assert treiber.signals() == {rolle: f"treiber:{rolle}"
+                                 for rolle in ("outdoor_temp", "flow_temperature", "return_temperature")}
+    assert treiber.read_signal("outdoor_temp") == -2.0
+    assert treiber.read_signal("flow_temperature") == 35.5
+    assert treiber.read_signal("return_temperature") == 40.0
+
+
+def test_unbelegter_eintrag_wird_nie_gelesen(treiber, leser):
+    assert (FC_HOLDING, 33101) not in {(aufruf[3], aufruf[4]) for aufruf in leser.aufrufe}
+    with pytest.raises(ValueError, match="fehlt"):
+        treiber.read_signal("generator_state")
+
+
+def test_aufruf_an_den_leser_feste_adresse_port_und_nur_lesecodes(treiber, leser):
+    assert {aufruf[:2] for aufruf in leser.aufrufe} == {(ADRESSE, 502)}
+    assert leser.funktionen == {FC_HOLDING, FC_INPUT}
+    assert all(aufruf[5] == 1 and aufruf[6] > 0 for aufruf in leser.aufrufe)
+
+
+def test_mitgelieferte_belegung_ist_vorlaeufig_und_liefert_kein_signal(data_dir, clock):
+    assert registers.BELEGUNG_VORLAEUFIG is True
+    leser = Attrappe({})
+    instanz = WeishauptModbusDriver({"adresse": ADRESSE, "heizkreis": 0}, Paths(data_dir), clock=clock, leser=leser)
+    instanz.poll_once()
+    assert instanz.signals() == {} and leser.aufrufe == []
+
+
+def test_ein_eintrag_mit_schreibcode_ist_nicht_darstellbar():
+    for funktion in (5, 6, 15, 16, 22, 23, 0, None):
+        with pytest.raises(ValueError):
+            registers.Eintrag("outdoor_temp", funktion, 100, "u16", 1.0, "degC", 0.0, 1.0)
+
+
+@pytest.mark.parametrize(("roh", "erscheint"), [(0xFE70, True), (0xFE6F, False), (600, True), (601, False)])
+def test_grenzwerte_sind_inklusive_und_ausserhalb_gibt_es_kein_signal(data_dir, clock, roh, erscheint):
+    instanz = bau(data_dir, clock, Attrappe({**WERTE, (FC_INPUT, 100): roh}))
+    instanz.poll_once()
+    assert ("outdoor_temp" in instanz.signals()) is erscheint
+    if erscheint:
+        assert instanz.read_signal("outdoor_temp") == pytest.approx((roh - (0x10000 if roh > 0x7FFF else 0)) * 0.1)
+    else:
+        with pytest.raises(ValueError, match="fehlt"):
+            instanz.read_signal("outdoor_temp")
+    assert instanz.read_signal("flow_temperature") == 35.5  # die anderen Signale bleiben
+
+
+def test_ausfall_der_cache_altert_und_die_wiederkehr_stellt_ihn_her(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    leser.werte[(FC_INPUT, 101)] = ModbusFehler("nicht_erreichbar")
+    clock.advance(POLL)
+    instanz.poll_once()  # scheitert leise, der alte Stand bleibt stehen
+    assert instanz.read_signal("flow_temperature") == 35.5
+    clock.advance(CACHE_MAX_POLLS * POLL)
+    with pytest.raises(ValueError, match="veraltet"):
+        instanz.read_signal("flow_temperature")
+    leser.werte[(FC_INPUT, 101)] = 400
+    instanz.poll_once()
+    assert instanz.read_signal("flow_temperature") == 40.0
+
+
+def test_ein_halber_stand_ersetzt_den_cache_nicht(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    leser.werte[(FC_HOLDING, 7)] = ModbusFehler("ausnahme")  # das letzte Register der Tabelle faellt aus
+    leser.werte[(FC_INPUT, 100)] = 100
+    instanz.poll_once()
+    assert instanz.read_signal("outdoor_temp") == -2.0
+
+
+def test_altersgrenze_genau_bei_dem_dreifachen_des_taktes(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    with pytest.raises(ValueError, match="veraltet"):  # vor der ersten Abfrage
+        instanz.read_signal("outdoor_temp")
+    instanz.poll_once()
+    clock.advance(CACHE_MAX_POLLS * POLL)
+    assert instanz.read_signal("outdoor_temp") == -2.0
+    clock.advance(0.001)
+    with pytest.raises(ValueError, match="veraltet"):
+        instanz.read_signal("outdoor_temp")
+
+
+def test_kontingent_gibt_es_nicht(treiber):
+    assert treiber.kontingent_erschoepft() is False
+
+
+def test_ausfall_im_log_ohne_adresse(data_dir, clock, leser, caplog):
+    leser.werte[(FC_INPUT, 100)] = ModbusFehler("nicht_erreichbar")
+    instanz = bau(data_dir, clock, leser)
+    with caplog.at_level(logging.DEBUG):
+        instanz.poll_once()
+    assert caplog.records and ADRESSE not in caplog.text and "nicht_erreichbar" in caplog.text
+
+
+def test_jeder_schreibweg_scheitert_und_beruehrt_das_geraet_nicht(treiber, leser):
+    vorher = len(leser.aufrufe)
+    for aufruf in (lambda: treiber.write("room_setpoint", 20.0), lambda: treiber.write_group({"curve": 1.0}),
+                   treiber.prepare, lambda: treiber.restore_aux({"mode_select": "normal"}),
+                   lambda: treiber.restore_aux({}, {"curve": 1.0})):
+        with pytest.raises(DriverError) as fehler:
+            aufruf()
+        assert fehler.value.grund in DRIVER_ERROR_TEXTE
+    assert treiber.physical_writes == 0 and len(leser.aufrufe) == vorher
+    assert treiber.has("room_setpoint") is False and treiber.needs_preparation() is False
+    assert treiber.is_prepared() is False and treiber.read_aux() == {}
+    assert treiber.aux_zulaessig("mode_select", "normal") is False and treiber.limits("curve") is None
+    assert treiber.read_or("curve", 1.5) == 1.5
+
+
+def test_erkennung_liest_nur_und_haelt_den_vertrag_ohne_adresse(treiber, leser):
+    daten = treiber.erkennung()
+    assert tuple(daten) == wire.INVENTUR_GATEWAY_FIELDS and daten["treiber"] == "weishaupt_modbus"
+    assert tuple(daten["anlagen"][0]) == wire.INVENTUR_ANLAGE_FIELDS
+    assert daten["anlagen"][0]["kennung"] == {"poll_seconds": POLL}
+    feature = daten["features"][0]
+    assert tuple(feature) == wire.INVENTUR_FEATURE_FIELDS and feature["commands"] == {}
+    assert feature["properties"]["schreibbar"] == {"value": False}
+    assert feature["properties"]["signale"] == {"value": sorted(treiber.signals())}
+    assert ADRESSE not in repr(daten)
+    assert leser.funktionen <= {FC_HOLDING, FC_INPUT}
+
+
+def test_erkennung_bei_ausfall_ist_anlage_nicht_erreichbar_mit_festem_text(data_dir, clock, leser):
+    leser.werte[(FC_INPUT, 100)] = ModbusFehler("zeitueberschreitung")
+    with pytest.raises(DriverError) as fehler:
+        bau(data_dir, clock, leser).erkennung()
+    assert fehler.value.grund == "anlage_nicht_erreichbar"
+    assert str(fehler.value) == DRIVER_ERROR_TEXTE["anlage_nicht_erreichbar"] and ADRESSE not in str(fehler.value)
+
+
+def test_erkennung_ohne_adresse_ist_anlage_nicht_erreichbar(data_dir, clock, leser):
+    with pytest.raises(DriverError) as fehler:
+        bau(data_dir, clock, leser, parameter={}).erkennung()
+    assert fehler.value.grund == "anlage_nicht_erreichbar" and leser.aufrufe == []
+
+
+def test_login_ist_nicht_noetig(treiber):
+    for aufruf in (lambda: treiber.login_begin({}), lambda: treiber.login_finish({})):
+        with pytest.raises(DriverError) as fehler:
+            aufruf()
+        assert fehler.value.grund == "login_nicht_noetig"
+    treiber.forget_credentials()
+
+
+@pytest.mark.parametrize("parameter", [
+    {"adresse": ADRESSE, "poll_seconds": 29.9}, {"adresse": ADRESSE, "poll_seconds": float("nan")},
+    {"adresse": ADRESSE, "poll_seconds": 86401}, {"adresse": ADRESSE, "poll_seconds": True},
+    {"adresse": 5}, {"adresse": ""}, {"adresse": None}, {"adresse": ADRESSE, "heizkreis": -1},
+    {"adresse": ADRESSE, "heizkreis": True}, {"adresse": ADRESSE, "heizkreis": 1.5},
+])
+def test_parameter_werden_auf_typ_und_bereich_geprueft(data_dir, clock, leser, parameter):
+    with pytest.raises(ValueError):
+        bau(data_dir, clock, leser, parameter=parameter)
+
+
+def test_takt_mindestens_30_s_auch_ohne_angabe(data_dir, clock, leser):
+    assert bau(data_dir, clock, leser, parameter={"adresse": ADRESSE}).poll_seconds >= 30.0
+
+
+def test_erkennung_inventur_und_vergessen_ohne_schreiben(treiber):
+    assert treiber.inventory_sample()["werte"] == {"outdoor_temp": -2.0, "flow_temperature": 35.5,
+                                                   "return_temperature": 40.0}
+    assert treiber.inventory(1, [])["driver_id"] == "weishaupt_modbus"
+
+
+# --- gegen den Modbus-Simulator (er sah nur Lesecodes) ---
+
+def _gegen(sim):
+    def leser(host, port, *args, **kwargs):
+        assert port == 502  # der Treiber nennt den festen Port; der Test lenkt auf den Simulator um
+        return lesen("127.0.0.1", sim.port, *args, **kwargs)
+    return leser
+
+
+def test_gegen_den_simulator_werte_aus_der_tabelle_und_nur_lesecodes(data_dir, clock):
+    tabelle = {(registers.UNIT_ID, FC_INPUT, 100): 0xFFEC, (registers.UNIT_ID, FC_INPUT, 101): 355,
+               (registers.UNIT_ID, FC_HOLDING, 7): 80}
+    with ModbusSimulator(tabelle) as sim:
+        instanz = bau(data_dir, clock, _gegen(sim))
+        instanz.poll_once()
+        assert instanz.read_signal("outdoor_temp") == -2.0
+        assert instanz.read_signal("flow_temperature") == 35.5
+        assert instanz.read_signal("return_temperature") == 40.0
+        assert instanz.erkennung()["features"][0]["properties"]["signale"]["value"] == sorted(instanz.signals())
+        assert sim.anfragen >= 6 and set(sim.funktionscodes) == {FC_HOLDING, FC_INPUT}
+
+
+def test_gegen_den_simulator_ausfall_und_wiederkehr(data_dir, clock):
+    tabelle = {(registers.UNIT_ID, FC_INPUT, 100): 100, (registers.UNIT_ID, FC_INPUT, 101): 200,
+               (registers.UNIT_ID, FC_HOLDING, 7): 60}
+    with ModbusSimulator(tabelle) as sim:
+        instanz = bau(data_dir, clock, _gegen(sim))
+        instanz.poll_once()
+        sim.fehler("abbruch")
+        clock.advance(CACHE_MAX_POLLS * POLL + 1)
+        instanz.poll_once()
+        with pytest.raises(ValueError, match="veraltet"):
+            instanz.read_signal("outdoor_temp")
+        with pytest.raises(DriverError) as fehler:
+            instanz.erkennung()
+        assert fehler.value.grund == "anlage_nicht_erreichbar"
+        sim.fehler_zuruecksetzen()
+        instanz.poll_once()
+        assert instanz.read_signal("outdoor_temp") == 10.0
+        assert set(sim.funktionscodes) <= {FC_HOLDING, FC_INPUT}

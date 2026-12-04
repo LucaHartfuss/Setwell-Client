@@ -20,6 +20,7 @@ PARAMETER_BASIS = {"installation_id": INSTALLATION, "gateway_serial": GATEWAY, "
 PARAMETERS = {
     "simulation": [{"lever_set": lever_set} for lever_set in BINDINGS],
     "vicare_cloud": [{**PARAMETER_BASIS}],
+    "weishaupt_modbus": [],  # Nur-Lese-Treiber ohne Hebel und Hilfswerte: eigene Tests in test_weishaupt_driver.py
 }
 CASES = [(driver_id, parameter) for driver_id in DRIVERS for parameter in PARAMETERS[driver_id]]
 

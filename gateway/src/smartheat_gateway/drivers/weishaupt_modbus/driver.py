@@ -1,0 +1,224 @@
+"""Treiber `weishaupt_modbus`: Weishaupt-Waermepumpe lokal ueber Modbus TCP, nur Lesen (Funktionscodes 3 und 4).
+
+Kein Schreibweg: write, prepare und restore_aux scheitern mit DriverError, der Treiber ruft den Leser nur mit den
+Lesecodes. Keine Anmeldung, kein Kontingent. Die Werte sind Messwerte fuer Anzeige und Diagnose; ein Wert ausserhalb der
+Plausibilitaetsgrenzen seines Eintrags ergibt kein Signal. Jeder Lesefehler (ein Register oder die Verbindung) laesst den
+ganzen Stand fallen: der Cache altert, bis die Abfrage wieder gelingt. Je Abfrage liest der Treiber seriell, eine
+Verbindung nach der anderen (der Leser baut sie je Aufruf auf und schliesst sie). Die Adresse steht nie in Log, Fehler
+oder Erkennung (S-12); ob sie privat ist, prueft die Adressuebergabe vor dem Treiber, hier nur Typ und Vorhandensein."""
+import logging
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+
+from smartheat_core.binding import BindingDescription
+from smartheat_core.zahlen import ist_endliche_zahl
+from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, KIND_LOCAL, DriverError, erkennung_daten
+from smartheat_gateway.drivers.weishaupt_modbus import registers
+from smartheat_gateway.drivers.weishaupt_modbus.leser import ModbusFehler, lesen
+from smartheat_gateway.paths import Paths
+
+logger = logging.getLogger(__name__)
+
+MIN_POLL_SECONDS = 30.0  # Last auf die Waermepumpe (Massenwirkung): nie schneller
+MAX_POLL_SECONDS = 86400.0
+FRIST_S = 5.0  # je Leseaufruf (Aufbau und Antwort zusammen)
+LEVER_SET = "weishaupt_wwp_basis"
+
+
+def _check_parameter(parameter: dict) -> None:
+    """Prueft nur vorhandene Schluessel; ohne Adresse liest der Treiber nichts (Erkennung scheitert dann)."""
+    poll = parameter.get("poll_seconds")
+    if poll is not None and (not ist_endliche_zahl(poll) or not MIN_POLL_SECONDS <= poll <= MAX_POLL_SECONDS):
+        raise ValueError(f"poll_seconds muss zwischen {MIN_POLL_SECONDS:g} und {MAX_POLL_SECONDS:g} s liegen")
+    if "adresse" in parameter and (not isinstance(parameter["adresse"], str) or not parameter["adresse"]):
+        raise ValueError("adresse muss ein nicht leerer Text sein")
+    kreis = parameter.get("heizkreis")
+    if kreis is not None and (isinstance(kreis, bool) or not isinstance(kreis, int) or kreis < 0):
+        raise ValueError("heizkreis muss eine nicht negative ganze Zahl sein")
+
+
+def _roh_zu_wert(eintrag: registers.Eintrag, roh: int) -> float:
+    if eintrag.datentyp == "s16" and roh >= 0x8000:
+        roh -= 0x10000
+    return round(roh * eintrag.faktor, 6)  # type: ignore[operator]  # belegt: faktor ist eine Zahl
+
+
+class WeishauptModbusDriver:
+    driver_id = "weishaupt_modbus"
+    kind = KIND_LOCAL
+    login_kind = None
+    LEVER_SETS = (LEVER_SET,)
+    # Parameter, die die Anlage bestimmen (registry.plant_id).
+    # Achtung: Eine Aenderung aendert die plant_id jeder Installation; beim Update gilt das als andere Anlage und setzt den anlagenbezogenen Zustand zurueck.
+    IDENTITY_PARAMETERS = ("adresse", "heizkreis")
+
+    def __init__(self, parameter: dict, paths: Paths, *, clock=time.monotonic, writer: bool = False,
+                 wall=time.time, description: BindingDescription | None = None,
+                 leser: Callable = lesen, tabelle: Sequence[registers.Eintrag] = registers.REGISTER) -> None:
+        self._p = dict(parameter or {})
+        _check_parameter(self._p)
+        self._clock, self._wall = clock, wall
+        self._leser = leser
+        self._tabelle = tuple(tabelle)
+        self.poll_seconds = float(self._p.get("poll_seconds", MIN_POLL_SECONDS))
+        self._description = description
+        self._heizkreis: int = self._p.get("heizkreis", 0)
+        self.lever_set_id = LEVER_SET
+        self.physical_writes = 0
+        self._lock = threading.RLock()  # Cache
+        self._abfrage = threading.Lock()  # eine Abfrage zugleich: nie zwei Verbindungen zur Waermepumpe
+        self._cache: dict[str, float | str] = {}
+        self._cache_at: float | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def description(self) -> BindingDescription:
+        if self._description is None:
+            raise RuntimeError("Treiber ohne Konfiguration")
+        return self._description
+
+    # --- Abfrage ---
+
+    def _lese_alles(self) -> dict[str, float | str]:
+        """Liest alle belegten Eintraege; DriverError anlage_nicht_erreichbar bei jedem Lesefehler."""
+        adresse = self._p.get("adresse")
+        if adresse is None:
+            raise DriverError("anlage_nicht_erreichbar")
+        stand: dict[str, float | str] = {}
+        with self._abfrage:
+            for eintrag in self._tabelle:
+                if not eintrag.belegt:
+                    continue
+                try:
+                    roh = self._leser(adresse, registers.PORT, registers.UNIT_ID, eintrag.funktion, eintrag.register,
+                                      1, frist_s=FRIST_S)[0]
+                except ModbusFehler as fehler:
+                    logger.warning("weishaupt_modbus: Abfrage fehlgeschlagen (%s)", fehler.grund)
+                    raise DriverError("anlage_nicht_erreichbar") from None
+                wert = _roh_zu_wert(eintrag, roh)
+                if eintrag.untergrenze <= wert <= eintrag.obergrenze:  # type: ignore[operator]
+                    stand[eintrag.rolle] = wert
+                else:
+                    logger.warning("weishaupt_modbus: Wert fuer %s ausserhalb der Plausibilitaet, kein Signal",
+                                   eintrag.rolle)
+        return stand
+
+    def poll_once(self) -> None:
+        started = self._clock()
+        try:
+            stand = self._lese_alles()
+        except DriverError:
+            return  # der Grund steht im Log; der Cache altert
+        with self._lock:
+            self._cache, self._cache_at = stand, started
+
+    def _stale(self) -> bool:
+        return self._cache_at is None or self._clock() - self._cache_at > CACHE_MAX_POLLS * self.poll_seconds
+
+    def _fresh(self) -> dict[str, float | str]:
+        with self._lock:
+            if not self._stale():
+                return dict(self._cache)
+        raise ValueError("Treiber-Cache veraltet")
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="weishaupt-poll", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()  # am Geraet ist nichts gesetzt, nichts zurueckzustellen
+
+    def _run(self) -> None:
+        self.poll_once()
+        while not self._stop.wait(self.poll_seconds):
+            try:
+                self.poll_once()
+            except Exception as error:
+                logger.warning("weishaupt_modbus: Abfrage abgebrochen (%s)", type(error).__name__)
+
+    # --- PlantBinding: nur Lesen, keine Hebel ---
+
+    def has(self, lever: str) -> bool:
+        return False
+
+    def ref(self, lever: str) -> str:
+        raise ValueError("Der Treiber hat keine Hebel")
+
+    def read(self, lever: str) -> float | None:
+        raise ValueError("Der Treiber hat keine Hebel")
+
+    def read_or(self, lever: str, fallback: float | None) -> float | None:
+        return fallback
+
+    def write(self, lever: str, value: float) -> None:
+        raise DriverError("treiber_unbekannt")
+
+    def write_group(self, values: Mapping[str, float]) -> None:
+        raise DriverError("treiber_unbekannt")
+
+    def needs_preparation(self) -> bool:
+        return False
+
+    def is_prepared(self) -> bool:
+        return False
+
+    def prepare(self) -> bool:
+        raise DriverError("treiber_unbekannt")
+
+    def read_aux(self) -> dict[str, str | float]:
+        return {}
+
+    def aux_zulaessig(self, name: str, wert: str) -> bool:
+        return False
+
+    def restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float] | None = None) -> None:
+        raise DriverError("treiber_unbekannt")
+
+    def limits(self, lever: str) -> tuple[float, float] | None:
+        return None
+
+    # --- Treiber ---
+
+    def signals(self) -> Mapping[str, str]:
+        with self._lock:
+            rollen = sorted(self._cache)
+        return {rolle: f"treiber:{rolle}" for rolle in rollen}
+
+    def read_signal(self, role: str) -> float | str:
+        cache = self._fresh()
+        if role not in cache:
+            raise ValueError(f"Feature fehlt: {role}")
+        return cache[role]
+
+    def kontingent_erschoepft(self) -> bool:
+        return False
+
+    def login_begin(self, params: dict) -> dict:
+        raise DriverError("login_nicht_noetig")
+
+    def login_finish(self, params: dict) -> None:
+        raise DriverError("login_nicht_noetig")
+
+    def erkennung(self) -> dict:
+        """Inventur stunden 0: ein Heizkreis, nie schreibbar, mit den gerade lesbaren Signalen. Liest nur; die Adresse
+        steht nicht in der Kennung (sie steht im Soll-Dokument der Anlage)."""
+        stand = self._lese_alles()
+        feature = {"anlage": 0, "feature": f"weishaupt_modbus.heizkreis.{self._heizkreis}",
+                   "properties": {"schreibbar": {"value": False}, "erzeuger_typ": {"value": "waermepumpe"},
+                                  "signale": {"value": sorted(stand)}},
+                   "commands": {}}
+        return erkennung_daten(self.driver_id, [{"kennung": {"poll_seconds": self.poll_seconds},
+                                                 "sicherheitswarnungen": {}}], [feature])
+
+    def inventory_sample(self) -> dict:
+        return {"ts": self._wall(), "werte": {rolle: wert for rolle, wert in self._lese_alles().items()
+                                               if isinstance(wert, float)}}
+
+    def inventory(self, hours: int, samples: list[dict]) -> dict:
+        return {"driver_id": self.driver_id, "stunden": hours, "proben": samples, "anlage": {}}
+
+    def forget_credentials(self) -> None:
+        """Der Treiber hat keine Zugangsdaten."""
