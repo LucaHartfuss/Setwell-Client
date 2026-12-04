@@ -567,7 +567,9 @@ def test_missing_parameters_are_refused(tmp_path):
             tokens.anmeldung_beginnen({k: v for k, v in GUTE_PARAMS.items() if k != fehlt})
 
 
-def test_begin_returns_the_hash_of_the_state_and_the_url_carries_challenge_and_state(tmp_path):
+def test_begin_returns_the_hash_of_the_state_and_the_url_carries_challenge_and_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHG_TEST_ENDPOINTS", "1")
+    monkeypatch.setenv("SHG_VICARE_IAM_BASE", "http://iam.test")
     tokens = store(tmp_path, "http://iam.test")
     ergebnis = tokens.anmeldung_beginnen(GUTE_PARAMS)
     assert set(ergebnis) == {"state_hash", "authorize_url"} and re.fullmatch(wire.STATE_HASH_MUSTER, ergebnis["state_hash"])
