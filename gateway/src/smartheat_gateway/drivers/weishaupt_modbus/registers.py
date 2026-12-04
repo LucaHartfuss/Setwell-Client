@@ -1,26 +1,29 @@
 """Registertabelle der Weishaupt-Waermepumpe (Modbus TCP), nur als Daten.
 
-Vorlaeufig, unbelegt: Die Belegung (Register, Funktionscode, Datentyp, Skalierung) steht erst fest, wenn Weishaupt die
-Registerliste geliefert hat (Anfrage laeuft). Bis dahin stammen die Eintraege nur aus den Kommentaren des Servers in
-`HeizungssteuerungServer/src/heizungsserver/regelung/delivery.py` (Zeile 60) und
-`HeizungssteuerungServer/src/heizungsserver/regelung/hersteller/catalog.py` (Zeilen 190 bis 232), die die
-HA-Integration `weishaupt_modbus` einer Pilotanlage beschreiben. Ein Eintrag mit Datentyp `UNBEKANNT` wird nie gelesen und
-liefert kein Signal; Datentyp, Skalierung und Funktionscode eines Eintrags sind erst dann belegt, wenn sie aus der
-Registerliste stammen. Die Plausibilitaetsgrenzen sind physikalische Gutgrenzen fuer die Anzeige, keine
-Sicherheitsgrenzen der Regelung.
+Vorlaeufig, Gegenpruefung am Geraet (C2-Inventur): Die Belegung (Register, Funktionscode, Datentyp, Faktor, Sonderwerte,
+Unit-ID) stammt nicht vom Hersteller, sondern aus der HA-Integration `weishaupt_modbus` (Repo OStrama/weishaupt_modbus,
+Lizenz MIT; nur Fakten uebernommen, kein Code): Stand main 891bea397ae7c4dd5e4701594948914f7446600b und Release 1.0.19,
+Dateien `custom_components/weishaupt_modbus/hpconst.py` (Registerlisten), `modbusobject.py` und
+`weishaupt_modbus_api/modbus_api.py` (Dekodierung, Sonderwerte). Die Tabellenadresse geht unveraendert auf den Draht;
+3xxxx sind Input-Register (Funktionscode 4), 4xxxx Holding-Register (Funktionscode 3), je Wert ein Register von 16 Bit.
+Ein Eintrag mit Datentyp `UNBEKANNT` wird nie gelesen und liefert kein Signal; `generator_state` bleibt unbelegt, weil
+die Aufzaehlung des Registers 33101 („Betrieb“: 8 Abtauen, 16 Standby, 19 Heizen, 20 Warmwasser u. a.) noch nicht auf
+die Statustexte des Servers abgebildet ist. Sonderwerte: Rohwerte in `ungueltig` (Temperatur 0x8000 = kein Fuehler,
+0x8001 = Fuehler defekt) ergeben kein Signal, unabhaengig von den Plausibilitaetsgrenzen. Die Plausibilitaetsgrenzen sind
+physikalische Gutgrenzen fuer die Anzeige, keine Sicherheitsgrenzen der Regelung.
 
 Nur Lesen: ein Eintrag kennt nur die Funktionscodes des Lesers (3 und 4); jeden anderen Code lehnt er beim Anlegen ab."""
 import math
 from dataclasses import dataclass
 
-from smartheat_gateway.drivers.weishaupt_modbus.leser import ERLAUBTE_FUNKTIONEN
+from smartheat_gateway.drivers.weishaupt_modbus.leser import ERLAUBTE_FUNKTIONEN, FC_INPUT
 
 __all__ = ["BELEGUNG_VORLAEUFIG", "DATENTYPEN", "Eintrag", "PORT", "REGISTER", "UNBEKANNT", "UNIT_ID"]
 
 BELEGUNG_VORLAEUFIG = True
 
 PORT = 502
-UNIT_ID = 1  # unbekannt, bis die Registerliste vorliegt; Modbus-TCP-Geraete antworten meist auf 1
+UNIT_ID = 1  # Wert der HA-Integration (device_id=1), am Geraet noch nicht geprueft
 UNBEKANNT = "unbekannt"
 DATENTYPEN = ("u16", "s16")  # ein Register; 32-Bit-Werte kommen mit der Registerliste samt Wortreihenfolge
 
@@ -28,7 +31,8 @@ DATENTYPEN = ("u16", "s16")  # ein Register; 32-Bit-Werte kommen mit der Registe
 @dataclass(frozen=True)
 class Eintrag:
     """Ein Messwert: Rolle (Signalname), Ort, Datentyp, Faktor und Plausibilitaetsgrenzen (inklusive). Wert =
-    Rohwert x faktor. Datentyp UNBEKANNT: noch nicht belegt, die uebrigen Felder duerfen dann fehlen."""
+    Rohwert x faktor. `ungueltig`: Rohwerte (unsigniert, 0 bis 65535), die der Hersteller als Sonderwert meldet und die
+    kein Signal ergeben. Datentyp UNBEKANNT: noch nicht belegt, die uebrigen Felder duerfen dann fehlen."""
 
     rolle: str
     funktion: int | None
@@ -38,10 +42,14 @@ class Eintrag:
     einheit: str
     untergrenze: float | None
     obergrenze: float | None
+    ungueltig: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if self.funktion is not None and self.funktion not in ERLAUBTE_FUNKTIONEN:
             raise ValueError("Funktionscode ist kein Lesecode")
+        if (not isinstance(self.ungueltig, frozenset)
+                or any(isinstance(r, bool) or not isinstance(r, int) or not 0 <= r <= 65535 for r in self.ungueltig)):
+            raise ValueError(f"Eintrag {self.rolle}: ungueltig muss eine Menge von Rohwerten (16 Bit) sein")
         if self.datentyp == UNBEKANNT:
             return
         zahlen = (self.faktor, self.untergrenze, self.obergrenze)
@@ -61,12 +69,14 @@ def _offen(rolle: str, einheit: str, untergrenze: float | None, obergrenze: floa
     return Eintrag(rolle, None, register, UNBEKANNT, None, einheit, untergrenze, obergrenze)
 
 
+_KEIN_FUEHLER = frozenset({0x8000, 0x8001})  # kein Fuehler, Fuehler defekt
+
 REGISTER: tuple[Eintrag, ...] = (
-    _offen("outdoor_temp", "degC", -40.0, 60.0),
-    _offen("flow_temperature", "degC", 0.0, 90.0),
-    _offen("return_temperature", "degC", 0.0, 90.0),
-    _offen("energy_thermal_heating", "kWh", 0.0, 1e5),  # Tageszaehler
-    _offen("energy_thermal_dhw", "kWh", 0.0, 1e5),  # Tageszaehler
-    _offen("energy_electrical_total", "kWh", 0.0, 1e5),  # Tageszaehler
-    _offen("generator_state", "", None, None, register=33101),  # Betrieb: Aufzaehlung, Zuordnung unbekannt
+    Eintrag("outdoor_temp", FC_INPUT, 30001, "s16", 0.1, "degC", -40.0, 60.0, _KEIN_FUEHLER),
+    Eintrag("flow_temperature", FC_INPUT, 33104, "s16", 0.1, "degC", 0.0, 90.0, _KEIN_FUEHLER),  # WP-Vorlauf
+    Eintrag("return_temperature", FC_INPUT, 33105, "s16", 0.1, "degC", 0.0, 90.0, _KEIN_FUEHLER),
+    Eintrag("energy_thermal_heating", FC_INPUT, 36201, "u16", 1.0, "kWh", 0.0, 1e5),  # Tageszaehler
+    Eintrag("energy_thermal_dhw", FC_INPUT, 36301, "u16", 1.0, "kWh", 0.0, 1e5),  # Tageszaehler
+    Eintrag("energy_electrical_total", FC_INPUT, 36701, "u16", 1.0, "kWh", 0.0, 1e5),  # Tageszaehler; nicht jedes Modell
+    _offen("generator_state", "", None, None, register=33101),  # Betrieb: Aufzaehlung, Zuordnung zu Statustexten offen
 )

@@ -10,7 +10,7 @@ from modbus_simulator import ModbusSimulator
 from smartheat_device import wire
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, DRIVER_ERROR_TEXTE, DriverError
 from smartheat_gateway.drivers.weishaupt_modbus import registers
-from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver
+from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver, _roh_zu_wert
 from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_HOLDING, FC_INPUT, ModbusFehler, lesen
 from smartheat_gateway.paths import Paths
 
@@ -87,17 +87,88 @@ def test_aufruf_an_den_leser_feste_adresse_port_und_nur_lesecodes(treiber, leser
     assert all(aufruf[5] == 1 and aufruf[6] > 0 for aufruf in leser.aufrufe)
 
 
-def test_mitgelieferte_belegung_ist_vorlaeufig_und_liefert_kein_signal(data_dir, clock):
-    assert registers.BELEGUNG_VORLAEUFIG is True
-    leser = Attrappe({})
-    instanz = WeishauptModbusDriver({"adresse": ADRESSE, "heizkreis": 0}, Paths(data_dir), clock=clock, leser=leser)
-    instanz.poll_once()
-    assert instanz.signals() == {} and leser.aufrufe == []
-    with pytest.raises(ValueError, match="veraltet"):  # kein belegter Eintrag: nie ein frischer Cache
-        instanz.read_signal("outdoor_temp")
-    with pytest.raises(DriverError) as fehler:  # und die Erkennung meldet keine Verbindung als gelungen
-        instanz.erkennung()
-    assert fehler.value.grund == "anlage_nicht_erreichbar" and leser.aufrufe == []
+def test_mitgelieferte_belegung_ist_vorlaeufig_und_belegt_die_messwerte():
+    assert registers.BELEGUNG_VORLAEUFIG is True and registers.UNIT_ID == 1
+    belegt = {e.rolle for e in registers.REGISTER if e.belegt}
+    assert belegt == {"outdoor_temp", "flow_temperature", "return_temperature", "energy_thermal_heating",
+                      "energy_thermal_dhw", "energy_electrical_total"}
+    assert {e.rolle for e in registers.REGISTER if not e.belegt} == {"generator_state"}  # Zuordnung der Betriebswerte offen
+    je_rolle = {e.rolle: e for e in registers.REGISTER}
+    assert (je_rolle["outdoor_temp"].register, je_rolle["outdoor_temp"].funktion) == (30001, FC_INPUT)
+    assert je_rolle["flow_temperature"].register == 33104 and je_rolle["return_temperature"].register == 33105
+    assert [je_rolle[r].register for r in ("energy_thermal_heating", "energy_thermal_dhw", "energy_electrical_total")] == [
+        36201, 36301, 36701]
+    for rolle in ("outdoor_temp", "flow_temperature", "return_temperature"):
+        assert (je_rolle[rolle].datentyp, je_rolle[rolle].faktor) == ("s16", 0.1)
+        assert je_rolle[rolle].ungueltig == {0x8000, 0x8001}
+    for rolle in ("energy_thermal_heating", "energy_thermal_dhw", "energy_electrical_total"):
+        assert (je_rolle[rolle].datentyp, je_rolle[rolle].faktor, je_rolle[rolle].ungueltig) == ("u16", 1.0, frozenset())
+
+
+def test_funktionscode_folgt_dem_adressbereich_fuer_alle_belegten_eintraege():
+    belegt = [e for e in registers.REGISTER if e.belegt]
+    assert belegt
+    for eintrag in belegt:
+        assert 30000 <= eintrag.register < 50000, eintrag.rolle
+        assert eintrag.funktion == (FC_INPUT if eintrag.register < 40000 else FC_HOLDING), eintrag.rolle
+
+
+def test_dekodierung_s16_zweierkomplement_und_faktor():
+    eintrag = registers.Eintrag("outdoor_temp", FC_INPUT, 30001, "s16", 0.1, "degC", -1000.0, 1000.0)
+    assert _roh_zu_wert(eintrag, 0xFFEC) == -2.0
+    assert _roh_zu_wert(eintrag, 0x8002) == -3276.6
+    assert _roh_zu_wert(eintrag, 0x7FFF) == 3276.7
+    assert _roh_zu_wert(eintrag, 215) == 21.5
+    unsigned = registers.Eintrag("energy", FC_INPUT, 36201, "u16", 1.0, "kWh", 0.0, 1e5)
+    assert _roh_zu_wert(unsigned, 0xFFFE) == 65534.0
+
+
+@pytest.mark.parametrize("roh", [0x8000, 0x8001])
+def test_sonderwert_ist_kein_wert_auch_ohne_enge_plausibilitaetsgrenze(roh):
+    eintrag = registers.Eintrag("outdoor_temp", FC_INPUT, 30001, "s16", 0.1, "degC", -1e6, 1e6,
+                                ungueltig=frozenset({0x8000, 0x8001}))
+    assert _roh_zu_wert(eintrag, roh) is None  # nie 0, nie der Rohwert
+    assert _roh_zu_wert(eintrag, 0x8002) == -3276.6  # der Nachbar bleibt ein Wert
+
+
+@pytest.mark.parametrize("ungueltig", [{0x8000}, (0x8000,), frozenset({-1}), frozenset({65536}), frozenset({True}),
+                                       frozenset({"a"})])
+def test_ungueltig_ist_eine_menge_gueltiger_rohwerte(ungueltig):
+    with pytest.raises(ValueError):
+        registers.Eintrag("outdoor_temp", FC_INPUT, 30001, "s16", 0.1, "degC", -1.0, 1.0, ungueltig=ungueltig)
+
+
+def _echte_tabelle(**abweichung):
+    je_rolle = {e.rolle: e for e in registers.REGISTER}
+    werte = {"outdoor_temp": 0xFFEC, "flow_temperature": 355, "return_temperature": 300,
+             "energy_thermal_heating": 12, "energy_thermal_dhw": 3, "energy_electrical_total": 5}
+    werte.update(abweichung)
+    return {(registers.UNIT_ID, je_rolle[r].funktion, je_rolle[r].register): w for r, w in werte.items()}
+
+
+def _echter_treiber(sim, data_dir, clock):
+    return WeishauptModbusDriver({"adresse": ADRESSE, "heizkreis": 0, "poll_seconds": POLL}, Paths(data_dir),
+                                 clock=clock, leser=_gegen(sim))
+
+
+def test_mitgelieferte_belegung_gegen_den_simulator_mit_den_echten_adressen(data_dir, clock):
+    with ModbusSimulator(_echte_tabelle()) as sim:
+        instanz = _echter_treiber(sim, data_dir, clock)
+        instanz.poll_once()
+        assert {r: instanz.read_signal(r) for r in instanz.signals()} == {
+            "outdoor_temp": -2.0, "flow_temperature": 35.5, "return_temperature": 30.0, "energy_thermal_heating": 12.0,
+            "energy_thermal_dhw": 3.0, "energy_electrical_total": 5.0}
+        assert set(sim.funktionscodes) == {FC_INPUT} and sim.anfragen == 6
+
+
+@pytest.mark.parametrize("roh", [0x8000, 0x8001])
+def test_sonderwert_am_geraet_ergibt_kein_signal_und_stoert_die_anderen_nicht(data_dir, clock, roh):
+    with ModbusSimulator(_echte_tabelle(return_temperature=roh, outdoor_temp=roh)) as sim:
+        instanz = _echter_treiber(sim, data_dir, clock)
+        instanz.poll_once()
+        assert "return_temperature" not in instanz.signals() and "outdoor_temp" not in instanz.signals()
+        assert instanz.read_signal("flow_temperature") == 35.5
+        assert instanz.read_signal("energy_thermal_dhw") == 3.0
 
 
 def test_ein_eintrag_mit_schreibcode_ist_nicht_darstellbar():

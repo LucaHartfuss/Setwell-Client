@@ -48,7 +48,10 @@ def _check_parameter(parameter: dict) -> None:
         raise ValueError("heizkreis muss eine nicht negative ganze Zahl sein")
 
 
-def _roh_zu_wert(eintrag: registers.Eintrag, roh: int) -> float:
+def _roh_zu_wert(eintrag: registers.Eintrag, roh: int) -> float | None:
+    """None bei einem Sonderwert des Eintrags (kein Fuehler, Fuehler defekt): dann gibt es keinen Wert."""
+    if roh in eintrag.ungueltig:
+        return None
     if eintrag.datentyp == "s16" and roh >= 0x8000:
         roh -= 0x10000
     return round(roh * eintrag.faktor, 6)  # type: ignore[operator]  # belegt: faktor ist eine Zahl
@@ -115,7 +118,9 @@ class WeishauptModbusDriver:
                     logger.warning("weishaupt_modbus: Abfrage fehlgeschlagen (%s)", fehler.grund)
                     raise DriverError("anlage_nicht_erreichbar") from None
                 wert = _roh_zu_wert(eintrag, roh)
-                if eintrag.untergrenze <= wert <= eintrag.obergrenze:  # type: ignore[operator]
+                if wert is None:
+                    logger.warning("weishaupt_modbus: Sonderwert fuer %s (kein Fuehler), kein Signal", eintrag.rolle)
+                elif eintrag.untergrenze <= wert <= eintrag.obergrenze:  # type: ignore[operator]
                     stand[eintrag.rolle] = wert
                 else:
                     logger.warning("weishaupt_modbus: Wert fuer %s ausserhalb der Plausibilitaet, kein Signal",
