@@ -47,6 +47,19 @@ def test_a_new_version_is_a_change_and_an_event_after_expiry_too():
     assert stand.version(5000.0) == "0.5.0"
 
 
+def test_an_unreadable_event_leaves_one_warning_per_change_without_its_content(caplog):
+    stand = IntegrationStand()
+    geheim = ereignis(version="geheimer wert <b>")
+    with caplog.at_level("WARNING"):
+        stand.ereignis(geheim, 0.0)
+        stand.ereignis(geheim, 1.0)  # weiter unlesbar: keine zweite Warnung
+        assert len(caplog.records) == 1
+        stand.ereignis(ereignis("0.4.2"), 2.0)  # lesbar: der Wechsel ist vorbei
+        stand.ereignis(geheim, 3.0)
+    assert len(caplog.records) == 2
+    assert "geheimer" not in caplog.text and "0.4.2" not in caplog.text
+
+
 @pytest.mark.parametrize("daten", [
     None, [], "x", {}, ereignis(version=5), ereignis(version=None), ereignis(version=""), ereignis(version="a" * 33),
     ereignis(version="1.0 <b>"), ereignis(schema="1"), ereignis(schema=True), ereignis(schema=0),
