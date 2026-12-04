@@ -10,6 +10,7 @@ from smartheat_core import kreisansicht
 from smartheat_device import fehler
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.registry import driver_ids
+from smartheat_gateway.drivers.weishaupt_modbus.adresse import CODE_UNGUELTIG, AdresseFehler, adresse_pruefen
 from smartheat_gateway.paths import Paths
 from smartheat_runtime import dokument_config
 from smartheat_runtime.dokument_config import ConfigError
@@ -79,6 +80,14 @@ def treiber_pruefen(paths: Paths, bindung_inhalt) -> dict | None:
     if driver_id not in registry.DRIVERS:
         return fehler.details("id", "unbekannt")
     parameter = treiber.get("parameter") if isinstance(treiber, Mapping) else None
+    if isinstance(parameter, Mapping) and "adresse" in parameter:
+        try:
+            adresse_pruefen(parameter["adresse"])
+        except AdresseFehler as error:
+            logger.info("Treiberadresse abgelehnt (%s)", error.code)
+            # Der Vertrag kennt noch kein eigenes Feld und keine eigenen Regeln fuer die Adresse: Feld "parameter",
+            # die Unterscheidung des Codes bleibt im Geraet (Anzeige, Log).
+            return fehler.details("parameter", "ungueltig" if error.code == CODE_UNGUELTIG else "nicht_erlaubt")
     try:
         registry.create(driver_id, dict(parameter or {}), paths, writer=False)
     except (KeyError, TypeError, ValueError) as error:
