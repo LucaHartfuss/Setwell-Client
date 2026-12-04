@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
+  mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.
 - Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist

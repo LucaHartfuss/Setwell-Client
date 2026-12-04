@@ -8,8 +8,8 @@ Regeln:
   nicht, die Logik kennt nur die beiden Adressen. Die eigene Adresse des Hotspots ist keine WLAN-Verbindung und darf nicht
   als `wlan_adresse` gemeldet werden.
 - Das Kabel hat Vorrang: mit Adresse am Kabel oeffnet der Hotspot nie, ein offener schliesst.
-- Ohne gespeichertes WLAN (erster Start): nach 2 min Hotspot fuer 30 min, dann 5 min Suche, ohne Ende im Wechsel. Mit
-  gespeichertem WLAN: nach 10 min Hotspot fuer 10 min, dazwischen 5 min Suche. Die Wartezeit zaehlt ab dem Moment, ab dem das
+- Ohne gespeichertes WLAN (erster Start): nach 2 min Hotspot, dauerhaft offen, ohne Suche (sie braucht ein Profil). Mit
+  gespeichertem WLAN: nach 10 min Hotspot fuer 10 min, dazwischen 5 min Suche, im Wechsel. Die Wartezeit zaehlt ab dem Moment, ab dem das
   Netz fehlt (beim Start ab Sekunde 0); ein Netz dazwischen setzt sie zurueck.
 - Nach der Uebernahme oeffnet der Hotspot nur in den ersten 30 min nach einem Start, in dem das Netz seit dem Start nie da
   war; ein Verbindungsverlust im Betrieb oeffnet nie.
@@ -35,10 +35,9 @@ from smartheat_host import lesen
 
 # Zeitwerte (Sekunden)
 ERSTSTART_WARTEN_S = 2 * 60  # erster Start ohne gespeichertes WLAN: Wartezeit bis zum Hotspot
-ERSTSTART_FENSTER_S = 30 * 60  # ... und Dauer des Hotspots
 PROFIL_WARTEN_S = 10 * 60  # mit gespeichertem WLAN: Wartezeit bis zum Hotspot
 PROFIL_FENSTER_S = 10 * 60  # ... und Dauer des Hotspots
-SUCHE_S = 5 * 60  # Suche nach dem WLAN zwischen zwei Fenstern
+SUCHE_S = 5 * 60  # Suche nach dem WLAN zwischen zwei Fenstern (nur mit gespeichertem WLAN)
 NACH_UEBERNAHME_S = 30 * 60  # nach der Uebernahme: Fenster nur so lange nach dem Start
 VERBINDUNG_MAX_S = 90  # ein Verbindungsversuch dauert hoechstens so lange (HS-32; die Fristen setzt die Funk-Anbindung)
 FEHLSCHLAG_FENSTER_S = 10 * 60  # Hotspot nach einem gescheiterten Verbindungsversuch (die Spec nennt keine Dauer)
@@ -90,13 +89,15 @@ class Entscheidung:
 
 
 def _phase(zustand: Zustand, eingabe: Eingabe) -> str:
-    """Der Zyklus bei fehlendem Netz: `warten`, `fenster` oder `suche`."""
-    warten, fenster = ((PROFIL_WARTEN_S, PROFIL_FENSTER_S) if eingabe.profil_gespeichert
-                       else (ERSTSTART_WARTEN_S, ERSTSTART_FENSTER_S))
+    """Der Zyklus bei fehlendem Netz: `warten`, `fenster` oder `suche`. Ohne gespeichertes WLAN bleibt das Fenster nach der
+    Wartezeit offen (die Suche brachte nichts und kostete den Kunden Minuten)."""
+    warten = PROFIL_WARTEN_S if eingabe.profil_gespeichert else ERSTSTART_WARTEN_S
     vergangen = eingabe.sekunden - (zustand.ohne_netz_seit or 0.0) - warten
     if vergangen < 0:
         return "warten"
-    return "fenster" if vergangen % (fenster + SUCHE_S) < fenster else "suche"
+    if not eingabe.profil_gespeichert:
+        return "fenster"
+    return "fenster" if vergangen % (PROFIL_FENSTER_S + SUCHE_S) < PROFIL_FENSTER_S else "suche"
 
 
 def _ereignisse(zustand: Zustand, eingabe: Eingabe) -> Zustand:
