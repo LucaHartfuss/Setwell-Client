@@ -419,6 +419,19 @@ def test_ein_unterressourcen_abruf_einer_fremden_seite_bekommt_keine_sitzung(auf
     assert status == 303 and "Set-Cookie" not in kopf
 
 
+@pytest.mark.parametrize("ziel", ["iframe", "frame", "embed", "object"])
+def test_eine_navigation_in_einem_fremden_rahmen_bekommt_keine_sitzung(aufbau, ziel):
+    """Ein Rahmen einer fremden Seite navigiert auch (Mode navigate), ist aber kein Dokument: sonst legte jeder Aufruf eine
+    Sitzung an und verdraengte die des Kunden. Gegenprobe: das Dokument selbst bekommt sie."""
+    port, _, _ = aufbau
+    status, _, kopf = _anfrage(port, "GET", "/", kopf={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+                                                       "Sec-Fetch-Dest": ziel})
+    assert status == 303 and "Set-Cookie" not in kopf
+    status, _, kopf = _anfrage(port, "GET", "/", kopf={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+                                                       "Sec-Fetch-Dest": "document"})
+    assert status == 200 and "Set-Cookie" in kopf
+
+
 def test_ein_absenden_aus_fremder_seite_bleibt_abgewiesen_auch_mit_der_sitzung_des_captive_fensters(aufbau):
     port, wlan, _ = aufbau
     fremd = {"Sec-Fetch-Site": "cross-site"}

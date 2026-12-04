@@ -578,11 +578,13 @@ def start_server(
             den Vergleich); ohne Origin (curl, aeltere Clients) bleibt der POST erlaubt.
             `seite_laden` (nur das Laden einer Seite per GET im offenen Hotspot): das Captive-Fenster von Android und iOS
             ruft die Seite aus der Umleitung als fremde Seite ab (`cross-site`); das gilt dann nicht als fremd, solange
-            es eine Navigation ist (`Sec-Fetch-Mode` fehlt oder `navigate`), nicht ein Abruf aus einer Seite heraus. Der
+            es eine Navigation ist (`Sec-Fetch-Mode` fehlt oder `navigate`) und ein Dokument (`Sec-Fetch-Dest` fehlt oder
+            `document`, kein Rahmen einer fremden Seite), nicht ein Abruf aus einer Seite heraus. Der
             Origin-Vergleich bleibt, und jedes Absenden ruft das ohne `seite_laden` auf."""
             if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() in CROSS_SITE:
                 modus = (self.headers.get("Sec-Fetch-Mode") or "").strip().lower()
-                if not (seite_laden and modus in ("", "navigate")):
+                ziel = (self.headers.get("Sec-Fetch-Dest") or "").strip().lower()
+                if not (seite_laden and modus in ("", "navigate") and ziel in ("", "document")):
                     return True
             namen = self._namen()
             eigener = _host_vergleich(self.headers.get("Host"))
