@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-PRODUKT = "SmartHeat"
+PRODUKT = "Setwell"
 SPRACHEN = ("de", "en")
 STANDARD = "en"
 KOPF_MAX_ZEICHEN = 512  # laenger ist kein echter Browserkopf; die Seite faellt auf STANDARD zurueck

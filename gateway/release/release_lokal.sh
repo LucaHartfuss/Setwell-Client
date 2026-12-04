@@ -128,6 +128,10 @@ fi
 # (`docker pull anchore/syft:vX.Y.Z`), Digest aus `docker inspect --format '{{index .RepoDigests 0}}'` eintragen; die CI
 # (release.yml, Job image) nutzt denselben Digest.
 SYFT_IMAGE="anchore/syft:v1.55.0@sha256:4cc92b64ca74ffca4c94d4c8fcc01f217731375300be14d0b6eeb2e82eaa110a"
+# SBOM-Generator von buildx (SPDX-Attestierung im Archiv): ohne Angabe zieht buildkit ungepinnt
+# docker/buildkit-syft-scanner:stable-1 (Probebau 1.1.0, 2026-12-03). Per Digest gepinnt; Erneuern: Index-Digest des Tags
+# (`docker buildx imagetools inspect docker/buildkit-syft-scanner:<v>`) eintragen; release.yml nutzt denselben.
+SBOM_GENERATOR="docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -310,10 +314,10 @@ if [ -n "$anker" ]; then
   cp --remove-destination -- "$anker" "$kontext/heizungsbruecke/src/smartheat_device/anker.pem" || fehler "Anker-Datei nicht in den Build-Kontext kopiert"
   bau_kontext="$kontext"
 fi
-docker buildx build --platform linux/arm64 --sbom=true -f "$bau_kontext/gateway/Dockerfile" \
+docker buildx build --platform linux/arm64 --attest "type=sbom,generator=$SBOM_GENERATOR" -f "$bau_kontext/gateway/Dockerfile" \
   --build-arg "SOURCE_DATE_EPOCH=$epoche" --output "type=oci,dest=$archiv,rewrite-timestamp=true" "$bau_kontext" >&2
 if [ -n "$anker" ]; then rm -rf "${kontext:?}"; fi
-# CycloneDX-SBOM des Image-Archivs (SG-16; --sbom=true oben liefert SPDX als Attestierung im Archiv).
+# CycloneDX-SBOM des Image-Archivs (SG-16; --attest type=sbom oben liefert SPDX als Attestierung im Archiv).
 docker run --rm --network none --security-opt label=disable -e SYFT_CHECK_FOR_APP_UPDATE=false \
   -v "$archiv:/image.oci.tar:ro" "$SYFT_IMAGE" scan oci-archive:/image.oci.tar -o cyclonedx-json >"$sbom" \
   || fehler "syft: CycloneDX-SBOM nicht erzeugt"

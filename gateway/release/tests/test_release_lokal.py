@@ -271,7 +271,8 @@ def test_release_lokal_probe_baut_und_signiert_ohne_upload(werk):
     assert sorted(p.name for p in bundle.iterdir()) == DATEIEN
     assert _pruefen(werk, bundle, werk.test_kette) == 0
     build, syft = _log(werk, "docker.log")
-    assert build[:2] == ["buildx", "build"] and "--sbom=true" in build
+    assert build[:2] == ["buildx", "build"] and "--sbom=true" not in build
+    assert build[build.index("--attest") + 1] == "type=sbom,generator=" + _sbom_generator()
     assert build[build.index("--platform") + 1] == "linux/arm64"
     assert build[build.index("-f") + 1] == str(werk.repo / "gateway" / "Dockerfile")
     assert build[build.index("--output") + 1] == f"type=oci,dest={werk.aus}/image.oci.tar,rewrite-timestamp=true"
@@ -320,6 +321,19 @@ def test_syft_image_ist_im_skript_und_in_der_ci_derselbe_digest():
     (image,) = re.findall(r'^SYFT_IMAGE="([^"]+)"', skript, flags=re.MULTILINE)
     assert re.fullmatch(r"anchore/syft:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", image)
     assert image in release
+
+
+def _sbom_generator() -> str:
+    (generator,) = re.findall(r'^SBOM_GENERATOR="([^"]+)"', (GW / "release" / "release_lokal.sh").read_text(), flags=re.MULTILINE)
+    return generator
+
+
+def test_sbom_generator_von_buildx_ist_per_digest_gepinnt_und_in_ci_gleich():
+    """Ohne generator= zieht buildkit docker/buildkit-syft-scanner:stable-1 ungepinnt (Probebau 1.1.0, 2026-12-03)."""
+    generator = _sbom_generator()
+    assert re.fullmatch(r"docker/buildkit-syft-scanner:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", generator)
+    release = (GW.parent / ".github" / "workflows" / "release.yml").read_text()
+    assert f"SBOM_GENERATOR: {generator}" in release and "--sbom=true" not in release
 
 
 def test_release_lokal_laedt_per_scp_und_gibt_die_vier_werte_aus(werk):
