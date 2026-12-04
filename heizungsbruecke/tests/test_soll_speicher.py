@@ -472,8 +472,11 @@ def test_die_uebersteuerung_merkt_ihren_setzzeitpunkt_ueber_den_neustart(tmp_pat
     assert store.uebersteuerung_gesetzt() == "2026-01-15T07:00:00Z"
     assert store.uebersteuerung() == {"temp": 18.5, "bis": BIS}  # nur Temperatur und Ende, wie am Draht
     assert _store(tmp_path, clock).uebersteuerung_gesetzt() == "2026-01-15T07:00:00Z"
-    store.uebersteuerung_setzen(19.0, BIS, gesetzt="2026-01-15T05:30:00Z")  # ein mitgegebener Zeitpunkt bleibt
-    assert _store(tmp_path, clock).uebersteuerung_gesetzt() == "2026-01-15T05:30:00Z"
+    store.uebersteuerung_wiederherstellen({"temp": 19.0, "bis": BIS, "gesetzt": "2026-01-15T05:30:00Z"})
+    assert _store(tmp_path, clock).uebersteuerung_gesetzt() == "2026-01-15T05:30:00Z"  # ein alter Zeitpunkt bleibt
+    store.uebersteuerung_wiederherstellen({"temp": 19.0, "bis": BIS})  # ohne Zeitpunkt entsteht keiner
+    assert store.uebersteuerung_gesetzt() is None and store.uebersteuerung() == {"temp": 19.0, "bis": BIS}
+    assert _store(tmp_path, clock).uebersteuerung_gesetzt() is None
     store.uebersteuerung_aufheben()
     assert store.uebersteuerung_gesetzt() is None
     assert _store(tmp_path, clock).uebersteuerung_gesetzt() is None

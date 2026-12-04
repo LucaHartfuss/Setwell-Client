@@ -6,12 +6,11 @@ import pathlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 
 from smartheat_core import plan, wallclock
 from smartheat_core.plan import SollErgebnis, anstieg_vom_kunden, soll_effektiv, wochenplan_fehler
-from smartheat_core.safety import UEBERSTEUERUNG_LEERSTAND_HOECHSTDAUER
 
 JETZT = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
 ZONE = "Europe/Berlin"

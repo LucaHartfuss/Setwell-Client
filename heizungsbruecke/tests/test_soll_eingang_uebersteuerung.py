@@ -259,12 +259,13 @@ def test_verwerfen_stellt_die_uebersteuerung_von_vor_der_eingabe_wieder_her(tmp_
 
 def test_verwerfen_behaelt_den_alten_setzzeitpunkt_und_verlaengert_die_hoechstdauer_nicht(tmp_path):
     a = Aufbau(tmp_path, entprellen_s=10.0)
-    a.store.uebersteuerung_setzen(19.0, VORHER, gesetzt="2026-01-15T18:00:00Z")
+    spaeter = "2026-01-15T23:00:00Z"
+    a.store.uebersteuerung_wiederherstellen({"temp": 19.0, "bis": spaeter, "gesetzt": "2026-01-15T18:00:00Z"})
     a.weiter(timedelta(hours=1))
     a.post(20.0, SOURCE_THERMOSTAT, herkunft="soll_entity")
     assert a.store.uebersteuerung_gesetzt() == "2026-01-15T21:00:00Z"  # die neue Eingabe setzt neu
     a.modus("off")
-    assert a.store.uebersteuerung() == {"temp": 19.0, "bis": VORHER}
+    assert a.store.uebersteuerung() == {"temp": 19.0, "bis": spaeter}
     assert a.store.uebersteuerung_gesetzt() == "2026-01-15T18:00:00Z"
 
 

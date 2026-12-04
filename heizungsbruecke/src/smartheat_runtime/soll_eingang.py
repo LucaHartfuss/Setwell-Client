@@ -394,7 +394,7 @@ class SollEingang:
             self._store.wiederherstellen(*self._vor_wunsch)
         if self._ueb_offen:
             if self._vor_ueb is not None:
-                self._store.uebersteuerung_setzen(self._vor_ueb["temp"], self._vor_ueb["bis"])
+                self._store.uebersteuerung_wiederherstellen(self._vor_ueb)
             else:
                 self._store.uebersteuerung_aufheben()
         self._ueb_offen = False
@@ -641,7 +641,8 @@ class SollEingang:
             if aktuell is not None and aktuell["temp"] == neu and aktuell["bis"] == bis:
                 return False
         if not self._ueb_offen:
-            self._vor_ueb = aktuell
+            gesetzt = self._store.uebersteuerung_gesetzt()
+            self._vor_ueb = None if aktuell is None else {**aktuell, **({"gesetzt": gesetzt} if gesetzt else {})}
         self._ueb_offen = True
         self._ueb_roh, self._ueb_lokal = neu, not thermostat
         self._store.uebersteuerung_setzen(min(max(neu, ABSENK_UNTERGRENZE_C), BEDIENBEREICH_MAX_C), bis)
