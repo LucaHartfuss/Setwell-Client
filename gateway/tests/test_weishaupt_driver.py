@@ -5,8 +5,11 @@ import threading
 import time
 
 import pytest
+from bindung_beispiele import WEISHAUPT_MODBUS_BASIS
 from modbus_simulator import ModbusSimulator
 
+from smartheat_core.pipeline import DeviceWriteError, LeverPipeline
+from smartheat_core.safety import resolve_local_safety
 from smartheat_device import wire
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, DRIVER_ERROR_TEXTE, DriverError
 from smartheat_gateway.drivers.weishaupt_modbus import registers
@@ -251,6 +254,36 @@ def test_jeder_schreibweg_scheitert_und_beruehrt_das_geraet_nicht(treiber, leser
     assert treiber.is_prepared() is False and treiber.read_aux() == {}
     assert treiber.aux_zulaessig("mode_select", "normal") is False and treiber.limits("curve") is None
     assert treiber.read_or("curve", 1.5) == 1.5
+
+
+def _pipeline(data_dir, clock, leser, make_store):
+    treiber = WeishauptModbusDriver({"adresse": ADRESSE, "heizkreis": 0, "poll_seconds": POLL}, Paths(data_dir),
+                                    clock=clock, leser=leser, tabelle=TABELLE, description=WEISHAUPT_MODBUS_BASIS)
+    treiber.poll_once()
+    return treiber, LeverPipeline(make_store(), treiber, resolve_local_safety("weishaupt_wwp_basis", "Heizkoerper"),
+                                  clock=clock)
+
+
+def test_serverwerte_erreichen_den_treiber_nie_als_schreibversuch(data_dir, clock, leser, make_store, monkeypatch):
+    """Auch eine Antwort mit Hebelwerten fuehrt an der Anlage nichts aus: der Treiber hat keine Hebel, der Lauf schreibt
+    nicht und wiederholt nichts."""
+    treiber, pipeline = _pipeline(data_dir, clock, leser, make_store)
+    versuche = []
+    monkeypatch.setattr(treiber, "write", lambda hebel, wert: versuche.append(hebel))
+    monkeypatch.setattr(treiber, "write_group", lambda werte: versuche.append(tuple(werte)))
+    vorher = len(leser.aufrufe)
+    pipeline.apply_server_values({"room_setpoint": 21.0})
+    pipeline.write_deferred()
+    assert versuche == [] and treiber.physical_writes == 0 and len(leser.aufrufe) == vorher
+
+
+def test_erzwungener_schreibversuch_endet_als_geraetefehler(data_dir, clock, leser, make_store):
+    """Ginge ein Schreibversuch doch bis zum Treiber, wird er zum DeviceWriteError der Laufzeit, nicht zu einem fremden
+    Fehler aus der Fehlerbehandlung (die das Ziel des Hebels erfragt)."""
+    treiber, pipeline = _pipeline(data_dir, clock, leser, make_store)
+    with pytest.raises(DeviceWriteError, match="nur lesen") as fehler:
+        pipeline._write_lever("room_setpoint", 21.0, force=True, exempt=True)
+    assert isinstance(fehler.value.__cause__, RuntimeError) and treiber.physical_writes == 0
 
 
 def test_ohne_adresse_loggt_festen_text_ohne_wert(data_dir, clock, leser, caplog):

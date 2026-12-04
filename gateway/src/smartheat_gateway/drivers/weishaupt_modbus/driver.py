@@ -166,7 +166,9 @@ class WeishauptModbusDriver:
         return False
 
     def ref(self, lever: str) -> str:
-        raise ValueError("Der Treiber hat keine Hebel")
+        """Nur Text fuer Fehlermeldungen der Laufzeit (sie fragt das Ziel eines gescheiterten Schreibversuchs); der
+        Treiber hat keine Hebel, `has` ist immer falsch."""
+        return f"treiber:{lever}"
 
     def read(self, lever: str) -> float | None:
         raise ValueError("Der Treiber hat keine Hebel")
