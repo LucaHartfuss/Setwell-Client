@@ -6,12 +6,10 @@ from smartheat_core.binding import BindingDescription
 from smartheat_gateway.drivers.base import Driver
 from smartheat_gateway.drivers.simulation import SimulationDriver
 from smartheat_gateway.drivers.vicare_cloud.driver import ViCareCloudDriver
-from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver
 from smartheat_gateway.paths import Paths
 
 DRIVERS: dict[str, type] = {
     SimulationDriver.driver_id: SimulationDriver, ViCareCloudDriver.driver_id: ViCareCloudDriver,
-    WeishauptModbusDriver.driver_id: WeishauptModbusDriver,
 }
 
 

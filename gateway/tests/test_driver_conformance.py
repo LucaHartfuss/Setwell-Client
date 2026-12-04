@@ -9,8 +9,10 @@ from fake_vicare.server import DEVICE, GATEWAY, GOOD_CODE, INSTALLATION, FakeVic
 from smartheat_device import wire
 from smartheat_device.nachrichten import Vertragsfehler
 from smartheat_gateway.drivers.base import LEVER_ROLES
-from smartheat_gateway.drivers.registry import DRIVERS, create
+from smartheat_gateway.drivers.registry import DRIVERS as REGISTRIERT
+from smartheat_gateway.drivers.registry import create
 from smartheat_gateway.drivers.weishaupt_modbus import registers
+from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver
 from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_INPUT
 from smartheat_gateway.paths import Paths
 from smartheat_runtime.roles import REQUIRED_ROLES_BY_LEVER_SET
@@ -27,6 +29,8 @@ PARAMETERS = {
 # Nur-Lese-Treiber: haben keine Hebel und Hilfswerte und schreiben nie; ihre Hebel-, Schreib- und Pflicht-Rollen-Tests
 # stehen in test_weishaupt_driver.py. Alle anderen Konformitaetstests gelten auch fuer sie.
 NUR_LESEN = {"weishaupt_modbus"}
+# Der Lese-Treiber steht noch nicht in der Registry (sie bestimmt den Inhalt des Hello): hier direkt gebaut.
+DRIVERS = {**REGISTRIERT, WeishauptModbusDriver.driver_id: WeishauptModbusDriver}
 LESE_TABELLE = (registers.Eintrag("outdoor_temp", FC_INPUT, 100, "u16", 0.1, "degC", 0.0, 90.0),)
 CASES = [(driver_id, parameter) for driver_id in DRIVERS for parameter in PARAMETERS[driver_id]]
 CASES_MIT_HEBELN = [fall for fall in CASES if fall[0] not in NUR_LESEN]
@@ -46,8 +50,9 @@ def driver(request, data_dir, clock, monkeypatch):
     if driver_id in NUR_LESEN:  # ohne Netz: der Leser liefert 20,0 Grad
         extra = {"leser": lambda host, port, unit_id, funktion, start, anzahl, *, frist_s: (200,) * anzahl,
                  "tabelle": LESE_TABELLE}
-    instance = create(driver_id, parameter, Paths(data_dir), clock=clock, writer=True,
-                      description=BINDINGS[parameter["lever_set"]], **extra)
+    bauen = create if driver_id in REGISTRIERT else (lambda kennung, *args, **kwargs: DRIVERS[kennung](*args, **kwargs))
+    instance = bauen(driver_id, parameter, Paths(data_dir), clock=clock, writer=True,
+                     description=BINDINGS[parameter["lever_set"]], **extra)
     if server is not None:
         instance.login_begin({"phase": "begin", "driver_id": driver_id, **ANMELDE_PARAMETER})
         instance.login_finish({"phase": "finish", "driver_id": driver_id, "code": GOOD_CODE})

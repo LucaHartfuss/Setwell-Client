@@ -106,9 +106,7 @@ def _probleme_53(drivers) -> list[str]:
 
 def test_check_53_treiberparameter_klingen_nicht_nach_geheimnissen():
     names = driver_parameter_names(registry.DRIVERS)
-    assert set(names) == {"Gateway-Treiber simulation", "Gateway-Treiber vicare_cloud",
-                          "Gateway-Treiber weishaupt_modbus"}
-    assert {"adresse", "heizkreis"} <= set(names["Gateway-Treiber weishaupt_modbus"])
+    assert set(names) == {"Gateway-Treiber simulation", "Gateway-Treiber vicare_cloud"}
     assert {"lever_set", "heizkreis", "poll_seconds"} <= set(names["Gateway-Treiber simulation"])
     assert {"installation_id", "gateway_serial", "device_id", "heizkreis"} <= set(names["Gateway-Treiber vicare_cloud"])
     assert _probleme_53(registry.DRIVERS) == []

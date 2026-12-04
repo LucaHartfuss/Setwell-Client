@@ -8,7 +8,6 @@ import pytest
 from modbus_simulator import ModbusSimulator
 
 from smartheat_device import wire
-from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, DRIVER_ERROR_TEXTE, DriverError
 from smartheat_gateway.drivers.weishaupt_modbus import registers
 from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver
@@ -66,7 +65,6 @@ def test_klasse_beschreibt_einen_lokalen_treiber_ohne_anmeldung():
     assert (WeishauptModbusDriver.driver_id, WeishauptModbusDriver.kind, WeishauptModbusDriver.login_kind) == (
         "weishaupt_modbus", "local", None)
     assert WeishauptModbusDriver.IDENTITY_PARAMETERS == ("adresse", "heizkreis")
-    assert registry.DRIVERS["weishaupt_modbus"] is WeishauptModbusDriver
 
 
 def test_signale_aus_der_tabelle_skaliert_mit_vorzeichen(treiber):
