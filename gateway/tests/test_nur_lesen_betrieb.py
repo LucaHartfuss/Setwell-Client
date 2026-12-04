@@ -233,6 +233,44 @@ def test_a_protection_active_while_disconnected_is_reported_once_after_connectin
     assert len(_kaelteschutz_meldungen(world)) == 1
 
 
+def _ausloesung_ohne_verbindung(world: GatewayWorld) -> None:
+    world.start_runtime()
+    world.geraet.device = None
+    world.geraet._schutz_beobachten(_schutz_ereignis("frost"))
+
+
+def test_a_trigger_waiting_for_the_connection_survives_a_restart_and_is_reported_once(world, gesperrt):
+    _ausloesung_ohne_verbindung(world)
+    world.start_runtime()  # Neustart vor der Verbindung: neue Host-Instanz, gleiche Dateien
+    world.geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    _zustellen(world)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+def test_a_delivered_trigger_is_not_reported_again_after_a_restart(world, gesperrt):
+    _ausloesung_ohne_verbindung(world)
+    world.start_runtime()
+    world.geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    _zustellen(world)
+    assert not world.paths.schutz_offen.exists()
+    world.start_runtime()
+    world.geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    _zustellen(world)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+
+
+@pytest.mark.parametrize("inhalt", [None, "{kaputt", "[1, 2]", '{"kreise": "x"}',
+                                    '{"kreise": [true, "a", 0, -3, 99999]}', '{"x": 1}'])
+def test_a_missing_or_damaged_pending_file_means_nothing_pending(world, gesperrt, inhalt):
+    world.paths.data.mkdir(parents=True, exist_ok=True)
+    if inhalt is not None:
+        world.paths.schutz_offen.write_text(inhalt)
+    world.start_runtime()
+    world.geraet._schutz_beobachten(_schutz_ereignis("aus"))
+    _zustellen(world)
+    assert _kaelteschutz_meldungen(world) == []
+
+
 def test_each_new_protection_after_a_reported_one_reports_again_and_a_quiet_circuit_reports_nothing(
         world, gesperrt, monkeypatch):
     world.start_runtime()

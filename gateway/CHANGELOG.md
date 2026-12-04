@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Eine Kälteschutz-Auslösung ohne Eingriff, die noch auf die Verbindung zum Gerätekern wartet, übersteht einen Neustart
+  des Gateways: Die Meldung geht nach dem Start beim ersten Statusereignis mit Verbindung genau einmal raus.
 - Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
