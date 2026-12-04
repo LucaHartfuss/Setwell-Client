@@ -2,7 +2,10 @@
 
 Kein Schreibweg: write, prepare und restore_aux scheitern mit RuntimeError, der Treiber ruft den Leser nur mit den
 Lesecodes. Keine Anmeldung, kein Kontingent. Die Werte sind Messwerte fuer Anzeige und Diagnose; ein Wert ausserhalb der
-Plausibilitaetsgrenzen seines Eintrags ergibt kein Signal. Jeder Lesefehler (ein Register oder die Verbindung) laesst den
+Plausibilitaetsgrenzen seines Eintrags ergibt kein Signal. Gelesen wird erst nach einer Erreichbarkeitspruefung (Verbindung
+und Kennungsregister, `_pruefen`: erreichbar, nicht erreichbar, kein Weishaupt-Muster); sie wiederholt sich nach jedem Ausfall
+und bei anderer Adresse. Nach einem Ausfall wartet der Treiber mit verdoppelter Wartezeit (Takt bis 300 s), bevor er wieder
+eine Verbindung aufbaut; die Erkennung prueft sofort. Jeder Lesefehler (ein Register oder die Verbindung) laesst den
 ganzen Stand fallen: der Cache altert, bis die Abfrage wieder gelingt. Je Abfrage liest der Treiber seriell, eine
 Verbindung nach der anderen (der Leser baut sie je Aufruf auf und schliesst sie). Die Adresse steht nie in Log, Fehler
 oder Erkennung (S-12). Der Treiber prueft die Adresse selbst (nur private IPv4, nicht das Netz des Gateways): beim Bau
@@ -31,6 +34,14 @@ NUR_LESEN = "Der Treiber kann nur lesen"
 # Eine Abfrage zugleich ueber alle Instanzen: eine Verbindung je Register, seriell, nie zwei Verbindungen zur Waermepumpe
 # (auch nicht aus erkennung oder inventory_sample einer zweiten Instanz).
 _ABFRAGE = threading.Lock()
+
+# Ergebnis der Erreichbarkeitspruefung (pruefen); der Grund nach aussen bleibt in beiden Fehlerfaellen
+# anlage_nicht_erreichbar, der Unterschied steht im Log.
+ERREICHBAR = "erreichbar"
+NICHT_ERREICHBAR = "nicht_erreichbar"
+KEIN_WEISHAUPT = "kein_weishaupt"
+_NETZ_GRUENDE = frozenset({"nicht_erreichbar", "zeitueberschreitung", "verbindung_abgebrochen"})
+BACKOFF_MAX_S = 300.0  # laengste Wartezeit zwischen zwei Verbindungsversuchen nach einem Ausfall
 
 
 def _check_parameter(parameter: dict) -> None:
@@ -84,6 +95,9 @@ class WeishauptModbusDriver:
         self._cache_at: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._geprueft_adresse: str | None = None  # Adresse der gelungenen Pruefung; None: Pruefung steht aus
+        self._ausfaelle = 0  # Fehlschlaege in Folge
+        self._naechster_versuch: float | None = None  # frueheste Uhrzeit der naechsten Verbindung nach einem Ausfall
 
     @property
     def description(self) -> BindingDescription:
@@ -93,29 +107,89 @@ class WeishauptModbusDriver:
 
     # --- Abfrage ---
 
-    def _lese_alles(self) -> dict[str, float | str]:
-        """Liest alle belegten Eintraege; DriverError anlage_nicht_erreichbar bei jedem Lesefehler."""
+    def _zieladresse(self) -> str:
+        """Die Adresse, an die gleich eine Verbindung geht; unmittelbar vor jeder Verbindung geprueft, auch wenn der
+        Bau sie schon geprueft hat. DriverError anlage_nicht_erreichbar ohne Verbindung, wenn sie fehlt oder nicht
+        zulaessig ist."""
         adresse = self._p.get("adresse")
         if adresse is None:
             logger.warning("weishaupt_modbus: keine Adresse konfiguriert, keine Abfrage")
             raise DriverError("anlage_nicht_erreichbar")
-        try:  # unmittelbar vor jeder Verbindung, auch wenn der Bau die Adresse schon geprueft hat
+        try:
             adresse_pruefen(adresse)
         except AdresseFehler as fehler:
             logger.warning("weishaupt_modbus: Adresse nicht zulaessig (%s), keine Abfrage", fehler.code)
             raise DriverError("anlage_nicht_erreichbar") from None
-        belegt =[eintrag for eintrag in self._tabelle if eintrag.belegt]
+        return adresse
+
+    def _ausfall(self) -> None:
+        """Nach jedem Fehlschlag: neue Pruefung verlangen und die naechste Verbindung drosseln (Wartezeit je Fehlschlag in
+        Folge verdoppelt, vom Takt bis BACKOFF_MAX_S, nie unter dem Takt)."""
+        self._geprueft_adresse = None
+        self._ausfaelle += 1
+        wartezeit = min(max(BACKOFF_MAX_S, self.poll_seconds), self.poll_seconds * 2 ** (self._ausfaelle - 1))
+        self._naechster_versuch = self._clock() + wartezeit
+
+    def _kennung_pruefen(self, adresse: str) -> str:
+        """Liest das Kennungsregister (ein Lesecode, eine Verbindung): ERREICHBAR, NICHT_ERREICHBAR oder
+        KEIN_WEISHAUPT. Ein Sonderwert „kein Fuehler“ ist noch das Muster der Waermepumpe; ein Wert ausserhalb der
+        Plausibilitaet, eine Modbus-Ausnahme oder eine unstimmige Antwort (z. B. falsche Unit-ID) ist es nicht."""
+        belegt = [eintrag for eintrag in self._tabelle if eintrag.belegt]
+        eintrag = next((e for e in belegt if e.rolle == registers.KENNUNG_ROLLE), belegt[0])
+        try:
+            roh = self._leser(adresse, registers.PORT, registers.UNIT_ID, eintrag.funktion, eintrag.register, 1,
+                              frist_s=FRIST_S)[0]
+        except ModbusFehler as fehler:
+            if fehler.grund in _NETZ_GRUENDE:
+                logger.warning("weishaupt_modbus: Pruefung fehlgeschlagen, nicht erreichbar (%s)", fehler.grund)
+                return NICHT_ERREICHBAR
+            logger.warning("weishaupt_modbus: Antwort ohne Weishaupt-Muster (%s)", fehler.grund)
+            return KEIN_WEISHAUPT
+        wert = _roh_zu_wert(eintrag, roh)
+        if wert is not None and not eintrag.untergrenze <= wert <= eintrag.obergrenze:  # type: ignore[operator]
+            logger.warning("weishaupt_modbus: Antwort ohne Weishaupt-Muster (Kennungswert ausserhalb der Plausibilitaet)")
+            return KEIN_WEISHAUPT
+        return ERREICHBAR
+
+    def _pruefen(self) -> str:
+        """Erreichbarkeit und Geraetekennung: ERREICHBAR, NICHT_ERREICHBAR (Adresse
+        fehlt oder unzulaessig, Verbindung abgelehnt, abgebrochen oder ohne Antwort) oder KEIN_WEISHAUPT (antwortet, aber
+        nicht wie die Waermepumpe). Liest nur das Kennungsregister; aendert weder Cache noch Drosselung."""
+        try:
+            adresse = self._zieladresse()
+        except DriverError:
+            return NICHT_ERREICHBAR
+        if not any(eintrag.belegt for eintrag in self._tabelle):
+            logger.warning("weishaupt_modbus: kein belegter Registereintrag, keine Abfrage")
+            return NICHT_ERREICHBAR
+        with _ABFRAGE:
+            return self._kennung_pruefen(adresse)
+
+    def _lese_alles(self, erzwingen: bool = False) -> dict[str, float | str]:
+        """Prueft (einmal je Sitzung: nach Start, Ausfall und Adresswechsel) und liest dann alle belegten Eintraege;
+        DriverError anlage_nicht_erreichbar bei jedem Fehler, auch wenn die Pruefung scheitert oder die Wiederholung noch
+        gedrosselt ist (dann ohne Verbindung). erzwingen (Erkennung): sofort und mit frischer Pruefung."""
+        adresse = self._zieladresse()
+        belegt = [eintrag for eintrag in self._tabelle if eintrag.belegt]
         if not belegt:
             logger.warning("weishaupt_modbus: kein belegter Registereintrag, keine Abfrage")
             raise DriverError("anlage_nicht_erreichbar")
         stand: dict[str, float | str] = {}
         with _ABFRAGE:
+            if not erzwingen and self._naechster_versuch is not None and self._clock() < self._naechster_versuch:
+                raise DriverError("anlage_nicht_erreichbar")  # gedrosselt: keine Verbindung
+            if erzwingen or adresse != self._geprueft_adresse:
+                if self._kennung_pruefen(adresse) != ERREICHBAR:
+                    self._ausfall()
+                    raise DriverError("anlage_nicht_erreichbar")
+                self._geprueft_adresse = adresse
             for eintrag in belegt:
                 try:
                     roh = self._leser(adresse, registers.PORT, registers.UNIT_ID, eintrag.funktion, eintrag.register,
                                       1, frist_s=FRIST_S)[0]
                 except ModbusFehler as fehler:
                     logger.warning("weishaupt_modbus: Abfrage fehlgeschlagen (%s)", fehler.grund)
+                    self._ausfall()
                     raise DriverError("anlage_nicht_erreichbar") from None
                 wert = _roh_zu_wert(eintrag, roh)
                 if wert is None:
@@ -125,6 +199,7 @@ class WeishauptModbusDriver:
                 else:
                     logger.warning("weishaupt_modbus: Wert fuer %s ausserhalb der Plausibilitaet, kein Signal",
                                    eintrag.rolle)
+            self._ausfaelle, self._naechster_versuch = 0, None  # gelungen: die Drosselung beginnt beim naechsten Ausfall neu
         return stand
 
     def poll_once(self) -> None:
@@ -228,7 +303,7 @@ class WeishauptModbusDriver:
     def erkennung(self) -> dict:
         """Inventur stunden 0: ein Heizkreis, nie schreibbar, mit den gerade lesbaren Signalen. Liest nur; die Adresse
         steht nicht in der Kennung (sie steht im Soll-Dokument der Anlage)."""
-        stand = self._lese_alles()
+        stand = self._lese_alles(erzwingen=True)
         feature = {"anlage": 0, "feature": f"weishaupt_modbus.heizkreis.{self._heizkreis}",
                    "properties": {"schreibbar": {"value": False}, "erzeuger_typ": {"value": "waermepumpe"},
                                   "signale": {"value": sorted(stand)}},

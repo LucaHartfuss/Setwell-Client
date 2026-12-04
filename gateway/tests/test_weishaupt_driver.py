@@ -13,8 +13,14 @@ from smartheat_core.safety import resolve_local_safety
 from smartheat_device import wire
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, DRIVER_ERROR_TEXTE, DriverError
 from smartheat_gateway.drivers.weishaupt_modbus import registers
-from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver, _roh_zu_wert
-from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_HOLDING, FC_INPUT, ModbusFehler, lesen
+from smartheat_gateway.drivers.weishaupt_modbus.driver import (
+    ERREICHBAR,
+    KEIN_WEISHAUPT,
+    NICHT_ERREICHBAR,
+    WeishauptModbusDriver,
+    _roh_zu_wert,
+)
+from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_HOLDING, FC_INPUT, ModbusAusnahme, ModbusFehler, lesen
 from smartheat_gateway.paths import Paths
 
 ADRESSE = "192.168.7.23"
@@ -161,7 +167,7 @@ def test_mitgelieferte_belegung_gegen_den_simulator_mit_den_echten_adressen(data
         assert {r: instanz.read_signal(r) for r in instanz.signals()} == {
             "outdoor_temp": -2.0, "flow_temperature": 35.5, "return_temperature": 30.0, "energy_thermal_heating": 12.0,
             "energy_thermal_dhw": 3.0, "energy_electrical_total": 5.0}
-        assert set(sim.funktionscodes) == {FC_INPUT} and sim.anfragen == 6
+        assert set(sim.funktionscodes) == {FC_INPUT} and sim.anfragen == 7  # Pruefung des Kennungsregisters, dann 6 Werte
 
 
 @pytest.mark.parametrize("roh", [0x8000, 0x8001])
@@ -180,17 +186,32 @@ def test_ein_eintrag_mit_schreibcode_ist_nicht_darstellbar():
             registers.Eintrag("outdoor_temp", funktion, 100, "u16", 1.0, "degC", 0.0, 1.0)
 
 
-@pytest.mark.parametrize(("roh", "erscheint"), [(0xFE70, True), (0xFE6F, False), (600, True), (601, False)])
+@pytest.mark.parametrize(("roh", "erscheint"), [(900, True), (901, False), (0, True)])
 def test_grenzwerte_sind_inklusive_und_ausserhalb_gibt_es_kein_signal(data_dir, clock, roh, erscheint):
-    instanz = bau(data_dir, clock, Attrappe({**WERTE, (FC_INPUT, 100): roh}))
+    instanz = bau(data_dir, clock, Attrappe({**WERTE, (FC_INPUT, 101): roh}))
     instanz.poll_once()
-    assert ("outdoor_temp" in instanz.signals()) is erscheint
+    assert ("flow_temperature" in instanz.signals()) is erscheint
     if erscheint:
-        assert instanz.read_signal("outdoor_temp") == pytest.approx((roh - (0x10000 if roh > 0x7FFF else 0)) * 0.1)
+        assert instanz.read_signal("flow_temperature") == pytest.approx(roh * 0.1)
     else:
         with pytest.raises(ValueError, match="fehlt"):
-            instanz.read_signal("outdoor_temp")
-    assert instanz.read_signal("flow_temperature") == 35.5  # die anderen Signale bleiben
+            instanz.read_signal("flow_temperature")
+    assert instanz.read_signal("outdoor_temp") == -2.0  # die anderen Signale bleiben
+
+
+@pytest.mark.parametrize("roh", [0xFE70, 600])  # -40,0 und 60,0: die Grenzen sind inklusive, auch am Kennungsregister
+def test_kennungsregister_an_der_grenze_ist_noch_ein_signal(data_dir, clock, roh):
+    instanz = bau(data_dir, clock, Attrappe({**WERTE, (FC_INPUT, 100): roh}))
+    instanz.poll_once()
+    assert instanz.read_signal("outdoor_temp") == pytest.approx((roh - (0x10000 if roh > 0x7FFF else 0)) * 0.1)
+
+
+@pytest.mark.parametrize("roh", [0xFE6F, 601])  # knapp ausserhalb am Kennungsregister: kein Weishaupt-Muster, nichts gelesen
+def test_kennungsregister_ausserhalb_der_grenzen_sperrt_das_lesen(data_dir, clock, roh):
+    leser = Attrappe({**WERTE, (FC_INPUT, 100): roh})
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    assert instanz.signals() == {} and len(leser.aufrufe) == 1
 
 
 def test_ausfall_der_cache_altert_und_die_wiederkehr_stellt_ihn_her(data_dir, clock, leser):
@@ -485,6 +506,213 @@ def test_gegen_den_simulator_ausfall_und_wiederkehr(data_dir, clock):
             instanz.erkennung()
         assert fehler.value.grund == "anlage_nicht_erreichbar"
         sim.fehler_zuruecksetzen()
+        clock.advance(2 * POLL)  # zwei Fehlschlaege (Abfrage, Erkennung): erst nach 60 s wieder ein Versuch
         instanz.poll_once()
         assert instanz.read_signal("outdoor_temp") == 10.0
         assert set(sim.funktionscodes) <= {FC_HOLDING, FC_INPUT}
+
+
+# --- Erreichbarkeitspruefung vor dem Lesen: Verbindung und Kennungsregister ---
+
+KENNUNG = (FC_INPUT, 100)  # in TABELLE die Aussentemperatur (Kennungsregister des Treibers)
+
+
+def _kennung_aufrufe(leser) -> int:
+    return sum(1 for aufruf in leser.aufrufe if (aufruf[3], aufruf[4]) == KENNUNG)
+
+
+@pytest.mark.parametrize("grund", ["nicht_erreichbar", "zeitueberschreitung", "verbindung_abgebrochen"])
+def test_pruefen_waermepumpe_aus_ist_nicht_erreichbar(data_dir, clock, leser, grund):
+    leser.werte[KENNUNG] = ModbusFehler(grund)
+    assert bau(data_dir, clock, leser)._pruefen() == NICHT_ERREICHBAR
+    assert len(leser.aufrufe) == 1  # nur das Kennungsregister, sonst nichts
+
+
+@pytest.mark.parametrize("fehler", [ModbusAusnahme(2), ModbusFehler("antwort_ungueltig")])
+def test_pruefen_antwort_ohne_weishaupt_muster(data_dir, clock, leser, fehler):
+    leser.werte[KENNUNG] = fehler
+    assert bau(data_dir, clock, leser)._pruefen() == KEIN_WEISHAUPT
+
+
+def test_pruefen_wert_ausserhalb_der_plausibilitaet_ist_kein_weishaupt_muster(data_dir, clock, leser):
+    leser.werte[KENNUNG] = 0x3000  # 1228,8 Grad
+    assert bau(data_dir, clock, leser)._pruefen() == KEIN_WEISHAUPT
+
+
+@pytest.mark.parametrize("roh", [0x8000, 0x8001])
+def test_pruefen_sonderwert_kein_fuehler_ist_noch_die_waermepumpe(data_dir, clock, leser, roh):
+    tabelle = (registers.Eintrag("outdoor_temp", FC_INPUT, 100, "s16", 0.1, "degC", -40.0, 60.0,
+                                 ungueltig=frozenset({0x8000, 0x8001})), *TABELLE[1:])
+    leser.werte[KENNUNG] = roh
+    instanz = bau(data_dir, clock, leser, tabelle=tabelle)
+    assert instanz._pruefen() == ERREICHBAR
+    instanz.poll_once()
+    assert "outdoor_temp" not in instanz.signals() and instanz.read_signal("flow_temperature") == 35.5
+
+
+def test_pruefen_gut_liest_nur_das_kennungsregister_mit_lesecode(data_dir, clock, leser):
+    assert bau(data_dir, clock, leser)._pruefen() == ERREICHBAR
+    assert [(a[1], a[2], a[3], a[4], a[5]) for a in leser.aufrufe] == [(502, registers.UNIT_ID, FC_INPUT, 100, 1)]
+
+
+@pytest.mark.parametrize("adresse", [None, *UNZULAESSIG])
+def test_pruefen_ohne_zulaessige_adresse_ohne_verbindung(data_dir, clock, leser, adresse):
+    instanz = bau(data_dir, clock, leser)
+    if adresse is None:
+        del instanz._p["adresse"]
+    else:
+        instanz._p["adresse"] = adresse
+    assert instanz._pruefen() == NICHT_ERREICHBAR and leser.aufrufe == []
+
+
+def test_ausfall_der_pruefung_gibt_kein_signal_und_liest_nichts_weiter(data_dir, clock, leser):
+    leser.werte[KENNUNG] = ModbusFehler("nicht_erreichbar")
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    assert len(leser.aufrufe) == 1 and instanz.signals() == {}
+    with pytest.raises(DriverError) as fehler:
+        instanz.erkennung()
+    assert fehler.value.grund == "anlage_nicht_erreichbar"
+
+
+@pytest.mark.parametrize("fehler", [ModbusAusnahme(2), ModbusFehler("antwort_ungueltig")])
+def test_kein_weishaupt_muster_gibt_kein_signal_und_denselben_grund(data_dir, clock, leser, fehler):
+    leser.werte[KENNUNG] = fehler
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    assert len(leser.aufrufe) == 1 and instanz.signals() == {}
+    with pytest.raises(DriverError) as geworfen:
+        instanz.erkennung()
+    assert geworfen.value.grund == "anlage_nicht_erreichbar"  # kein neuer Vertragsgrund
+
+
+def test_geprueft_wird_einmal_je_sitzung_nicht_je_abfrage(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    assert _kennung_aufrufe(leser) == 2  # Pruefung und der Messwert selbst
+    clock.advance(POLL)
+    instanz.poll_once()
+    assert _kennung_aufrufe(leser) == 3  # nur noch der Messwert
+
+
+def test_wiederholung_nach_ausfall_ist_gedrosselt_und_waechst_bis_zur_obergrenze(data_dir, clock, leser):
+    leser.werte[KENNUNG] = ModbusFehler("nicht_erreichbar")
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    versuche = 1
+    for wartezeit in (30.0, 60.0, 120.0, 240.0, 300.0, 300.0):
+        clock.advance(wartezeit - 0.001)
+        instanz.poll_once()
+        assert len(leser.aufrufe) == versuche, f"vor {wartezeit} s kein Versuch"
+        clock.advance(0.001)
+        instanz.poll_once()
+        versuche += 1
+        assert len(leser.aufrufe) == versuche, f"nach {wartezeit} s ein Versuch"
+
+
+def test_wiederkehr_wird_erkannt_und_die_drosselung_beginnt_danach_neu(data_dir, clock, leser):
+    leser.werte[KENNUNG] = ModbusFehler("zeitueberschreitung")
+    instanz = bau(data_dir, clock, leser)
+    for wartezeit in (0.0, 30.0, 60.0):
+        clock.advance(wartezeit)
+        instanz.poll_once()
+    assert instanz.signals() == {}
+    leser.werte[KENNUNG] = 0xFFEC
+    clock.advance(120.0)
+    instanz.poll_once()
+    assert instanz.read_signal("outdoor_temp") == -2.0 and instanz.read_signal("flow_temperature") == 35.5
+    leser.werte[KENNUNG] = ModbusFehler("nicht_erreichbar")  # neuer Ausfall: wieder mit der kurzen Wartezeit
+    clock.advance(POLL)
+    instanz.poll_once()
+    anzahl = len(leser.aufrufe)
+    clock.advance(POLL)
+    instanz.poll_once()
+    assert len(leser.aufrufe) == anzahl + 1
+
+
+def test_ausfall_beim_lesen_verlangt_eine_neue_pruefung(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    leser.werte[(FC_INPUT, 101)] = ModbusFehler("zeitueberschreitung")
+    clock.advance(POLL)
+    instanz.poll_once()
+    leser.werte[(FC_INPUT, 101)] = 355
+    vorher = _kennung_aufrufe(leser)
+    clock.advance(POLL)
+    instanz.poll_once()
+    assert _kennung_aufrufe(leser) == vorher + 2 and instanz.read_signal("flow_temperature") == 35.5
+
+
+def test_adresswechsel_verlangt_eine_neue_pruefung_an_der_neuen_adresse(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    instanz._p["adresse"] = "192.168.9.9"
+    clock.advance(POLL)
+    instanz.poll_once()
+    neue = [aufruf for aufruf in leser.aufrufe if aufruf[0] == "192.168.9.9"]
+    assert (neue[0][3], neue[0][4]) == KENNUNG and len(neue) == 4  # Pruefung, dann die drei belegten Eintraege
+
+
+def test_adresswechsel_hebt_die_drosselung_nicht_auf(data_dir, clock, leser):
+    leser.werte[KENNUNG] = ModbusFehler("nicht_erreichbar")
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    clock.advance(POLL)
+    instanz.poll_once()  # zweiter Ausfall: Wartezeit jetzt 60 s
+    anzahl = len(leser.aufrufe)
+    instanz._p["adresse"] = "192.168.9.9"
+    clock.advance(POLL)
+    instanz.poll_once()
+    assert len(leser.aufrufe) == anzahl
+
+
+def test_erkennung_prueft_sofort_auch_waehrend_der_drosselung(data_dir, clock, leser):
+    leser.werte[KENNUNG] = ModbusFehler("nicht_erreichbar")
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_once()
+    leser.werte[KENNUNG] = 0xFFEC
+    assert instanz.erkennung()["features"][0]["properties"]["signale"]["value"]
+    instanz.poll_once()  # die Drosselung ist mit der gelungenen Pruefung vorbei
+    assert instanz.read_signal("outdoor_temp") == -2.0
+
+
+def test_pruefung_loggt_festen_text_ohne_adresse(data_dir, clock, leser, caplog):
+    leser.werte[KENNUNG] = ModbusAusnahme(2)
+    with caplog.at_level(logging.WARNING):
+        bau(data_dir, clock, leser).poll_once()
+    assert caplog.records and ADRESSE not in caplog.text and "ohne Weishaupt-Muster" in caplog.text
+
+
+def test_gegen_den_simulator_waermepumpe_aus_und_wiederkehr(data_dir, clock):
+    tabelle = {(registers.UNIT_ID, FC_INPUT, 100): 0xFFEC, (registers.UNIT_ID, FC_INPUT, 101): 355,
+               (registers.UNIT_ID, FC_HOLDING, 7): 80}
+    with ModbusSimulator(tabelle) as sim:
+        instanz = bau(data_dir, clock, _gegen(sim))
+        sim.fehler("abbruch", anzahl=1)
+        assert instanz._pruefen() == NICHT_ERREICHBAR
+        assert instanz._pruefen() == ERREICHBAR
+        port = sim.port
+
+    def leser_auf_beendeten_simulator(host, _port, *args, **kwargs):
+        return lesen("127.0.0.1", port, *args, **kwargs)  # nichts hoert mehr zu: Verbindung abgelehnt
+
+    aus = bau(data_dir, clock, leser_auf_beendeten_simulator)
+    aus.poll_once()
+    assert aus.signals() == {} and aus._pruefen() == NICHT_ERREICHBAR
+
+
+@pytest.mark.parametrize("art", ["unit", "ausnahme"])
+def test_gegen_den_simulator_falsche_unit_id_oder_ausnahme_ist_kein_weishaupt_muster(data_dir, clock, art):
+    with ModbusSimulator({(registers.UNIT_ID, FC_INPUT, 100): 0xFFEC}) as sim:
+        instanz = bau(data_dir, clock, _gegen(sim))
+        sim.fehler(art, anzahl=1)
+        assert instanz._pruefen() == KEIN_WEISHAUPT
+        assert instanz._pruefen() == ERREICHBAR
+
+
+def test_gegen_den_simulator_andere_unit_id_am_geraet(data_dir, clock):
+    with ModbusSimulator({(registers.UNIT_ID + 1, FC_INPUT, 100): 0xFFEC}) as sim:
+        instanz = bau(data_dir, clock, _gegen(sim))
+        instanz.poll_once()
+        assert instanz.signals() == {} and instanz._pruefen() == KEIN_WEISHAUPT
+        assert set(sim.funktionscodes) <= {FC_INPUT}

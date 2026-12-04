@@ -18,9 +18,13 @@ from dataclasses import dataclass
 
 from smartheat_gateway.drivers.weishaupt_modbus.leser import ERLAUBTE_FUNKTIONEN, FC_INPUT
 
-__all__ = ["BELEGUNG_VORLAEUFIG", "DATENTYPEN", "Eintrag", "PORT", "REGISTER", "UNBEKANNT", "UNIT_ID"]
+__all__ = ["BELEGUNG_VORLAEUFIG", "DATENTYPEN", "Eintrag", "KENNUNG_ROLLE", "PORT", "REGISTER", "UNBEKANNT", "UNIT_ID"]
 
 BELEGUNG_VORLAEUFIG = True
+# Kennungsregister der Erreichbarkeitspruefung: die Aussentemperatur (30001). Die Quelle kennt kein Register fuer
+# Seriennummer oder Geraetetyp; 30001 liest jede Anlage mit Aussenfuehler, ohne Zusatzmodul, und hat Sonderwerte und
+# Grenzen, an denen ein fremdes Geraet auffaellt. Fehlt die Rolle in der Tabelle, nimmt der Treiber den ersten Eintrag.
+KENNUNG_ROLLE = "outdoor_temp"
 
 PORT = 502
 UNIT_ID = 1  # Wert der HA-Integration (device_id=1), am Geraet noch nicht geprueft
