@@ -310,15 +310,41 @@ def test_eine_geaenderte_faehigkeit_sendet_im_naechsten_takt_ein_hello_sonst_kei
 
 def test_ein_scheiternder_faehigkeiten_rueckruf_nach_dem_hello_sendet_nichts_und_stoert_den_takt_nicht(tmp_path):
     world = World(tmp_path)
+    _faehigkeiten_mit(world, False)
     world.verbinden()
+    stand = world.host.faehigkeiten()
+    aufrufe = []
+
+    def erster_aufruf_je_takt_scheitert():
+        aufrufe.append(1)
+        if len(aufrufe) % 2 == 1:
+            raise RuntimeError("kaputt")
+        return stand  # derselbe Stand wie im hello: ein Scheitern ist keine Aenderung
+
+    world.host.faehigkeiten = erster_aufruf_je_takt_scheitert
+    for _ in range(3):
+        world.device.schritt()
+    assert aufrufe  # der Rueckruf lief im Takt
+    assert len(world.link.of("up/hello")) == 1  # ohne den Schutz sendete der zweite (gelungene) Aufruf ein hello
+
+
+def test_ein_gescheitertes_senden_des_nachgesendeten_hello_sperrt_den_naechsten_versuch_nicht(tmp_path):
+    world = World(tmp_path)
+    _faehigkeiten_mit(world, False)
+    world.verbinden()
+    _faehigkeiten_mit(world, True)
+    wege = world.host.wege
 
     def kaputt():
         raise RuntimeError("kaputt")
 
-    world.host.faehigkeiten = kaputt
-    for _ in range(3):
-        world.device.schritt()
+    world.host.wege = kaputt  # hello nicht baubar, nichts geht hinaus
+    world.device.schritt()
     assert len(world.link.of("up/hello")) == 1
+    world.host.wege = wege
+    world.device.schritt()  # ohne Pause von HELLO_NACHSENDEN_MIN_SECONDS: nichts wurde ja gesendet
+    hellos = world.link.of("up/hello")
+    assert len(hellos) == 2 and hellos[-1]["faehigkeiten"]["programm"] is True
 
 
 # --- Dokumente ---

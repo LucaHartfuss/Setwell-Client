@@ -792,9 +792,9 @@ class Device:
             return
         faehigkeiten, gescheitert = self._host_wert("faehigkeiten", self.host.faehigkeiten)
         geaendert = not gescheitert and faehigkeiten != self._hello_faehigkeiten
-        if geaendert or (self.host.host == "ha" and self._hello_felder_jetzt() != self._hello_stand):
-            self._hello_nachgesendet_at = now
-            self._hello_senden()
+        felder_geaendert = not geaendert and self.host.host == "ha" and self._hello_felder_jetzt() != self._hello_stand
+        if (geaendert or felder_geaendert) and self._hello_senden():
+            self._hello_nachgesendet_at = now  # nur ein gesendetes hello startet die Pause
 
     def _uhr_synchron(self) -> bool | None:
         """Rueckruf uhr_synchron; gescheitert gilt als None (unbekannt = nicht synchron), auch fuer Bootstrap."""
@@ -811,7 +811,8 @@ class Device:
         self._hello_offen = True
         self._hello_senden()
 
-    def _hello_senden(self) -> None:
+    def _hello_senden(self) -> bool:
+        """True, wenn das hello hinausging (und das Geraet bereit ist); sonst versucht es der naechste Takt erneut."""
         try:
             hello = self._hello()
         except Exception as error:
@@ -821,12 +822,12 @@ class Device:
             if art != self._hello_fehler:
                 self._hello_fehler = art
                 logger.error("hello nicht gebaut (%s), erneuter Versuch im naechsten Takt", art)
-            return
+            return False
         self._hello_fehler = None
         if hello is None:
-            return
+            return False
         if self._publish("up/hello", hello) is None:
-            return  # schon wieder getrennt: das naechste "verbunden" schickt hello
+            return False  # schon wieder getrennt: das naechste "verbunden" schickt hello
         self._hello_stand = {feld: hello[feld] for feld in nachrichten.HELLO_NUR_HA if feld in hello}
         self._hello_faehigkeiten = hello["faehigkeiten"]
         self._hello_offen = False
@@ -841,6 +842,7 @@ class Device:
         self._meldungen_senden(now)
         for kanal in tuple(self._kanaele.values()):
             kanal.verbunden()
+        return True
 
     def _nachricht(self, name: str, raw: bytes) -> None:
         if name not in wire.DOWN_TOPICS:  # Unbekannte Topics ignorieren, ohne die Nachricht zu lesen
