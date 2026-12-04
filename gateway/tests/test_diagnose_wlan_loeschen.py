@@ -222,8 +222,7 @@ def test_ausserhalb_des_dhcp_bereichs_wird_nicht_geloescht(starten):
     port = starten(wlan, bereich=False)  # 127.0.0.1 liegt nicht im Bereich des Hotspots
     status, seite = _loeschen(port)
     assert status == 403 and _text("en", "wlan.abweisung.kein_hotspot") in seite
-    assert _loeschaufrufe(wlan) == [] and ("zustand",) not in wlan.aufrufe[:0]
-
+    assert _loeschaufrufe(wlan) == []
 
 @pytest.mark.parametrize("zustand", [
     Ergebnis(True, None, HostZustand((), "hotspot", None, False, False)),  # Soll Hotspot, aber nicht wirklich offen

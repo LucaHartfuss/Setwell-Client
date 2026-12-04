@@ -305,7 +305,38 @@ def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STAND
         f'<p><label>{html.escape(t["wlan.label.passwort"])} <input type="password" name="passwort" required '
         'maxlength="64" autocomplete="off"></label></p>'
         f'<p><button type="submit">{html.escape(t["wlan.knopf"])}</button></p></form>'
+        f'<p>{html.escape(t["wlan.loeschen.hinweis"])}</p>'
+        f'<form method="post" action="/wlan/loeschen">{_csrf_feld(csrf)}'
+        f'<p><button type="submit">{html.escape(t["wlan.loeschen.knopf"])}</button></p></form>'
         f'<p><a href="/">{html.escape(t["wlan.zurueck"])}</a></p></body></html>'
+    )
+
+
+def render_wlan_loeschen_frage(csrf: str, sprache: str = lokale_texte.STANDARD) -> str:
+    """Die Rueckfrage vor dem Loeschen des gespeicherten WLANs: Folge, Bestaetigen (mit `bestaetigt=ja`) und Abbrechen
+    (zurueck zur WLAN-Seite)."""
+    sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
+    t = lokale_texte.alle(sprache)
+    titel = html.escape(t["wlan.titel"])
+    return (
+        f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1><p>{html.escape(t['wlan.loeschen.frage'])}</p>"
+        f'<form method="post" action="/wlan/loeschen">{_csrf_feld(csrf)}'
+        '<input type="hidden" name="bestaetigt" value="ja">'
+        f'<p><button type="submit">{html.escape(t["wlan.loeschen.bestaetigen"])}</button></p></form>'
+        f'<p><a href="/wlan">{html.escape(t["wlan.loeschen.abbrechen"])}</a></p></body></html>'
+    )
+
+
+def render_wlan_loeschen_ergebnis(sprache: str = lokale_texte.STANDARD) -> str:
+    """Die Antwort auf ein ausgefuehrtes Loeschen: das gespeicherte WLAN ist weg, der Hotspot bleibt offen, die Regelung
+    laeuft weiter; ein neues WLAN laesst sich jetzt wieder waehlen."""
+    sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
+    t = lokale_texte.alle(sprache)
+    titel = html.escape(t["wlan.titel"])
+    return (
+        f"{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1><p>{html.escape(t['wlan.loeschen.ergebnis'])}</p>"
+        f"<p>{html.escape(t['wlan.loeschen.regelung'])}</p>"
+        f'<p><a href="/wlan">{html.escape(t["wlan.loeschen.neu"])}</a></p></body></html>'
     )
 
 
@@ -429,6 +460,7 @@ class WlanAnschluss(Protocol):
     def zustand(self) -> Ergebnis: ...
     def speichern(self, ssid: str, passwort: str) -> Ergebnis: ...
     def verbinden(self) -> Ergebnis: ...
+    def loeschen(self, absender: str) -> Ergebnis: ...
 
 
 def start_server(
@@ -778,12 +810,14 @@ def start_server(
                 return
             treffer = self._sitzung_treffer()
             if treffer is None:
-                if self.path == "/wlan" and self._wlan_erreichbar():
+                if self.path in ("/wlan", "/wlan/loeschen") and self._wlan_erreichbar():
                     self._wlan_abweisen(401, "sitzung")
                 else:
                     self._answer(401)
             elif self.path == "/wlan" and self._wlan_erreichbar():
                 self._wlan_wahl(treffer)
+            elif self.path == "/wlan/loeschen" and self._wlan_erreichbar():
+                self._wlan_loeschen(treffer)
             elif self.path == "/":
                 self.send_error(501)
             else:
@@ -870,6 +904,28 @@ def start_server(
             scan_verwerfen()
             if ergebnis.ok:
                 self._seite(200, render_wlan_ergebnis(self._sprache()))
+            else:  # der Host lehnt ab: das Formular mit dem Grund oben, frisch, mit dem Token der Sitzung
+                self._seite(200, render_wlan(ergebnis, self._csrf() or "", self._sprache()))
+
+        def _wlan_loeschen(self, treffer: tuple[str, Sitzungen]) -> None:
+            """POST /wlan/loeschen (Sitzung und Hotspot-Netz schon geprueft): das gespeicherte WLAN loeschen. Nur aus dem
+            offenen Hotspot (Client im DHCP-Bereich, Host bestaetigt den offenen Hotspot); ohne `bestaetigt=ja` nur die
+            Rueckfrage, ohne Aufruf des Hosts. Der Host prueft Hotspot und Absender noch einmal selbst."""
+            felder = self._geschuetzt(treffer, max_felder=2, als_seite=True)
+            if felder is None or wlan is None:
+                return
+            if not self._hotspot_ohne_passwort():
+                self._wlan_abweisen(403, "kein_hotspot")
+                return
+            if felder.get("bestaetigt", []) != ["ja"]:
+                self._seite(200, render_wlan_loeschen_frage(self._csrf() or "", self._sprache()))
+                return
+            self._arbeitsfrist()
+            with wlan_sperre:
+                ergebnis = wlan.loeschen(self._adresse())
+            scan_verwerfen()
+            if ergebnis.ok:
+                self._seite(200, render_wlan_loeschen_ergebnis(self._sprache()))
             else:  # der Host lehnt ab: das Formular mit dem Grund oben, frisch, mit dem Token der Sitzung
                 self._seite(200, render_wlan(ergebnis, self._csrf() or "", self._sprache()))
 

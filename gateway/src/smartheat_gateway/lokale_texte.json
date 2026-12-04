@@ -80,7 +80,17 @@
     "wlan.grund.grund_ungueltig": "Die Anfrage war ungültig.",
     "wlan.grund.funk_fehler": "Der Funk des Geräts antwortet nicht.",
     "wlan.grund.host_nicht_erreichbar": "Der Dienst des Geräts für das WLAN antwortet gerade nicht. Läuft ein Verbindungsversuch, dauert er bis zu zwei Minuten: bitte abwarten und die Seite danach neu laden.",
-    "wlan.grund.unbekannt": "Das WLAN konnte nicht übernommen werden."
+    "wlan.grund.absender_fremd": "Das Löschen ist nur vom Einrichtungs-WLAN des Geräts aus möglich.",
+    "wlan.grund.unbekannt": "Das WLAN konnte nicht übernommen werden.",
+    "wlan.abweisung.kein_hotspot": "Das Löschen ist nur möglich, solange das Gerät sein Einrichtungs-WLAN sendet und Sie damit verbunden sind.",
+    "wlan.loeschen.knopf": "Gespeichertes WLAN löschen",
+    "wlan.loeschen.hinweis": "Das Gerät vergisst das gespeicherte WLAN und bleibt im Einrichtungs-WLAN, bis Sie ein neues wählen.",
+    "wlan.loeschen.frage": "Soll das gespeicherte WLAN wirklich gelöscht werden? Das Gerät hat danach kein Hausnetz mehr, bis Sie ein neues einrichten.",
+    "wlan.loeschen.bestaetigen": "Ja, löschen",
+    "wlan.loeschen.abbrechen": "Abbrechen",
+    "wlan.loeschen.ergebnis": "Das gespeicherte WLAN ist gelöscht.",
+    "wlan.loeschen.regelung": "Die Heizung regelt weiter wie bei einem WLAN-Ausfall; das Einrichtungs-WLAN des Geräts bleibt offen.",
+    "wlan.loeschen.neu": "Neues WLAN einrichten"
   },
   "en": {
     "titel": "{produkt}-Gateway",
@@ -163,6 +173,16 @@
     "wlan.grund.grund_ungueltig": "The request was invalid.",
     "wlan.grund.funk_fehler": "The device's radio does not respond.",
     "wlan.grund.host_nicht_erreichbar": "The device's Wi-Fi service is not responding right now. If a connection attempt is running, it takes up to two minutes: please wait and reload the page afterwards.",
-    "wlan.grund.unbekannt": "The Wi-Fi could not be applied."
+    "wlan.grund.absender_fremd": "Deleting is only possible from the device's own setup Wi-Fi.",
+    "wlan.grund.unbekannt": "The Wi-Fi could not be applied.",
+    "wlan.abweisung.kein_hotspot": "Deleting is only possible while the device broadcasts its setup Wi-Fi and you are connected to it.",
+    "wlan.loeschen.knopf": "Delete saved Wi-Fi",
+    "wlan.loeschen.hinweis": "The device forgets the saved Wi-Fi and stays in its setup Wi-Fi until you choose a new one.",
+    "wlan.loeschen.frage": "Really delete the saved Wi-Fi? Afterwards the device has no home network until you set up a new one.",
+    "wlan.loeschen.bestaetigen": "Yes, delete",
+    "wlan.loeschen.abbrechen": "Cancel",
+    "wlan.loeschen.ergebnis": "The saved Wi-Fi has been deleted.",
+    "wlan.loeschen.regelung": "Heating control continues as during a Wi-Fi outage; the device's setup Wi-Fi stays open.",
+    "wlan.loeschen.neu": "Set up a new Wi-Fi"
   }
 }

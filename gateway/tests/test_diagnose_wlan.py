@@ -29,7 +29,8 @@ BASIS = {
     "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
 }
 GRUENDE_DES_HOSTS = ("anfrage_ungueltig", "zu_gross", "art_unbekannt", "kein_fenster", "ssid_ungueltig",
-                     "passwort_ungueltig", "zu_viele_anfragen", "kein_kandidat", "grund_ungueltig", "funk_fehler")
+                     "passwort_ungueltig", "zu_viele_anfragen", "kein_kandidat", "grund_ungueltig", "funk_fehler",
+                     "absender_fremd")
 
 
 def _text(sprache: str, schluessel: str) -> str:

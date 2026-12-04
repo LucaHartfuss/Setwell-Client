@@ -113,7 +113,7 @@ def _absender_im_dhcp_bereich(absender: object) -> bool:
         ip = ipaddress.IPv4Address(absender)
     except ValueError:
         return False
-    netz = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).network
+    netz = ipaddress.IPv4Interface(wlan.HOTSPOT_ADRESSE).network
     return netz.network_address + wlan.DHCP_VON <= ip <= netz.network_address + wlan.DHCP_BIS
 
 
