@@ -1,6 +1,7 @@
 """Gespeichertes WLAN loeschen auf der Geraeteseite: nur aus dem offenen Hotspot, hinter Sitzung, Origin und CSRF, mit
 Bestaetigungsschritt. Der Host prueft Hotspot und Absender selbst; die Seite ruft ihn nur, wenn sie beides ebenfalls sieht.
-Ein Loeschen wirkt wie ein WLAN-Ausfall: der Hotspot bleibt offen, an Regelung und Grenzen aendert die Seite nichts."""
+Ein Loeschen wirkt wie ein WLAN-Ausfall: an Regelung und Grenzen und an der Zeitsteuerung des Hotspots aendert die Seite
+nichts."""
 import html
 import http.client
 import ipaddress

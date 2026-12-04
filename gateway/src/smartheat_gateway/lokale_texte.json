@@ -84,12 +84,12 @@
     "wlan.grund.unbekannt": "Das WLAN konnte nicht übernommen werden.",
     "wlan.abweisung.kein_hotspot": "Das Löschen ist nur möglich, solange das Gerät sein Einrichtungs-WLAN sendet und Sie damit verbunden sind.",
     "wlan.loeschen.knopf": "Gespeichertes WLAN löschen",
-    "wlan.loeschen.hinweis": "Das Gerät vergisst das gespeicherte WLAN und bleibt im Einrichtungs-WLAN, bis Sie ein neues wählen.",
+    "wlan.loeschen.hinweis": "Das Gerät vergisst das gespeicherte WLAN. Das Einrichtungs-WLAN bleibt nur bis 30 Minuten nach dem Start des Geräts offen; danach trennen Sie das Gerät kurz vom Strom, um es wieder zu öffnen.",
     "wlan.loeschen.frage": "Soll das gespeicherte WLAN wirklich gelöscht werden? Das Gerät hat danach kein Hausnetz mehr, bis Sie ein neues einrichten.",
     "wlan.loeschen.bestaetigen": "Ja, löschen",
     "wlan.loeschen.abbrechen": "Abbrechen",
     "wlan.loeschen.ergebnis": "Das gespeicherte WLAN ist gelöscht.",
-    "wlan.loeschen.regelung": "Die Heizung regelt weiter wie bei einem WLAN-Ausfall; das Einrichtungs-WLAN des Geräts bleibt offen.",
+    "wlan.loeschen.regelung": "Die Heizung regelt weiter wie bei einem WLAN-Ausfall. Das Einrichtungs-WLAN bleibt nur bis 30 Minuten nach dem Start des Geräts offen; richten Sie das neue WLAN bis dahin ein, sonst trennen Sie das Gerät kurz vom Strom.",
     "wlan.loeschen.neu": "Neues WLAN einrichten"
   },
   "en": {
@@ -177,12 +177,12 @@
     "wlan.grund.unbekannt": "The Wi-Fi could not be applied.",
     "wlan.abweisung.kein_hotspot": "Deleting is only possible while the device broadcasts its setup Wi-Fi and you are connected to it.",
     "wlan.loeschen.knopf": "Delete saved Wi-Fi",
-    "wlan.loeschen.hinweis": "The device forgets the saved Wi-Fi and stays in its setup Wi-Fi until you choose a new one.",
+    "wlan.loeschen.hinweis": "The device forgets the saved Wi-Fi. The setup Wi-Fi stays open only until 30 minutes after the device started; after that, briefly disconnect the device from power to open it again.",
     "wlan.loeschen.frage": "Really delete the saved Wi-Fi? Afterwards the device has no home network until you set up a new one.",
     "wlan.loeschen.bestaetigen": "Yes, delete",
     "wlan.loeschen.abbrechen": "Cancel",
     "wlan.loeschen.ergebnis": "The saved Wi-Fi has been deleted.",
-    "wlan.loeschen.regelung": "Heating control continues as during a Wi-Fi outage; the device's setup Wi-Fi stays open.",
+    "wlan.loeschen.regelung": "Heating control continues as during a Wi-Fi outage. The setup Wi-Fi stays open only until 30 minutes after the device started; set up the new Wi-Fi by then, otherwise briefly disconnect the device from power.",
     "wlan.loeschen.neu": "Set up a new Wi-Fi"
   }
 }

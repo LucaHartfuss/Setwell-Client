@@ -328,7 +328,7 @@ def render_wlan_loeschen_frage(csrf: str, sprache: str = lokale_texte.STANDARD) 
 
 
 def render_wlan_loeschen_ergebnis(sprache: str = lokale_texte.STANDARD) -> str:
-    """Die Antwort auf ein ausgefuehrtes Loeschen: das gespeicherte WLAN ist weg, der Hotspot bleibt offen, die Regelung
+    """Die Antwort auf ein ausgefuehrtes Loeschen: das gespeicherte WLAN ist weg, der Hotspot schliesst wie sonst spaetestens 30 Minuten nach dem Start, die Regelung
     laeuft weiter; ein neues WLAN laesst sich jetzt wieder waehlen."""
     sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
     t = lokale_texte.alle(sprache)

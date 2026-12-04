@@ -4,8 +4,11 @@
 
 - Gespeichertes WLAN löschen: Die WLAN-Seite im offenen Hotspot hat einen Knopf „Gespeichertes WLAN löschen“ (mit
   Rückfrage, Sitzung, Origin und Token). Die Seite ruft den Host nur, wenn der Client im DHCP-Bereich des Hotspots liegt
-  und der Host den offenen Hotspot meldet; der Host prüft Hotspot und Absender noch einmal selbst. Das Löschen wirkt wie
-  ein WLAN-Ausfall: der Hotspot bleibt offen, Regelung und Grenzen bleiben unberührt.
+  und der Host den offenen Hotspot meldet. Der Host lässt das Löschen nur bei offenem Hotspot zu (unabhängige Prüfung);
+  die Prüfung des Absenders im DHCP-Bereich ist nur eine Plausibilitätsprüfung gegen Fehler im Container, denn der
+  Absender kommt vom Container. Das Löschen wirkt wie ein WLAN-Ausfall, Regelung und Grenzen bleiben unberührt. Bei einem
+  übernommenen Gerät bleibt das Einrichtungs-WLAN nur bis 30 Minuten nach dem Start offen; danach das Gerät kurz vom
+  Strom trennen, um es wieder zu öffnen.
 - Geräteseite im Hotspot: Das Captive-Fenster von Android und iOS ruft die Seite als fremde Seite (`Sec-Fetch-Site:
   cross-site`) ab; das Laden der Seite per GET im offenen Hotspot gilt deshalb nicht mehr als Fremdaufruf (nur als
   Navigation, nur im Hotspot; jedes Absenden behält Token und Origin-Prüfung).

@@ -272,9 +272,12 @@ class Uebergabe:
         return None
 
     def _loeschen(self, anfrage: dict) -> str | None:
-        """Alle gespeicherten Profile entfernen. Der Host prueft selbst: der Hotspot ist jetzt offen (nur dann gibt es keine
-        Verbindung, die das Geraet zum Server braucht) und der Absender ist ein Geraet, dem der Hotspot eine Adresse
-        gegeben hat. Danach bleibt der Hotspot offen; die Zeitsteuerung sieht beim naechsten Takt kein Profil."""
+        """Alle gespeicherten Profile entfernen. Die unabhaengige Sperre des Hosts ist `_fenster_nutzbar`: der Hotspot ist
+        jetzt wirklich offen (nur dann gibt es keine Verbindung, die das Geraet zum Server braucht). Der Absender kommt
+        vom Container und ist hier nur eine Plausibilitaetspruefung gegen dessen Fehler (Adresse im DHCP-Bereich des
+        Hotspots), kein Nachweis; einen Abgleich mit vergebenen Adressen gibt es nicht. Die Zeitsteuerung aendert sich nicht:
+        bei einem uebernommenen Geraet bleibt der Hotspot nur bis 30 Minuten nach dem Start offen, danach oeffnet ihn erst
+        ein Neustart wieder."""
         if not self._fenster_nutzbar():
             return "kein_fenster"
         if not _absender_im_dhcp_bereich(anfrage.get("absender")):

@@ -579,7 +579,9 @@ def test_ein_fehlschlag_der_verbindung_schreibt_keine_wechseldatei(welt):
 
 # --- Gespeichertes WLAN loeschen (wirkt wie ein WLAN-Ausfall, die Regelung bleibt unberuehrt) ---
 
-def test_loeschen_laesst_den_hotspot_offen_und_schreibt_keine_wechseldatei(welt):
+def test_loeschen_laesst_den_hotspot_im_fenster_nach_dem_start_offen_und_schreibt_keine_wechseldatei(welt):
+    """Ein uebernommenes Geraet hat den Hotspot nur in den ersten 30 Minuten nach dem Start; das Loeschen verlaengert
+    das Fenster nicht."""
     welt.uebernommen, welt.gespeichert = True, True
     welt.dienst.takt()
     welt.weiter(wlan.PROFIL_WARTEN_S + 10)
@@ -591,6 +593,21 @@ def test_loeschen_laesst_den_hotspot_offen_und_schreibt_keine_wechseldatei(welt)
     assert welt.funk.offen and welt.funk.schliessen_aufrufe == 0
     assert welt.wechsel_inhalt() is None
     assert welt.funk.verbinden_aufrufe == 0
+
+
+def test_nach_dem_loeschen_schliesst_der_hotspot_eines_uebernommenen_geraets_nach_dem_startfenster(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.dienst.takt()
+    welt.weiter(wlan.PROFIL_WARTEN_S + 10)
+    assert welt.anfrage(art="loeschen", absender="10.213.47.20")["ok"]
+    welt.gespeichert = False
+    welt.weiter(60)
+    assert welt.funk.offen
+    welt.weiter(wlan.NACH_UEBERNAHME_S)  # hinter dem Startfenster von 30 Minuten
+    assert not welt.funk.offen
+    assert welt.funk.verbinden_aufrufe == 0
+    welt.weiter(wlan.NACH_UEBERNAHME_S)  # und auch spaeter kein neues Fenster ohne Neustart
+    assert not welt.funk.offen
 
 
 def test_loeschen_ohne_offenen_hotspot_ruehrt_die_profile_nicht_an(welt):
