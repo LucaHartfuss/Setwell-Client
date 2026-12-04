@@ -26,6 +26,7 @@ UEB_BIS = "2026-11-05T13:00:00Z"
 LEERSTAND = {"von": "2026-11-01T00:00:00Z", "bis": "2026-11-20T10:00:00Z", "temp": 16.0, "aufheizen_ab": None}
 ABWESEND = {"bis": "2026-11-20T10:00:00Z", "temp": 17.0, "aufheizen_ab": None}
 UEBERSTEUERUNG = {"temp": 19.0, "bis": UEB_BIS}
+UEBERSTEUERUNG_IM_PLAN = {**UEBERSTEUERUNG, "gesetzt": "2026-11-05T12:00:00Z"}  # im Leerstand zaehlt nur mit Setzzeitpunkt
 
 
 class Quelle:
@@ -84,7 +85,7 @@ class Aufbau:
 def test_ablauf_der_uebersteuerung_schreibt_die_leerstandstemperatur_auch_wenn_der_letzte_check_sie_noch_sah(
         make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0)
     a.check()
     assert a.rt.geltendes_soll.soll == 19.0 and a.quelle.geschrieben == []
@@ -110,7 +111,7 @@ def test_leerstand_beginnt_und_endet_nur_durch_den_check(make_store, monkeypatch
 
 def test_beginnt_away_bei_laufender_uebersteuerung_wird_sie_aufgehoben(make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0)
     a.check()
     a.eingabe["bedienung"] = {"kreis": 1, "raum_soll": 21.0, "wochenplan": WOCHENPLAN, "modus": "abwesend",
@@ -128,7 +129,7 @@ def test_beginnt_away_bei_laufender_uebersteuerung_wird_sie_aufgehoben(make_stor
 
 def test_ein_portal_wunsch_im_leerstand_behaelt_die_uebersteuerung_ohne_fenster(make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0)
     a.check()
     a.rt.worker.post(Event("shg_target_input", {"value": 22.0, "source": SOURCE_PORTAL}))
@@ -138,7 +139,7 @@ def test_ein_portal_wunsch_im_leerstand_behaelt_die_uebersteuerung_ohne_fenster(
 
 def test_portal_beim_start_im_leerstand_behaelt_die_uebersteuerung_atomar(make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0)
     geschrieben = []
     from smartheat_core import dateien
@@ -186,7 +187,7 @@ def test_ohne_aenderung_schreibt_kein_check(make_store, monkeypatch, tmp_path):
 def test_eine_aenderung_des_geltenden_soll_waehrend_des_echo_fensters_wird_danach_nachgeholt(
         make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0, folgt=True)
     a.check()
     a.weiter(3700)
@@ -213,7 +214,7 @@ def test_ablauf_der_uebersteuerung_nach_dem_soll_ende_schreibt_nichts(make_store
     """Nach dem Ende der Regelung zeigt die Soll-Quelle den gemerkten Wunsch (nie weniger); der Ablauf der Uebersteuerung
     darf sie nicht auf die Leerstandstemperatur absenken, auch nicht unter dem Wert, den der Kunde danach einstellt."""
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0, folgt=True)
     a.check()
     _kreis_ausser_betrieb(a)
@@ -238,7 +239,7 @@ def test_der_leerstand_beginnt_bei_ausser_betrieb_ohne_schreibung(make_store, mo
 
 def test_abo_ende_mit_laufender_uebersteuerung_im_leerstand_schreibt_nichts_weiter(make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0, folgt=True)
     a.check()
     a.rt.idle = True  # abo._enter_idle: nur die Trigger stehen, die Ereignisse der Uebersteuerung laufen weiter
@@ -253,7 +254,7 @@ def test_abo_ende_mit_laufender_uebersteuerung_im_leerstand_schreibt_nichts_weit
 
 def test_ohne_ende_aber_im_ruhezustand_schreibt_der_ablauf_nichts(make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0)
     a.check()
     a.rt.idle = True
@@ -263,7 +264,7 @@ def test_ohne_ende_aber_im_ruhezustand_schreibt_der_ablauf_nichts(make_store, mo
 
 def test_die_wiederaufnahme_gleicht_einmal_das_geltende_soll_an(make_store, monkeypatch, tmp_path):
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0, folgt=True)
     a.check()
     _kreis_ausser_betrieb(a)
@@ -543,7 +544,7 @@ def test_scheitert_jedes_speichern_wird_das_soll_ende_trotzdem_geschrieben_und_e
 def test_scheitert_jedes_speichern_gleicht_der_betrieb_trotzdem_an(make_store, monkeypatch, tmp_path):
     """Die Uebersteuerung laeuft ab, die Platte ist voll: die Leerstandstemperatur geht trotzdem an das Thermostat."""
     a = Aufbau(make_store, monkeypatch, tmp_path, {"modus": "leerstand", "leerstand": LEERSTAND,
-                                                    "uebersteuerung": UEBERSTEUERUNG},
+                                                    "uebersteuerung": UEBERSTEUERUNG_IM_PLAN},
                ueb=UEBERSTEUERUNG, angezeigt=19.0, folgt=True)
     a.check()
     _speicher_voll(monkeypatch)

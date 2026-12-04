@@ -120,17 +120,17 @@ def eingabe_des_geraets(geraet, kreis: int, speicher=None) -> PlanEingabe | None
     if eingabe is None:
         return eingabe
     lokal = speicher.uebersteuerung() if speicher is not None else None
-    gesetzt = speicher.uebersteuerung_gesetzt() if lokal is not None else None
+    gesetzt = speicher.uebersteuerung_gesetzt() if speicher is not None and lokal is not None else None
     vom_server = eingabe.bedienung.get("uebersteuerung")
     if isinstance(vom_server, Mapping):
         # Den Setzzeitpunkt kennt nur das Geraet: ein Eintrag des Servers traegt ihn nie, auch wenn er einen mitschickt;
         # er bekommt den lokalen nur, wenn er dieselbe Uebersteuerung meint.
         eintrag = {k: v for k, v in vom_server.items() if k != "gesetzt"}
-        if gesetzt is not None and lokal["temp"] == eintrag.get("temp") and lokal["bis"] == eintrag.get("bis"):
+        if gesetzt is not None and lokal is not None and lokal["temp"] == eintrag.get("temp") and lokal["bis"] == eintrag.get("bis"):
             eintrag["gesetzt"] = gesetzt
         return PlanEingabe(zone=eingabe.zone, bedienung={**eingabe.bedienung, "uebersteuerung": eintrag},
                            konfiguration=eingabe.konfiguration)
-    if lokal is None:
+    if speicher is None or lokal is None:
         return eingabe
     if gesetzt is not None:
         lokal = {**lokal, "gesetzt": gesetzt}
