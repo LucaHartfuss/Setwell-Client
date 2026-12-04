@@ -156,7 +156,7 @@ RAEUME_MAX, RAUM_FUEHLER_MAX = 16, 3  # Raeume je Kreis, Fuehler je Raum
 WEGE = ("vaillant_myvaillant", "vaillant_ebus", "viessmann_vicare", "weishaupt_modbus", "simulation")
 WEG_DER_PLATTFORM = {"mypyllant": "vaillant_myvaillant", "mqtt": "vaillant_ebus", "vicare": "viessmann_vicare",
                      "weishaupt_modbus": "weishaupt_modbus"}
-WEG_DES_TREIBERS = {"vicare_cloud": "viessmann_vicare", "simulation": "simulation"}
+WEG_DES_TREIBERS = {"vicare_cloud": "viessmann_vicare", "simulation": "simulation", "weishaupt_modbus": "weishaupt_modbus"}
 # Spec Stufe 3 S4b 4.1: Herstellerwissen der Bindung (G-7). Pflicht fuer eine eingerichtete Konfiguration, null in einer
 # leeren -- bewusste Ausnahme von der Versionsregel ohne neue Schema-Nummer: Geraete bis 1.0.0 ignorieren das Feld.
 BINDUNGSPARAMETER_FIELDS = (

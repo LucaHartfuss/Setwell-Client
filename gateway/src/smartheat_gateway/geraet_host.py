@@ -47,7 +47,7 @@ from smartheat_runtime.status import ohne_kreise
 logger = logging.getLogger(__name__)
 
 #: Weg-ID des Server-Katalogs je Treiber-ID des Gateways; ein neuer Treiber ohne Eintrag faellt im Test auf.
-WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"}
+WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare", "weishaupt_modbus": "weishaupt_modbus"}
 
 UHR_MAX_ALTER_SECONDS = 300
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)

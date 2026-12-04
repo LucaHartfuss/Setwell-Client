@@ -17,6 +17,7 @@ HERSTELLER_DER_PLATTFORM = {"mypyllant": "vaillant", "mqtt": "vaillant", "vicare
 TREIBER = {
     "vicare_cloud": ("viessmann", ("installation_id", "gateway_serial", "device_id")),
     "simulation": ("simulation", ("lever_set",)),
+    "weishaupt_modbus": ("weishaupt", ("adresse",)),
 }
 
 

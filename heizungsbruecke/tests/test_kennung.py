@@ -62,4 +62,5 @@ def test_die_tabellen_des_geraets():
                                                 "weishaupt_modbus": "weishaupt"}
     assert kennung.TREIBER == {
         "vicare_cloud": ("viessmann", ("installation_id", "gateway_serial", "device_id")),
-        "simulation": ("simulation", ("lever_set",))}
+        "simulation": ("simulation", ("lever_set",)),
+        "weishaupt_modbus": ("weishaupt", ("adresse",))}

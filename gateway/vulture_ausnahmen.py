@@ -44,6 +44,3 @@ _._eingang  # smartheat_gateway/triggers.py: der SollEingang registriert sich be
 
 # --- Kennung der Anlage: die Namen stehen im Geraetekern (kennung.TREIBER), die Treiber nennen sie noch einmal ---
 _.IDENTITY_PARAMETERS  # smartheat_gateway/drivers: gelesen vom Contract-Check (45, 53) und gateway/tests/test_kennung_registry.py
-
-# --- Lese-Treiber der Waermepumpe: noch nicht in der Registry (sie bestimmt den Inhalt des Hello), nur Tests bauen ihn ---
-WeishauptModbusDriver  # smartheat_gateway/drivers/weishaupt_modbus/driver.py: Aufnahme in die Registry folgt mit Kennung und Katalog
