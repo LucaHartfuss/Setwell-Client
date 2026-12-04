@@ -8,8 +8,10 @@ import json
 
 import pytest
 from device_helpers import World, _anzeige, _bedienung, _konfiguration
+from test_ticks import _rt_mit_offenem_tick
 
 from smartheat_device import documents as docs
+from smartheat_runtime import ticks
 from smartheat_runtime.runtime import EV_MQTT_CONNECTED, EV_SETPOINTS
 from smartheat_runtime.worker import RegulationWorker
 
@@ -181,3 +183,59 @@ def test_kuenftig_wird_ein_befehl_mit_nicht_endlicher_nutzlast_ohne_ergebnis_ver
     world.verbinden()
     world.empfangen("down/command", _befehl({"x": wert}))
     assert [r for r in world.link.of("up/result") if r.get("command_id") == "c-nan"] == []
+
+
+# --- Sicherheit: was die Laufzeit mit `levers` aus nicht endlichen Zahlen tut ---
+# Das Geraet reicht die Antwort unveraendert weiter; die Laufzeit liest nur `levers` (nicht `room_target`), prueft jeden
+# Hebel auf eine endliche Zahl (`ticks._valid_levers`) und begrenzt danach lokal (`clamp` der Pipeline).
+
+HEBEL = ("curve", "room_setpoint", "heat_limit", "min_flow")
+
+
+def _hebel(**ersatz):
+    return {"curve": 1.0, "room_setpoint": 20.0, "heat_limit": 15.0, "min_flow": 25.0, **ersatz}
+
+
+def _antwort(**felder):
+    return {"seq": "s1", "schema": 5, "kreis": 1, "status": "ok", "levers": _hebel(), **felder}
+
+
+def test_kontrolle_eine_gueltige_antwort_wird_auf_die_anlage_geschrieben(make_store, clock):
+    """Ohne diese Gegenprobe sagte `writes == []` unten nichts: der Fake-Erzeuger zaehlt Schreibvorgaenge wirklich."""
+    rt, _ = _rt_mit_offenem_tick(make_store, clock)
+    ticks.handle_setpoints(rt, _antwort())
+    assert rt.signals.writes != []
+
+
+@pytest.mark.parametrize("hebel", HEBEL)
+@KUNDE
+def test_heute_schreibt_die_laufzeit_bei_nicht_endlichem_hebel_nichts_an_den_erzeuger(make_store, clock, hebel, wert):
+    rt, _ = _rt_mit_offenem_tick(make_store, clock)
+    ticks.handle_setpoints(rt, _antwort(levers=_hebel(**{hebel: wert})))
+    assert rt.signals.writes == []
+    assert rt.store.state.delivery.datenfehler.detail[0] == "antwort_ungueltig"
+    assert rt.store.state.restore_point == {}  # auch kein Wiederherstellungspunkt mit dem Wert
+
+
+@KUNDE
+def test_heute_liest_die_laufzeit_ein_nicht_endliches_room_target_der_antwort_nie(make_store, clock, wert):
+    """`room_target` steht nicht im Lesepfad der Antwort: die Hebel gelten, das Feld bleibt ohne Wirkung."""
+    rt, _ = _rt_mit_offenem_tick(make_store, clock)
+    ticks.handle_setpoints(rt, _antwort(room_target=wert))
+    writes = rt.signals.writes
+    assert writes != [] and all(w == w and abs(w[1]) != float("inf") for w in writes)
+
+
+@pytest.mark.parametrize("wert", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "minus_inf"])
+def test_heute_haelt_auch_der_lokale_clamp_der_pipeline_nicht_endliche_hebel_auf(make_store, clock, wert):
+    """Zweite Linie hinter `_valid_levers`: ruft jemand die Pipeline direkt, ist NaN ein Fehler, +-Inf wird begrenzt.
+    Geschrieben wird nie NaN oder Inf."""
+    rt, _ = _rt_mit_offenem_tick(make_store, clock)
+    if wert != wert:
+        with pytest.raises(ValueError):
+            rt.override.apply_server_values(_hebel(curve=wert))
+        assert rt.signals.writes == []
+        return
+    rt.override.apply_server_values(_hebel(curve=wert))
+    assert all(abs(w[1]) != float("inf") and w[1] == w[1] for w in rt.signals.writes)
+    assert all(abs(v) != float("inf") for v in rt.store.state.restore_point.values())
