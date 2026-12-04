@@ -6,7 +6,8 @@ Ausnahme 0x02, ein anderer Funktionscode die Ausnahme 0x01, eine unbrauchbare An
 Verbindung. Der Simulator zaehlt die Anfragen und protokolliert die empfangenen Funktionscodes, damit ein Test belegen
 kann, dass nie ein Schreibcode ankam.
 
-Fehler sind je Anfrage schaltbar (`fehler(art, wert, anzahl=...)`): Ausnahmecode, Verbindungsabbruch ohne Antwort,
+Mit `max_verbindungen` bedient der Simulator nur so viele Verbindungen zugleich (die Waermepumpe eine) und schliesst jede
+weitere ohne Antwort. Fehler sind je Anfrage schaltbar (`fehler(art, wert, anzahl=...)`): Ausnahmecode, Verbindungsabbruch ohne Antwort,
 abgeschnittene oder um ein Register zu kurze Antwort, falsche Transaktions- oder Unit-ID, gestueckeltes Senden,
 Verzoegerung. Gedacht als In-Prozess-Pruefkoerper fuer die Leser-Tests auf demselben Host (Loopback, freier Port). Fuer
 Labor- oder E2E-Laeufe waere ein waehlbarer Host und Port sowie ein Start als eigener Prozess noetig; beides gibt es
@@ -16,6 +17,7 @@ import socket
 import socketserver
 import struct
 import threading
+import time
 
 __all__ = ["FEHLERARTEN", "ModbusSimulator"]
 
@@ -33,6 +35,7 @@ _KOPF = struct.Struct(">HHHB")
 _ANFRAGE_DATEN = struct.Struct(">HH")
 _LESEN = (3, 4)
 _MAX_REGISTER = 125
+_ABWEISEN_NACH_S = 0.3
 
 
 class _Server(socketserver.ThreadingTCPServer):
@@ -41,8 +44,15 @@ class _Server(socketserver.ThreadingTCPServer):
 
 
 class ModbusSimulator:
-    def __init__(self, tabelle: dict[tuple[int, int, int], int]) -> None:
+    def __init__(self, tabelle: dict[tuple[int, int, int], int], *, max_verbindungen: int | None = None) -> None:
+        """max_verbindungen: so viele Verbindungen zugleich bedient der Simulator (eine Waermepumpe nur eine); jede
+        weitere wird ohne Antwort geschlossen und in `abgewiesen` gezaehlt. Ohne Angabe gibt es keine Grenze."""
+        if max_verbindungen is not None and (
+                isinstance(max_verbindungen, bool) or not isinstance(max_verbindungen, int) or max_verbindungen < 1):
+            raise ValueError("max_verbindungen muss eine ganze Zahl ab 1 sein")
         self.tabelle = dict(tabelle)
+        self.max_verbindungen = max_verbindungen
+        self.abgewiesen = 0
         self.anfragen = 0
         self.funktionscodes: list[int] = []
         self._fehler: tuple[str, float | int | None, int | None] | None = None
@@ -138,10 +148,29 @@ class ModbusSimulator:
                 self._fehler = (art, wert, rest - 1) if rest > 1 else None
             return art, wert
 
+    def _platz_belegen(self, conn: socket.socket) -> bool:
+        """Meldet die Verbindung an. Bei erreichter Grenze gibt der Simulator einer eben geschlossenen Verbindung kurz
+        Zeit, ihren Platz zu raeumen (aufeinanderfolgende Verbindungen eines Lesers duerfen nicht am Handler-Ende
+        scheitern); bleibt der Platz belegt, ist die Verbindung abgewiesen."""
+        ende = time.monotonic() + _ABWEISEN_NACH_S
+        while True:
+            with self._lock:
+                if self.max_verbindungen is None or len(self._verbindungen) < self.max_verbindungen:
+                    self._verbindungen.add(conn)
+                    return True
+                if self._stopp.is_set() or time.monotonic() >= ende:
+                    self.abgewiesen += 1
+                    return False
+            self._stopp.wait(0.01)
+
     def _bedienen(self, conn: socket.socket) -> None:
         with self._lock:
-            self._verbindungen.add(conn)
             self._handler.add(threading.current_thread())
+        if not self._platz_belegen(conn):
+            _schliessen(conn)
+            with self._lock:
+                self._handler.discard(threading.current_thread())
+            return
         conn.settimeout(0.2)
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # gestueckelte Antworten kommen wirklich getrennt an
         try:

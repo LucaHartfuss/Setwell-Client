@@ -358,3 +358,26 @@ def test_beendeter_handler_wird_aufgeraeumt(eigen):
     while eigen.handler_threads() and time.monotonic() < ende:
         time.sleep(0.01)
     assert eigen.handler_threads() == []
+
+
+def test_verbindungsgrenze_weist_die_zweite_verbindung_ab_und_gibt_sie_nach_dem_schliessen_frei():
+    """Nachbildung der Waermepumpe mit einer einzigen Modbus-Verbindung: die zweite wird ohne Antwort geschlossen."""
+    with ModbusSimulator(TABELLE, max_verbindungen=1) as eigen:
+        belegt = roh(eigen)
+        belegt.sendall(roh_anfrage())
+        roh_antwort(belegt)  # die erste Verbindung ist sicher registriert
+        with pytest.raises(ModbusFehler) as exc:
+            lesen(HOST, eigen.port, 1, FC_HOLDING, 100, 1, frist_s=FRIST)
+        assert exc.value.grund == "verbindung_abgebrochen"
+        assert eigen.abgewiesen == 1 and eigen.anfragen == 1  # die abgewiesene Anfrage wurde nie bedient
+        belegt.close()
+        for handler in eigen.handler_threads():
+            handler.join(FRIST)
+        assert lesen(HOST, eigen.port, 1, FC_HOLDING, 100, 1, frist_s=FRIST) == (11,)
+        assert eigen.abgewiesen == 1
+
+
+@pytest.mark.parametrize("grenze", [0, -1, True, 1.5])
+def test_ungueltige_verbindungsgrenze_wird_abgelehnt(grenze):
+    with pytest.raises(ValueError, match="max_verbindungen"):
+        ModbusSimulator(TABELLE, max_verbindungen=grenze)
