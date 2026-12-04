@@ -7,7 +7,9 @@ Rohbytes. Fehler tragen einen festen Grund und einen festen Text: nie Adresse, P
 
 Die Zieladresse prueft dieses Modul nicht: ob sie privat ist und der Port 502 gilt, entscheidet die Adressuebergabe
 vor dem Aufruf. Eine Verbindung je Aufruf, die Frist gilt fuer Aufbau und alle Antworten zusammen."""
+import contextlib
 import itertools
+import math
 import socket
 import struct
 import time
@@ -75,7 +77,8 @@ def _anfrage_pruefen(host: str, port: int, unit_id: int, funktion: int, start: i
             and _ganz(port, 1, 65535) and _ganz(unit_id, 0, 255)
             and _ganz(funktion, 0, 255) and funktion in ERLAUBTE_FUNKTIONEN
             and _ganz(start, 0, 65535) and _ganz(anzahl, 1, MAX_REGISTER) and start + anzahl <= 65536
-            and isinstance(frist_s, int | float) and not isinstance(frist_s, bool) and frist_s > 0):
+            and isinstance(frist_s, int | float) and not isinstance(frist_s, bool)
+            and math.isfinite(frist_s) and frist_s > 0):
         raise ModbusFehler("anfrage_ungueltig")
 
 
@@ -115,6 +118,9 @@ def lesen(host: str, port: int, unit_id: int, funktion: int, start: int, anzahl:
           verbindung: Callable[[str, int, float], Verbindung] | None = None) -> tuple[int, ...]:
     """Liest anzahl Register ab start (Funktionscode 3 oder 4) und gibt die Werte als 16-Bit-Zahlen zurueck.
     verbindung(host, port, frist) liefert die Verbindung (Standard: TCP); sie wird immer geschlossen.
+    Die Frist gilt fuer den Verbindungsaufbau (connect) und danach als Restzeit fuer sendall und jedes recv. Nicht
+    in der Frist: die Namensaufloesung eines Host-Namens (getaddrinfo ist nicht unterbrechbar); als host gehoeren
+    IPv4-Literale hierher, die Adresspruefung davor stellt das sicher.
     Fehler: ModbusFehler bzw. ModbusAusnahme, Gruende in FEHLER_TEXTE."""
     _anfrage_pruefen(host, port, unit_id, funktion, start, anzahl, frist_s)
     ende = time.monotonic() + frist_s
@@ -124,9 +130,15 @@ def lesen(host: str, port: int, unit_id: int, funktion: int, start: int, anzahl:
         conn = (verbindung or _verbinden)(host, port, frist_s)
     except TimeoutError:
         raise ModbusFehler("zeitueberschreitung") from None
+    except (ValueError, OverflowError):  # auch UnicodeError: unzulaessiger Host-Name
+        raise ModbusFehler("anfrage_ungueltig") from None
     except OSError:
         raise ModbusFehler("nicht_erreichbar") from None
     try:
+        rest = ende - time.monotonic()
+        if rest <= 0:
+            raise ModbusFehler("zeitueberschreitung")
+        conn.settimeout(rest)
         conn.sendall(anfrage)
         return _antwort_lesen(conn, tid, unit_id, funktion, anzahl, ende)
     except TimeoutError:
@@ -134,4 +146,5 @@ def lesen(host: str, port: int, unit_id: int, funktion: int, start: int, anzahl:
     except OSError:
         raise ModbusFehler("verbindung_abgebrochen") from None
     finally:
-        conn.close()
+        with contextlib.suppress(OSError):
+            conn.close()
