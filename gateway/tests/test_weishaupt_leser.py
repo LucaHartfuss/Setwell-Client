@@ -2,6 +2,7 @@
 import socketserver
 import struct
 import threading
+import types
 
 import pytest
 
@@ -30,31 +31,48 @@ def antwort_bau(anfrage: bytes, werte=(1, 2), *, tid=None, proto=0, unit=None, f
 class Fake:
     """Verbindung ohne Netz: merkt Gesendetes, liefert die Antwort stueckweise."""
 
-    def __init__(self, antwort, *, stueck=None, zeitueberschreitung=False):
+    def __init__(self, antwort, *, stueck=None, zeitueberschreitung=False, uhr=None, sendezeit=0.0, recvzeit=0.0,
+                 close_fehler=False):
         self.antwort = antwort
         self.stueck = stueck
         self.zeitueberschreitung = zeitueberschreitung
+        self.uhr = uhr
+        self.sendezeit = sendezeit
+        self.recvzeit = recvzeit
+        self.close_fehler = close_fehler
         self.gesendet: list[bytes] = []
+        self.ereignisse: list[str] = []
         self.geschlossen = False
         self.frist = None
         self._puffer = b""
 
     def settimeout(self, frist):
+        # wie ein echter Socket: negative Fristen sind ein Fehler, 0 hiesse "nicht blockierend" und kommt nie vor
+        if frist is None or frist <= 0:
+            raise ValueError("Timeout value out of range")
         self.frist = frist
+        self.ereignisse.append("settimeout")
 
     def sendall(self, daten):
+        self.ereignisse.append("sendall")
         self.gesendet.append(daten)
         self._puffer = self.antwort(daten)
+        if self.uhr is not None:
+            self.uhr[0] += self.sendezeit
 
     def recv(self, n):
         if self.zeitueberschreitung:
             raise TimeoutError("zu langsam")
+        if self.uhr is not None:
+            self.uhr[0] += self.recvzeit
         n = min(n, self.stueck or n)
         stueck, self._puffer = self._puffer[:n], self._puffer[n:]
         return stueck
 
     def close(self):
         self.geschlossen = True
+        if self.close_fehler:
+            raise OSError("Verbindung schon weg")
 
 
 def lesen_mit(fake, *, funktion=FC_HOLDING, start=100, anzahl=2, unit_id=1, port=502):
@@ -116,7 +134,20 @@ def test_jeder_andere_funktionscode_sendet_nichts():
 def test_nur_zwei_funktionscodes_im_modul():
     assert (FC_HOLDING, FC_INPUT) == (3, 4)
     assert sorted(leser.ERLAUBTE_FUNKTIONEN) == [3, 4]
-    assert not [name for name in dir(leser) if name.startswith(("schreib", "write", "FC_WRITE"))]
+    assert not [name for name in dir(leser) if name.lower().startswith(("schreib", "write", "fc_write"))]
+
+
+def test_fester_bytevektor_aus_der_spezifikation(monkeypatch):
+    # Beispiel der Modbus-Anwendungsspezifikation: Halteregister ab 0, zwei Stueck, Unit 1; Werte 10 und 65535
+    monkeypatch.setattr(leser, "_transaktionen", iter([1]))
+    fake = Fake(lambda a: bytes.fromhex("0001 0000 0007 01 03 04 000A FFFF"))
+    assert lesen_mit(fake, funktion=FC_HOLDING, start=0, anzahl=2, unit_id=1) == (10, 65535)
+    assert fake.gesendet == [bytes.fromhex("0001 0000 0006 01 03 0000 0002")]
+
+
+def _ausnahme_fc_bei_laenge_7(anfrage):
+    tid, _, _, unit, fc = struct.unpack(">HHHBB", anfrage[:8])
+    return struct.pack(">HHHBBB", tid, 0, 7, unit, fc | 0x80, 2) + bytes(4)
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -152,6 +183,8 @@ def test_grenzwerte_gehen():
     lambda a: antwort_bau(a, laenge=254),
     lambda a: antwort_bau(a, laenge=65535),
     lambda a: antwort_bau(a, ausnahme=2, laenge=9),
+    lambda a: antwort_bau(a, laenge=3),
+    _ausnahme_fc_bei_laenge_7,
 ])
 def test_ungueltige_antwort(bau):
     fake = Fake(bau)
@@ -204,6 +237,100 @@ def test_verbindungsfehler_ohne_adresse_im_text():
     assert fehler.value.grund == "nicht_erreichbar"
     assert HOST not in str(fehler.value) and "502" not in str(fehler.value)
     assert fehler.value.__cause__ is None and fehler.value.__suppress_context__
+
+
+@pytest.fixture
+def uhr(monkeypatch):
+    """Steuerbare Uhr fuer den Leser; die Fakes rücken sie vor."""
+    zeit = [0.0]
+    monkeypatch.setattr(leser, "time", types.SimpleNamespace(monotonic=lambda: zeit[0]))
+    return zeit
+
+
+def test_gesamtfrist_bei_traeufelnder_antwort(uhr):
+    # 13 Byte, eines je Sekunde: nach der Gesamtfrist von 5 s ist Schluss, nicht erst nach 13 Aufrufen mit je 5 s
+    fake = Fake(lambda a: antwort_bau(a, (1, 2)), stueck=1, uhr=uhr, recvzeit=1.0)
+    with pytest.raises(ModbusFehler) as fehler:
+        lesen(HOST, 502, 1, FC_HOLDING, 0, 2, frist_s=5.0, verbindung=lambda *a: fake)
+    assert fehler.value.grund == "zeitueberschreitung"
+    assert fake.geschlossen
+    assert uhr[0] <= 6.0
+
+
+def test_restfrist_je_recv(uhr):
+    fake = Fake(lambda a: antwort_bau(a, (1, 2)), stueck=1, uhr=uhr, recvzeit=0.5)
+    lesen(HOST, 502, 1, FC_HOLDING, 0, 2, frist_s=100.0, verbindung=lambda *a: fake)
+    assert fake.frist < 100.0 - 5.0
+
+
+@pytest.mark.parametrize("wo", ["verbinden", "senden"])
+def test_frist_schon_abgelaufen_vor_dem_lesen(uhr, wo):
+    fake = Fake(lambda a: antwort_bau(a), uhr=uhr, sendezeit=10.0 if wo == "senden" else 0.0)
+
+    def verbindung(host, port, frist):
+        if wo == "verbinden":
+            uhr[0] += 10.0
+        return fake
+
+    with pytest.raises(ModbusFehler) as fehler:
+        lesen(HOST, 502, 1, FC_HOLDING, 0, 2, frist_s=2.0, verbindung=verbindung)
+    assert fehler.value.grund == "zeitueberschreitung"
+    assert fake.geschlossen
+    assert (wo == "verbinden") == (fake.gesendet == [])
+
+
+def test_senden_mit_restfrist(uhr):
+    fake = Fake(lambda a: antwort_bau(a))
+    lesen_mit(fake)
+    assert fake.ereignisse[:2] == ["settimeout", "sendall"]
+
+
+def test_verbindung_bekommt_die_frist():
+    fristen = []
+
+    def verbindung(host, port, frist):
+        fristen.append(frist)
+        return Fake(lambda a: antwort_bau(a))
+
+    lesen(HOST, 502, 1, FC_HOLDING, 0, 2, frist_s=3.5, verbindung=verbindung)
+    assert fristen == [3.5]
+
+
+@pytest.mark.parametrize("frist", [float("nan"), float("inf"), float("-inf"), 0, -1.0, True, "2", None])
+def test_frist_nur_endlich_und_positiv(frist):
+    with pytest.raises(ModbusFehler) as fehler:
+        lesen(HOST, 502, 1, FC_HOLDING, 0, 1, frist_s=frist, verbindung=lambda *a: Fake(antwort_bau))
+    assert fehler.value.grund == "anfrage_ungueltig"
+
+
+@pytest.mark.parametrize("fehler_art", [ValueError, OverflowError, UnicodeError])
+def test_unzulaessiger_host_aus_dem_verbinden(fehler_art):
+    def verbindung(host, port, frist):
+        raise fehler_art(HOST)
+
+    with pytest.raises(ModbusFehler) as fehler:
+        lesen(HOST, 502, 1, FC_HOLDING, 0, 1, frist_s=1.0, verbindung=verbindung)
+    assert fehler.value.grund == "anfrage_ungueltig"
+    assert HOST not in str(fehler.value)
+    assert fehler.value.__suppress_context__
+
+
+def test_unzulaessiger_name_mit_echtem_socket():
+    with pytest.raises(ModbusFehler) as fehler:
+        lesen("a" * 300, 502, 1, FC_HOLDING, 0, 1, frist_s=1.0)
+    assert fehler.value.grund == "anfrage_ungueltig"
+
+
+def test_close_fehler_verdeckt_das_ergebnis_nicht():
+    fake = Fake(lambda a: antwort_bau(a, (4, 5)), close_fehler=True)
+    assert lesen_mit(fake) == (4, 5)
+    assert fake.geschlossen
+
+
+def test_close_fehler_verdeckt_den_lesefehler_nicht():
+    fake = Fake(lambda a: antwort_bau(a, ausnahme=2), close_fehler=True)
+    with pytest.raises(ModbusAusnahme):
+        lesen_mit(fake)
 
 
 def test_verbindungsaufbau_zu_langsam():
