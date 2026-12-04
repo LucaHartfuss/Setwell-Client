@@ -101,6 +101,10 @@ class FunkAttrappe:
     def profil_ersetzen(self, ssid, passwort):
         self.profile.append((ssid, passwort))
 
+    def profile_loeschen(self):
+        self.ereignisse.append("loeschen")
+        self.profile.clear()
+
 
 class ServerAttrappe:
     def __init__(self):
@@ -571,6 +575,31 @@ def test_ein_fehlschlag_der_verbindung_schreibt_keine_wechseldatei(welt):
     welt.funk.verbinden_ergebnis = wlan.VERSUCH_PASSWORT_FALSCH
     welt.wlan_wechseln()
     assert welt.funk.profile == [] and welt.wechsel_inhalt() is None
+
+
+# --- Gespeichertes WLAN loeschen (wirkt wie ein WLAN-Ausfall, die Regelung bleibt unberuehrt) ---
+
+def test_loeschen_laesst_den_hotspot_offen_und_schreibt_keine_wechseldatei(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.dienst.takt()
+    welt.weiter(wlan.PROFIL_WARTEN_S + 10)
+    assert welt.funk.offen
+    assert welt.anfrage(art="loeschen", absender="10.213.47.20")["ok"]
+    welt.gespeichert = False  # die Profile sind weg
+    welt.weiter(60)
+    assert "loeschen" in welt.funk.ereignisse
+    assert welt.funk.offen and welt.funk.schliessen_aufrufe == 0
+    assert welt.wechsel_inhalt() is None
+    assert welt.funk.verbinden_aufrufe == 0
+
+
+def test_loeschen_ohne_offenen_hotspot_ruehrt_die_profile_nicht_an(welt):
+    welt.uebernommen, welt.gespeichert = True, True
+    welt.dienst.takt()
+    assert not welt.funk.offen
+    antwort = welt.anfrage(art="loeschen", absender="10.213.47.20")
+    assert antwort["ok"] is False and antwort["grund"] == "kein_fenster"
+    assert "loeschen" not in welt.funk.ereignisse
 
 
 def test_eine_unlesbare_wechseldatei_zaehlt_als_null(welt):

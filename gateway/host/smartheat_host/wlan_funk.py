@@ -51,8 +51,6 @@ NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
 NETWORKD_MERKER = "networkd-neu-laden-offen"
 IWD_ORDNER = "/var/lib/iwd"
 SCHNITTSTELLE = "wlan0"
-DHCP_VON = 10  # erste und letzte vergebene Adresse des Hotspots, gezaehlt ab der Netzadresse; die Geraeteseite im Container
-DHCP_BIS = 50  # nennt den Bereich (diagnose.HOTSPOT_DHCP_VON/BIS), ein Vertragstest haelt beide gleich
 NFT_HOTSPOT_DATEI = "/etc/smartheat/nftables-hotspot.conf"  # legt install.sh ab; die Haupttabelle laedt sie nicht
 NFT_HOTSPOT_TABELLE = ["inet", "smartheat_hotspot"]
 NFT_FEHLT = "No such file or directory"  # Antwort von `nft delete table` auf eine nicht vorhandene Tabelle (LC_ALL=C)
@@ -397,7 +395,7 @@ class FunkAnbindung:
         return "\n".join([
             f"interface={SCHNITTSTELLE}", "bind-interfaces", f"listen-address={adresse}", "except-interface=lo",
             "no-resolv", "no-hosts", "no-poll", "user=nobody", "group=nogroup", "pid-file=", f"address=/#/{adresse}",
-            f"dhcp-range={netz.network_address + DHCP_VON},{netz.network_address + DHCP_BIS},{netz.netmask},5m",
+            f"dhcp-range={netz.network_address + wlan.DHCP_VON},{netz.network_address + wlan.DHCP_BIS},{netz.netmask},5m",
             f"dhcp-option=3,{adresse}", f"dhcp-option=6,{adresse}",
             f"dhcp-leasefile={self._arbeit}/dnsmasq.leases", "log-facility=-", ""])
 
@@ -589,6 +587,23 @@ class FunkAnbindung:
                 datei.unlink(missing_ok=True)
         self._sicherung_leeren()
         log.info("Profil ersetzt")
+
+    def profile_loeschen(self) -> None:
+        """Alle gespeicherten Profile und die Sicherung entfernen; bliebe die Sicherung, holte der naechste Start die
+        Profile zurueck. `OSError`, wenn ein Profil bleibt."""
+        if not self._iwd.is_dir():
+            return
+        fehler: OSError | None = None
+        for datei in self._profile(self._iwd):
+            try:
+                datei.unlink()
+            except OSError as e:
+                fehler = e
+        self._sicherung_leeren()
+        self._sync(self._iwd)
+        if fehler is not None:
+            raise fehler
+        log.info("Gespeicherte Profile geloescht")
 
     def _profil_schreiben(self, ssid: str, passwort: str, autoconnect: bool = False) -> None:
         """Der Kandidat (ohne `autoconnect`) steht unter `AutoConnect=false`: sonst verbindet iwd beim Start selbst mit dem
