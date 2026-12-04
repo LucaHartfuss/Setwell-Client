@@ -20,6 +20,10 @@ Regeln:
   Netz nicht gefunden), ist der Hotspot sofort wieder offen und der Grund lesbar, ausser das Heim-WLAN ist inzwischen
   verbunden. Hoechstens 5 Fehlschlaege verlaengern das Fenster (je 10 min ab dem Fehlschlag); danach laeuft es zum Ende
   aus. Ein neues Profil ersetzt das alte erst nach Erfolg (`Entscheidung.profil_ersetzen`); sonst bleibt das alte.
+- Fenster mit angemeldetem Geraet: endet ein offenes Fenster nach der Uhr (Ende des Zyklus, eines Fehlschlag-Fensters oder
+  der ersten 30 Minuten nach der Uebernahme), bleibt es offen, solange `hotspot_client` gilt, hoechstens 30 Minuten ab dem
+  ersten regulaeren Ende (kein Netz im Spiel, vorher offen; ein geschlossener Hotspot oeffnet deswegen nie). Kabel,
+  Probestart, Netzkollision und eine WLAN-Verbindung schliessen wie sonst. Ohne Abfrage oder bei Fehler gilt `False`.
 - Liegt eine Adresse des Geraets (Kabel oder WLAN) im Netz des Hotspots, oeffnet kein Fenster und ein offenes schliesst
   (`netz_kollision`, im Zweifel wahr); Ereignisse verfallen wie beim Probestart.
 
@@ -42,7 +46,8 @@ NACH_UEBERNAHME_S = 30 * 60  # nach der Uebernahme: Fenster nur so lange nach de
 VERBINDUNG_MAX_S = 90  # ein Verbindungsversuch dauert hoechstens so lange (HS-32; die Funk-Anbindung haelt ihn als harte Gesamtfrist ein)
 FEHLSCHLAG_FENSTER_S = 10 * 60  # Hotspot nach einem gescheiterten Verbindungsversuch (die Spec nennt keine Dauer)
 FEHLSCHLAEGE_MAX = 5  # so viele Fehlschlaege in Folge verlaengern das Fenster, weitere nicht
-STAND_ALTER_MAX_S = 300  # agent_state.json: aelter gilt als uebernommen
+HOTSPOT_NACHLAUF_S = 30 * 60  # ein angemeldetes Geraet haelt das Fenster hoechstens so lange ueber sein regulaeres Ende offen
+STAND_ALTER_MAX_S = 300 # agent_state.json: aelter gilt als uebernommen
 
 #: Adresse des Geraets im Hotspot (dnsmasq: DHCP .10 bis .50, Router und DNS = diese Adresse, alle Namen zeigen
 #: hierher; die Captive-Portal-Erkennung laeuft ueber diesen DNS und die Umleitung der Geraeteseite).
@@ -69,6 +74,7 @@ class Eingabe:
     probestart: bool  # Systemwechsel in Phase probestart oder Netzprobe nach `bestaetigt` laeuft
     versuch: str | None = None  # None oder eines der VERSUCH_*
     netz_kollision: bool = False  # eine Adresse an eth0/wlan0 liegt im Netz des Hotspots (`netz_kollision`)
+    hotspot_client: bool = False  # ein Geraet ist am offenen Hotspot angemeldet (False im Zweifel und bei Abfragefehler)
 
 
 @dataclass(frozen=True)
@@ -78,6 +84,8 @@ class Zustand:
     fehlschlag_bis: float | None = None
     fehlschlaege: int = 0  # Fehlschlaege in Folge im laufenden Fenster (`fehlschlag_bis`)
     fehler: str | None = None  # letzter Fehlschlag, bis zum naechsten Versuch
+    hotspot_offen: bool = False  # der letzte Takt hat den Hotspot offen verlangt
+    nachlauf_seit: float | None = None  # erstes regulaeres Ende des Fensters, das ein Geraet offen hielt; bis zum Schliessen
 
 
 @dataclass(frozen=True)
@@ -117,6 +125,13 @@ def _ereignisse(zustand: Zustand, eingabe: Eingabe) -> Zustand:
 
 def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     """Ein Takt: (neuer Zustand, Soll-Zustand des Funks mit lesbarem Grund)."""
+    zustand, entscheidung = _entscheiden(zustand, eingabe)
+    if entscheidung.funk == FUNK_HOTSPOT:
+        return replace(zustand, hotspot_offen=True), entscheidung
+    return replace(zustand, hotspot_offen=False, nachlauf_seit=None), entscheidung
+
+
+def _entscheiden(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     t = eingabe.sekunden
     netz = eingabe.kabel_adresse or eingabe.wlan_adresse
     if netz:
@@ -135,6 +150,18 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     def hotspot(grund: str) -> tuple[Zustand, Entscheidung]:
         return zustand, Entscheidung(FUNK_HOTSPOT, grund, verbindungsfehler=fehler)
 
+    def zeit_zu(grund: str, suche: bool = False) -> tuple[Zustand, Entscheidung]:
+        """Das Fenster endet nach der Uhr. Ein angemeldetes Geraet haelt ein offenes Fenster weiter offen, hoechstens
+        `HOTSPOT_NACHLAUF_S` ab dem ersten regulaeren Ende (ein Angreifer mit dem Etikett-Passwort darf es nicht beliebig
+        lange offen halten); ein geschlossener Hotspot oeffnet deswegen nie."""
+        nonlocal zustand
+        if not netz and zustand.hotspot_offen and eingabe.hotspot_client:
+            seit = t if zustand.nachlauf_seit is None else zustand.nachlauf_seit
+            if t - seit < HOTSPOT_NACHLAUF_S:
+                zustand = replace(zustand, nachlauf_seit=seit)
+                return hotspot("Fenster zu Ende, aber ein Geraet ist angemeldet: Hotspot offen (hoechstens 30 Minuten laenger)")
+        return ohne_hotspot(grund, suche)
+
     if eingabe.kabel_adresse:
         return ohne_hotspot("Kabel hat Vorrang, der Hotspot bleibt zu")
     if eingabe.probestart:
@@ -144,7 +171,10 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     if eingabe.versuch == VERSUCH_ERFOLG:
         return ohne_hotspot("Verbindung zum WLAN hergestellt")
     if eingabe.uebernommen and (t >= NACH_UEBERNAHME_S or zustand.netz_gesehen):
-        return ohne_hotspot("Gateway uebernommen: Hotspot nur in den ersten 30 Minuten nach einem Start ohne Netz")
+        grund = "Gateway uebernommen: Hotspot nur in den ersten 30 Minuten nach einem Start ohne Netz"
+        if zustand.netz_gesehen:
+            return ohne_hotspot(grund)
+        return zeit_zu(grund)
     if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis and not netz:  # mit Netz: nichts mehr zu oeffnen
         return hotspot(f"Verbindung fehlgeschlagen: {_FEHLSCHLAEGE[fehler]}; Hotspot offen" if fehler in _FEHLSCHLAEGE
                        else "Verbindung fehlgeschlagen; Hotspot offen")
@@ -153,8 +183,8 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
     if phase == "fenster":
         return hotspot("Kein Netz: Hotspot offen")
     if phase == "suche":
-        return ohne_hotspot("Kein Netz: Suche nach dem WLAN, Hotspot zu", suche=True)
-    return ohne_hotspot("Kein Netz: wartet auf das Fenster des Hotspots")
+        return zeit_zu("Kein Netz: Suche nach dem WLAN, Hotspot zu", suche=True)
+    return zeit_zu("Kein Netz: wartet auf das Fenster des Hotspots")
 
 
 def netz_kollision(adressen: list[str]) -> bool:

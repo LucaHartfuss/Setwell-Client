@@ -338,6 +338,17 @@ class FunkAnbindung:
         return (self._prozess is not None and self._prozess.poll() is None
                 and self._dns is not None and self._dns.poll() is None)
 
+    def hotspot_clients(self) -> bool:
+        """Ist ein Geraet am offenen Hotspot angemeldet (`iw station dump` zeigt eine Station)? Ohne offenen Hotspot, bei
+        Fehlschlag, Zeitueberschreitung oder unlesbarer Ausgabe `False`: dann endet das Fenster nach der Uhr."""
+        if not self.hotspot_offen:
+            return False
+        try:
+            rc, ausgabe = self._laeufer.ausfuehren(["iw", "dev", SCHNITTSTELLE, "station", "dump"], BEFEHL_FRIST_S)
+        except OSError:  # auch TimeoutError
+            return False
+        return rc == 0 and any(zeile.startswith("Station ") for zeile in ausgabe.splitlines())
+
     def ergebnis_abholen(self) -> str | None:
         """Ergebnis des letzten Verbindungsversuchs (`wlan.VERSUCH_ERFOLG`, `VERSUCH_PASSWORT_FALSCH`, `VERSUCH_NETZ_FEHLT`),
         einmal; sonst None."""

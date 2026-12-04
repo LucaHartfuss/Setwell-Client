@@ -1113,6 +1113,39 @@ BSS aa:bb:cc:dd:ee:06(on wlan0)
 """
 
 
+STATION_ABFRAGE = ("iw", "dev", "wlan0", "station", "dump")
+STATION_AUSGABE = "Station aa:bb:cc:dd:ee:ff (on wlan0)\n\tinactive time:\t120 ms\n\tconnected time:\t30 seconds\n"
+
+
+def test_hotspot_clients_ist_wahr_mit_einer_angemeldeten_station(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=STATION_AUSGABE)
+    assert funk.hotspot_clients() is True
+
+
+def test_hotspot_clients_ist_falsch_ohne_station(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe="")
+    assert funk.hotspot_clients() is False
+
+
+def test_hotspot_clients_ist_falsch_bei_fehler_der_abfrage(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, rc=240, ausgabe=STATION_AUSGABE)
+    assert funk.hotspot_clients() is False
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe="command failed: No such device\n")
+    assert funk.hotspot_clients() is False
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=STATION_AUSGABE)
+    laeufer.ausnahme = TimeoutError("zu langsam")
+    assert funk.hotspot_clients() is False
+
+
+def test_hotspot_clients_fragt_ohne_offenen_hotspot_nicht(funk, laeufer):
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=STATION_AUSGABE)
+    assert funk.hotspot_clients() is False
+    assert list(STATION_ABFRAGE) not in laeufer.aufrufe
+
+
 def test_scan_im_hotspot_nutzt_iw_mit_ap_force(funk, laeufer):
     laeufer.antwort_setzen("iw", "dev", "wlan0", "scan", "ap-force", ausgabe=IW_AUSGABE)
     funk.hotspot_oeffnen(WERK_SSID, PMK)
