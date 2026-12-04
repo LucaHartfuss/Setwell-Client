@@ -198,6 +198,7 @@ class Device:
         #: einer gesendet ist (sonst unterdrueckten Gleichheit und Mindestabstand ihn im naechsten Takt).
         self._status_erzwingen = False
         self._hello_stand: dict | None = None  # Host-Felder des zuletzt gesendeten hello (ha), sonst None
+        self._hello_faehigkeiten: dict | None = None  # Faehigkeiten des zuletzt gesendeten hello
         self._hello_nachgesendet_at: float | None = None  # Takt-Uhr des zuletzt nachgesendeten hello (_hello_nachsenden)
         self._hello_fehler: str | None = None  # letzte Fehlerart beim Bauen von hello (je Art einmal loggen)
         self._status_fehler: str | None = None  # letzter Vertragsverstoss beim Bauen (je Text einmal loggen)
@@ -779,15 +780,19 @@ class Device:
                 "integration_version": version if nachrichten.integration_version_gueltig(version) else None}
 
     def _hello_nachsenden(self, now: float) -> None:
-        """Aendert sich eines der Host-Felder des hello, geht ein neues hello hinaus (verbunden und bereit), zwischen
-        zwei nachgesendeten hellos mindestens HELLO_NACHSENDEN_MIN_SECONDS: ein Feld, das schnell hin und her kippt,
-        loest sonst jede Sekunde ein hello aus (und beim Server jedes Mal das erneute Senden aller Meldungen). Eine
-        Aenderung im Abstand geht nicht verloren, der Stand bleibt verschieden und das naechste Fenster sendet sie."""
-        if self._hello_stand is None or self.host.host != "ha":
+        """Aendern sich die Faehigkeiten (beide Hosts) oder eines der Host-Felder des hello (Host ha), geht ein neues
+        hello hinaus (verbunden und bereit): der Server liest die gespeicherten Faehigkeiten und fordert kein hello an.
+        Zwischen zwei nachgesendeten hellos mindestens HELLO_NACHSENDEN_MIN_SECONDS: ein Wert, der schnell hin und her
+        kippt, loest sonst jede Sekunde ein hello aus (und beim Server jedes Mal das erneute Senden aller Meldungen).
+        Eine Aenderung im Abstand geht nicht verloren, der Stand bleibt verschieden und das naechste Fenster sendet sie.
+        Scheitert der Rueckruf faehigkeiten, bleibt der Stand unberuehrt (kein hello mit erfundenem Wert)."""
+        if self._hello_stand is None:
             return
         if self._hello_nachgesendet_at is not None and now - self._hello_nachgesendet_at < HELLO_NACHSENDEN_MIN_SECONDS:
             return
-        if self._hello_felder_jetzt() != self._hello_stand:
+        faehigkeiten, gescheitert = self._host_wert("faehigkeiten", self.host.faehigkeiten)
+        geaendert = not gescheitert and faehigkeiten != self._hello_faehigkeiten
+        if geaendert or (self.host.host == "ha" and self._hello_felder_jetzt() != self._hello_stand):
             self._hello_nachgesendet_at = now
             self._hello_senden()
 
@@ -823,6 +828,7 @@ class Device:
         if self._publish("up/hello", hello) is None:
             return  # schon wieder getrennt: das naechste "verbunden" schickt hello
         self._hello_stand = {feld: hello[feld] for feld in nachrichten.HELLO_NUR_HA if feld in hello}
+        self._hello_faehigkeiten = hello["faehigkeiten"]
         self._hello_offen = False
         self._bereit = True
         now = self._clock()

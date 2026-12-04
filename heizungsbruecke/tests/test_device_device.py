@@ -278,6 +278,49 @@ def test_ohne_verbindung_geht_kein_hello_hinaus_und_das_naechste_traegt_den_aktu
     assert (hello["auto_update"], hello["integration_version"]) == (False, "2.0.0")
 
 
+def _faehigkeiten_mit(world, programm: bool) -> None:
+    """Der Host meldet `programm` je nach Stand seiner Konfiguration; sonst die Fähigkeiten des FakeHost."""
+    basis = {"drivers": ["simulation"], "zigbee": True, "updater": True}
+    world.host.faehigkeiten = lambda: basis | ({"programm": True} if programm else {})
+
+
+@pytest.mark.parametrize("host", ["ha", "gateway"])
+def test_eine_geaenderte_faehigkeit_sendet_im_naechsten_takt_ein_hello_sonst_keines(tmp_path, host):
+    world = World(tmp_path)
+    world.host.host = host
+    _faehigkeiten_mit(world, False)
+    world.verbinden()
+    for _ in range(3):
+        world.device.schritt()
+    assert len(world.link.of("up/hello")) == 1
+    _faehigkeiten_mit(world, True)  # die Konfiguration kam an: das Soll-Ziel ist bekannt
+    world.device.schritt()
+    hellos = world.link.of("up/hello")
+    assert len(hellos) == 2 and hellos[-1]["faehigkeiten"]["programm"] is True
+    world.device.schritt()
+    assert len(world.link.of("up/hello")) == 2
+    _faehigkeiten_mit(world, False)  # und wieder weg, aber erst nach der Pause
+    world.device.schritt()
+    assert len(world.link.of("up/hello")) == 2
+    world.clock.now += device.HELLO_NACHSENDEN_MIN_SECONDS
+    world.device.schritt()
+    hellos = world.link.of("up/hello")
+    assert len(hellos) == 3 and "programm" not in hellos[-1]["faehigkeiten"]
+
+
+def test_ein_scheiternder_faehigkeiten_rueckruf_nach_dem_hello_sendet_nichts_und_stoert_den_takt_nicht(tmp_path):
+    world = World(tmp_path)
+    world.verbinden()
+
+    def kaputt():
+        raise RuntimeError("kaputt")
+
+    world.host.faehigkeiten = kaputt
+    for _ in range(3):
+        world.device.schritt()
+    assert len(world.link.of("up/hello")) == 1
+
+
 # --- Dokumente ---
 
 def test_a_configuration_is_taken_reported_and_handed_to_the_host(tmp_path):

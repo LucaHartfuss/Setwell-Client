@@ -67,11 +67,11 @@ def test_programm_nur_mit_zonendaten_uhr_port_und_thermostat(welt, monkeypatch):
     assert "programm" not in welt.host.faehigkeiten()
 
 
-def test_programm_ohne_konfiguration_kann_der_host_es(welt):
-    welt.device.konf = None  # Registrierung vor der ersten Konfiguration
-    assert welt.host.faehigkeiten()["programm"] is True
+def test_programm_ohne_konfiguration_meldet_der_host_es_nicht(welt):
+    welt.device.konf = None  # Registrierung vor der ersten Konfiguration: kein Soll-Ziel bekannt
+    assert "programm" not in welt.host.faehigkeiten()
     welt.device.konf = leer()
-    assert welt.host.faehigkeiten()["programm"] is True
+    assert "programm" not in welt.host.faehigkeiten()
 
 
 def test_locked_the_hello_carries_nur_lesen_and_denies_kaelteschutz_and_programm(welt, monkeypatch):

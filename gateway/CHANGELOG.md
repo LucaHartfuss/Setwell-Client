@@ -2,6 +2,9 @@
 
 ## Unveröffentlicht
 
+- Die Fähigkeit `programm` meldet das Gateway nur mit bekanntem Soll-Thermostat (nicht mehr ohne Kreise), und eine
+  geänderte Fähigkeit (etwa durch eine neue Konfiguration) geht binnen einer Minute in einem neuen hello zum Server.
+
 - Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
