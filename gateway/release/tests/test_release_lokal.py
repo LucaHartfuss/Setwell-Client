@@ -48,6 +48,10 @@ if sys.argv[1:3] == ["buildx", "version"]:  # Werkzeug-Versionen fuer den Cache-
 if sys.argv[1:2] == ["version"]:
     print(os.environ.get("ATTRAPPE_DOCKER_VERSION", "0.0.0"))
     sys.exit(0)
+if sys.argv[1:3] == ["buildx", "inspect"]:  # Builder fuer den Cache-Schluessel (mit Rauschen, das nicht zaehlen darf): nicht protokolliert
+    print(os.environ.get("ATTRAPPE_BUILDX_INSPECT", "Name:   default\\nDriver: docker\\nLast Activity: " + os.environ.get("ATTRAPPE_ZEIT", "0")
+                         + "\\nBuildKit version: v0.0.0\\nPlatforms: linux/amd64"))
+    sys.exit(0)
 with (logs / "docker.log").open("a") as protokoll:
     protokoll.write(json.dumps(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
@@ -64,6 +68,8 @@ if args[0] == "buildx":  # der Build-Kontext (letztes Argument) zum Zeitpunkt de
                                         anker=anker.read_text() if anker.is_file() else None,
                                         nachtrag=(kontext / "Nachtrag.txt").read_text() if (kontext / "Nachtrag.txt").is_file() else None,
                                         git=(kontext / ".git").exists())) + "\\n")
+if args[0] == "buildx" and os.environ.get("ATTRAPPE_BAU_SCHREIBT"):  # der Bau veraendert eine unversionierte Datei im Repo
+    Path(os.environ["ATTRAPPE_BAU_SCHREIBT"]).write_text("vom Bau\\n")
 if os.environ.get("ATTRAPPE_DOCKER_FEHLER") and sys.argv[1] != "run":
     sys.exit(1)
 if args[0] == "run":  # syft: CycloneDX-SBOM auf stdout
@@ -982,6 +988,39 @@ def test_liste_auf_origin_main_ohne_die_root_bricht_vor_dem_bau_ab(werk):
     assert _abdruck(werk.kette / "root.crt") in ergebnis.stderr
 
 
+def _ignorierte_datei_im_kontext(werk, name: str):
+    """Das Repo ignoriert `*.log` und `__pycache__/`; danach liegt `name` unter einer COPY-Quelle des Dockerfiles."""
+    (werk.repo / ".gitignore").write_text("*.log\n__pycache__/\n")
+    _git(werk.repo, "add", ".gitignore")
+    _git(werk.repo, "commit", "-q", "-m", "ignorieren")
+    _signierter_tag(werk)
+    datei = werk.repo / "heizungsbruecke/src/smartheat_device" / name
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    datei.write_text("x\n")
+    assert _git(werk.repo, "status", "--porcelain") == ""
+
+
+def test_echter_lauf_bricht_bei_ignorierter_datei_im_build_kontext_vor_dem_bau_ab(werk):
+    _ignorierte_datei_im_kontext(werk, "leak.log")
+    ergebnis = _echter_lauf(werk)
+    assert ergebnis.returncode == 1, ergebnis.stderr
+    assert "heizungsbruecke/src/smartheat_device/leak.log" in ergebnis.stderr and "clean -fdX" in ergebnis.stderr
+    assert ergebnis.stdout == "" and _log(werk, "docker.log") == [] and _log(werk, "scp.log") == []
+
+
+def test_echter_lauf_erlaubt_ausgeschlossene_ignorierte_dateien(werk):
+    _ignorierte_datei_im_kontext(werk, "__pycache__/modul.cpython-312.pyc")
+    ergebnis = _echter_lauf(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert len(_log(werk, "scp.log")) == 1
+
+
+def test_probe_laeuft_trotz_ignorierter_datei_im_build_kontext(werk):
+    _ignorierte_datei_im_kontext(werk, "leak.log")
+    ergebnis = _probe(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+
+
 def test_eigene_roots_aus_der_liste_laufen_und_gehen_an_make_image(werk_system, tmp_path):
     werk = werk_system
     zweite = tmp_path / "zweite"
@@ -1682,6 +1721,111 @@ def test_cache_ort_im_repo_wird_abgelehnt(werk):
     assert "Repo" in ergebnis.stderr
     assert _log(werk, "docker.log") == []
     assert not (werk.repo / "cache").exists()
+
+
+# Was der Schluessel erfasst: ein Python-Wrapper protokolliert die `release_cache.py key`-Aufrufe (Argumente, SHA-256 der
+# `--datei`-Inhalte zum Aufrufzeitpunkt) und reicht sie an den echten Interpreter weiter.
+KEY_WRAPPER = f'''#!{sys.executable}
+import hashlib, json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if len(args) > 1 and args[0].endswith("release_cache.py") and args[1] == "key":
+    inhalte = [hashlib.sha256(Path(a).read_bytes()).hexdigest() for i, a in enumerate(args) if i and args[i - 1] == "--datei"]
+    with (Path(os.environ["ATTRAPPE_LOGS"]) / "key.log").open("a") as protokoll:
+        protokoll.write(json.dumps(dict(argv=args[2:], dateien=inhalte)) + "\\n")
+os.execv({sys.executable!r}, [{sys.executable!r}, *args])
+'''
+
+
+def _mit_key_protokoll(werk) -> dict:
+    wrapper = werk.bin / "python-key-protokoll"
+    wrapper.write_text(KEY_WRAPPER)
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    return {"PYTHON": str(wrapper)}
+
+
+def _extras(aufruf: dict) -> list[str]:
+    argv = aufruf["argv"]
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "--extra"]
+
+
+def _syft_image() -> str:
+    (bild,) = re.findall(r'^SYFT_IMAGE="([^"]+)"', (GW / "release" / "release_lokal.sh").read_text(), flags=re.MULTILINE)
+    return bild
+
+
+def test_schluessel_erfasst_sbom_generator_dockerfile_und_syft(werk):
+    ergebnis = _probe(werk, umgebung=_mit_key_protokoll(werk))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    archiv, nach_dem_bau, sbom = _log(werk, "key.log")  # der Schluessel des Archivs wird nach dem Bau noch einmal berechnet
+    assert nach_dem_bau == archiv
+    assert f"sbom-generator={_sbom_generator()}" in _extras(archiv)
+    assert "plattform=linux/arm64" in _extras(archiv) and archiv["dateien"] == []
+    argv = archiv["argv"]
+    assert argv[argv.index("--dockerfile") + 1] == str(werk.repo / "gateway" / "Dockerfile")
+    assert _extras(sbom) == [f"syft={_syft_image()}"] and len(sbom["dateien"]) == 1
+
+
+def test_anderer_labor_anker_baut_neu_und_steht_im_schluessel(werk_anker):
+    werk = werk_anker
+    umgebung = _mit_key_protokoll(werk)
+    werk.anker.write_text(_pub_pem() + _pub_pem())
+    assert _anker_lauf(werk, umgebung=umgebung).returncode == 0
+    shutil.rmtree(werk.aus)
+    assert _anker_lauf(werk, umgebung=umgebung).returncode == 0  # derselbe Anker: Treffer
+    assert _aufrufe(werk, "buildx") == 1
+    aufrufe = _log(werk, "key.log")  # Lauf 1: Archiv, nach dem Bau, SBOM; Lauf 2 (Treffer): Archiv, SBOM
+    assert len(aufrufe) == 5
+    erster, zweiter = aufrufe[0], aufrufe[3]
+    assert len(erster["dateien"]) == 1 and erster["dateien"] == zweiter["dateien"]
+    werk.anker.write_text(_pub_pem() + _pub_pem())
+    shutil.rmtree(werk.aus)
+    assert _anker_lauf(werk, umgebung=umgebung).returncode == 0
+    assert _aufrufe(werk, "buildx") == 2
+    assert _log(werk, "key.log")[5]["dateien"] != erster["dateien"]
+
+
+def test_veraendert_der_bau_den_kontext_wird_nichts_abgelegt(werk):
+    datei = werk.repo / "Nachtrag.txt"
+    datei.write_text("a\n")
+    erster = _probe(werk, umgebung={"ATTRAPPE_BAU_SCHREIBT": str(datei)})
+    assert erster.returncode == 0, erster.stderr
+    assert "WARNUNG: oci-archiv nicht im Cache abgelegt" in erster.stderr and "waehrend des Baus" in erster.stderr
+    assert not (werk.cache / "oci-archiv").exists() or _eintraege(werk, "oci-archiv") == []
+    zweiter = _noch_einmal(werk)
+    assert zweiter.returncode == 0, zweiter.stderr
+    assert _aufrufe(werk, "buildx") == 2 and "aus Cache: oci-archiv" not in zweiter.stderr
+    assert len(_eintraege(werk, "oci-archiv")) == 1  # der Kontext war stabil: jetzt abgelegt
+
+
+BUILDER_VARIANTEN = {
+    "treiber": {"ATTRAPPE_BUILDX_INSPECT": "Name:   default\nDriver: docker-container\nBuildKit version: v0.0.0"},
+    "buildkit": {"ATTRAPPE_BUILDX_INSPECT": "Name:   default\nDriver: docker\nBuildKit version: v9.9.9"},
+    "buildername": {"ATTRAPPE_BUILDX_INSPECT": "Name:   anderer\nDriver: docker\nBuildKit version: v0.0.0"},
+    "builder-umgebung": {"BUILDX_BUILDER": "anderer"},
+    "docker-host": {"DOCKER_HOST": "unix:///anderer.sock"},
+}
+
+
+@pytest.mark.parametrize("variante", sorted(BUILDER_VARIANTEN))
+def test_anderer_builder_oder_docker_host_baut_neu(werk, variante):
+    assert _probe(werk).returncode == 0
+    ergebnis = _noch_einmal(werk, umgebung=BUILDER_VARIANTEN[variante])
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 2
+
+
+def test_rauschen_in_der_builder_auskunft_aendert_den_schluessel_nicht(werk):
+    assert _probe(werk, umgebung={"ATTRAPPE_ZEIT": "1"}).returncode == 0
+    ergebnis = _noch_einmal(werk, umgebung={"ATTRAPPE_ZEIT": "2"})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 1 and "aus Cache: oci-archiv" in ergebnis.stderr
+
+
+def test_nicht_lesbare_builder_auskunft_bricht_vor_dem_bau_ab(werk):
+    ergebnis = _probe(werk, umgebung={"ATTRAPPE_BUILDX_INSPECT": "Platforms: linux/amd64"})
+    assert ergebnis.returncode == 1 and "buildx inspect" in ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 0
 
 
 def test_abbruch_nach_dem_bau_haelt_das_archiv_im_cache(werk):

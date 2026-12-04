@@ -86,11 +86,18 @@
 # (falsche PINs koennen das Token sperren). Das Skript speichert die Passphrase nie.
 # Cache: Das Image-Archiv (rund 10 min Bau) und das CycloneDX-SBOM werden unter $SHG_RELEASE_CACHE (Standard
 # $HOME/setwell-release/cache, Modus 0700, ausserhalb des Repos: im Repo Fehler) abgelegt, je Schritt hoechstens 5 Eintraege.
-# Schluessel (release_cache.py key): Commit, Diff, Inhalt unversionierter Dateien, Zeitstempel, Version von buildx und
-# Docker-Server, SBOM-Generator, Plattform und bei --anker die Anker-Datei; beim SBOM Inhalt des Archivs und syft-Image. Ein
-# Treffer verlangt Schluessel, Groesse und SHA-256 des Eintrags (Abweichung: Eintrag geloescht, neu gebaut) und wird mit
-# "aus Cache: ..." gemeldet. Nie im Cache: Manifest, Signatur, Bundle, System-Bundle, Werks-Image, Schluessel und
-# Passphrase; Tag-, Roots- und Baum-Pruefung, verify_bundle.py und die Signatur laufen bei einem Treffer unveraendert.
+# Schluessel (release_cache.py key): Commit, Diff, Inhalt unversionierter Dateien, jede Datei des Build-Kontexts auf der
+# Platte unter den COPY-Quellen des Dockerfiles (auch git-ignorierte, mit Dateimodus; ausser was Dockerfile.dockerignore
+# ausschliesst), Zeitstempel, Version von buildx und Docker-Server, Builder (Name, Treiber, BuildKit-Version), BUILDX_BUILDER,
+# DOCKER_HOST, SBOM-Generator, Plattform und bei --anker die Anker-Datei; beim SBOM Inhalt des Archivs und syft-Image. Nach
+# dem Bau wird der Schluessel neu berechnet: hat sich der Kontext waehrend des Baus geaendert, wird nichts abgelegt (WARNUNG).
+# Ein Treffer verlangt Schluessel, Groesse und SHA-256 des Eintrags (Abweichung: Eintrag geloescht, neu gebaut) und wird mit
+# "aus Cache: ..." gemeldet. Die Pruefsumme schuetzt vor Beschaedigung, nicht vor jemandem mit Schreibrecht auf den Cache:
+# der Cache-Ordner muss dem Benutzer gehoeren und fuer andere unbeschreibbar sein, sonst bleibt der Cache aus. Ein echter
+# Release (weder --probe noch --labor) bricht ab, wenn git-ignorierte Dateien unter den COPY-Quellen liegen, die die
+# Dockerfile.dockerignore (Whitelist) nicht ausschliesst; die Meldung nennt den Befehl `git clean -fdX`. Nie im Cache:
+# Manifest, Signatur, Bundle, System-Bundle, Werks-Image, Schluessel und Passphrase; Tag-, Roots- und Baum-Pruefung,
+# verify_bundle.py und die Signatur laufen bei einem Treffer unveraendert.
 # Umgebung: PYTHON (Standard python3, braucht cryptography und PyYAML: gateway/release/requirements.txt).
 set -euo pipefail
 umask 022
@@ -275,6 +282,9 @@ if [ "$probe" = 0 ] && [ "$labor" = 0 ]; then
   rm -f "$roots_liste"
   [ "$(git -C "$repo" rev-parse "$tag^{commit}")" = "$(git -C "$repo" rev-parse HEAD)" ] \
     || fehler "HEAD ist nicht der Commit von $tag (erst den Tag auschecken)"
+  # Git-ignorierte Dateien unter den COPY-Quellen landeten im signierten Image, ohne dass `git status` sie zeigt.
+  py "$here/release_cache.py" pruefen --repo "$repo" --dockerfile "$repo/gateway/Dockerfile" >&2 \
+    || fehler "Git-ignorierte Dateien im Build-Kontext (Liste und Aufraeumbefehl oben): erst aufraeumen, dann Release"
 fi
 # Bei einer PEM-Datei: die Passphrase gleich pruefen, nicht erst beim Signieren nach dem langen Bau, aber erst nach den
 # billigen Pruefungen (wer die Passphrase tippt, soll nicht danach an einer Vorbedingung scheitern) und vor Ausgabepfaden
@@ -355,15 +365,29 @@ if [ "$cache_an" = 1 ]; then
   buildx_version="$(docker buildx version)" && [ -n "$buildx_version" ] || fehler "docker buildx version nicht lesbar (Cache-Schluessel)"
   docker_version="$(docker version --format '{{.Server.Version}}')" && [ -n "$docker_version" ] \
     || fehler "docker version nicht lesbar (Cache-Schluessel)"
-  schluessel_args=(--repo "$repo" --extra "epoche=$epoche" --extra "buildx=$buildx_version" --extra "docker=$docker_version"
-                   --extra "sbom-generator=$SBOM_GENERATOR" --extra "plattform=linux/arm64")
+  # Builder und BuildKit (Name, Treiber, Version; ohne die wechselnden Zeilen wie "Last Activity"), Builder-Wahl und Docker-Host
+  # gehoeren zum Schluessel: derselbe Quelltext baut mit einem anderen Builder ein anderes Archiv.
+  buildx_auskunft="$(docker buildx inspect --bootstrap | grep -E '^(Name|Driver|BuildKit version):')" && [ -n "$buildx_auskunft" ] \
+    || fehler "docker buildx inspect nicht lesbar (Cache-Schluessel)"
+  schluessel_args=(--repo "$repo" --dockerfile "$repo/gateway/Dockerfile" --extra "epoche=$epoche" --extra "buildx=$buildx_version"
+                   --extra "docker=$docker_version" --extra "buildx-builder=${BUILDX_BUILDER-}" --extra "docker-host=${DOCKER_HOST-}"
+                   --extra "builder=$buildx_auskunft" --extra "sbom-generator=$SBOM_GENERATOR" --extra "plattform=linux/arm64")
   [ -z "$anker" ] || schluessel_args+=(--datei "$anker")
   cache_schluessel_archiv="$(py "$here/release_cache.py" key "${schluessel_args[@]}")" || fehler "Cache-Schluessel des Archivs nicht berechnet"
 fi
 if ! cache_hole oci-archiv "$cache_schluessel_archiv" "$archiv"; then
   docker buildx build --platform linux/arm64 --attest "type=sbom,generator=$SBOM_GENERATOR" -f "$bau_kontext/gateway/Dockerfile" \
     --build-arg "SOURCE_DATE_EPOCH=$epoche" --output "type=oci,dest=$archiv,rewrite-timestamp=true" "$bau_kontext" >&2
-  cache_ablegen oci-archiv "$cache_schluessel_archiv" "$archiv"
+  # Der Schluessel gilt nur, wenn der Kontext nach dem Bau noch derselbe ist (ein Bau, der Dateien im Repo veraendert, haette
+  # sonst einen Eintrag unter dem Schluessel des Zustands davor).
+  if [ "$cache_an" = 1 ]; then
+    cache_schluessel_nach_bau="$(py "$here/release_cache.py" key "${schluessel_args[@]}")" || cache_schluessel_nach_bau=""
+    if [ "$cache_schluessel_nach_bau" = "$cache_schluessel_archiv" ]; then
+      cache_ablegen oci-archiv "$cache_schluessel_archiv" "$archiv"
+    else
+      echo "WARNUNG: oci-archiv nicht im Cache abgelegt: der Build-Kontext hat sich waehrend des Baus geaendert" >&2
+    fi
+  fi
 fi
 if [ -n "$anker" ]; then rm -rf "${kontext:?}"; fi
 # CycloneDX-SBOM des Image-Archivs (SG-16; --attest type=sbom oben liefert SPDX als Attestierung im Archiv). Schluessel:

@@ -2,8 +2,10 @@
 passender Pruefsumme; alles andere wird verworfen, nie benutzt."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -62,14 +64,119 @@ def test_schluessel_folgt_commit_diff_und_unversionierten_dateien(repo):
     assert release_cache.schluessel(repo, [], []) not in (grund, geaendert, unversioniert)
 
 
-def test_ignorierte_dateien_zaehlen_nicht(repo):
-    (repo / ".gitignore").write_text("__pycache__/\n")
-    _git(repo, "add", ".gitignore")
-    _git(repo, "commit", "-q", "-m", "ignore")
-    grund = release_cache.schluessel(repo, [], [])
-    (repo / "__pycache__").mkdir()
-    (repo / "__pycache__" / "x.pyc").write_bytes(b"x")
-    assert release_cache.schluessel(repo, [], []) == grund
+DOCKERIGNORE = "*\n!src/a\n**/__pycache__\n**/*.pyc\n"
+
+
+@pytest.fixture
+def kontext(repo):
+    """Repo mit Dockerfile (COPY src/a), Dockerfile.dockerignore und einer git-ignorierten Endung *.log."""
+    (repo / ".gitignore").write_text("*.log\n*.pyc\n__pycache__/\n")
+    (repo / "Dockerfile").write_text("FROM scratch\nCOPY src/a ./a\n")
+    (repo / "Dockerfile.dockerignore").write_text(DOCKERIGNORE)
+    (repo / "src" / "a").mkdir(parents=True)
+    (repo / "src" / "a" / "m.py").write_text("x = 1\n")
+    (repo / "src" / "b").mkdir()
+    (repo / "src" / "b" / "n.py").write_text("y = 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Kontext")
+    return repo
+
+
+def _kontext_schluessel(repo: Path) -> str:
+    return release_cache.schluessel(repo, [], [], dockerfile=repo / "Dockerfile")
+
+
+def test_ignorierte_datei_unter_einer_copy_quelle_aendert_den_schluessel(kontext):
+    grund = _kontext_schluessel(kontext)
+    (kontext / "src" / "a" / "lokal.log").write_text("1")
+    mit = _kontext_schluessel(kontext)
+    assert mit != grund  # git ignoriert sie, der Bau liest sie trotzdem
+    (kontext / "src" / "a" / "lokal.log").write_text("2")
+    assert _kontext_schluessel(kontext) != mit
+
+
+def test_ignorierte_datei_ausserhalb_der_copy_quellen_zaehlt_nicht(kontext):
+    grund = _kontext_schluessel(kontext)
+    (kontext / "src" / "b" / "lokal.log").write_text("1")
+    (kontext / "lokal.log").write_text("1")
+    assert _kontext_schluessel(kontext) == grund
+
+
+def test_vom_dockerignore_ausgeschlossene_datei_zaehlt_nicht(kontext):
+    grund = _kontext_schluessel(kontext)
+    (kontext / "src" / "a" / "__pycache__").mkdir()
+    (kontext / "src" / "a" / "__pycache__" / "m.cpython-312.pyc").write_bytes(b"x")
+    (kontext / "src" / "a" / "x.pyc").write_bytes(b"x")
+    assert _kontext_schluessel(kontext) == grund
+
+
+def test_dateimodus_unter_einer_copy_quelle_aendert_den_schluessel(kontext):
+    grund = _kontext_schluessel(kontext)
+    (kontext / "src" / "a" / "m.py").chmod(0o755)
+    assert _kontext_schluessel(kontext) != grund
+
+
+def test_ignorierte_dateien_im_kontext_werden_gemeldet(kontext):
+    assert release_cache.ignorierte_im_kontext(kontext, kontext / "Dockerfile") == []
+    (kontext / "src" / "a" / "__pycache__").mkdir()
+    (kontext / "src" / "a" / "__pycache__" / "m.pyc").write_bytes(b"x")
+    (kontext / "src" / "b" / "lokal.log").write_text("1")
+    assert release_cache.ignorierte_im_kontext(kontext, kontext / "Dockerfile") == []  # ausgeschlossen bzw. ausserhalb
+    (kontext / "src" / "a" / "lokal.log").write_text("1")
+    assert release_cache.ignorierte_im_kontext(kontext, kontext / "Dockerfile") == ["src/a/lokal.log"]
+
+
+def test_pruefen_auf_der_kommandozeile_nennt_den_aufraeumbefehl(kontext):
+    befehl = [sys.executable, str(SKRIPT), "pruefen", "--repo", str(kontext), "--dockerfile", str(kontext / "Dockerfile")]
+    assert subprocess.run(befehl, capture_output=True, text=True).returncode == 0
+    (kontext / "src" / "a" / "lokal.log").write_text("1")
+    lauf = subprocess.run(befehl, capture_output=True, text=True)
+    assert lauf.returncode == 1
+    assert "src/a/lokal.log" in lauf.stderr and f"git -C {kontext} clean -fdX -- src/a" in lauf.stderr
+
+
+def test_schluessel_nennt_die_dockerfile_option_auf_der_kommandozeile(kontext):
+    lauf = subprocess.run([sys.executable, str(SKRIPT), "key", "--repo", str(kontext), "--dockerfile", str(kontext / "Dockerfile")],
+                          capture_output=True, text=True)
+    assert lauf.returncode == 0, lauf.stderr
+    assert lauf.stdout.strip() == _kontext_schluessel(kontext)
+
+
+GATEWAY = SKRIPT.parents[1]
+
+
+def test_dockerignore_des_gateways_deckt_jede_copy_quelle_und_schliesst_aus_was_nicht_hinein_gehoert():
+    dockerfile = GATEWAY / "Dockerfile"
+    ignore = (GATEWAY / "Dockerfile.dockerignore").read_text().splitlines()
+    assert ignore[0] == "*"
+    quellen = release_cache.copy_quellen(dockerfile.read_text())
+    assert "heizungsbruecke/src/smartheat_device" in quellen and "gateway/requirements.txt" in quellen
+    assert len(quellen) == 5
+    ausschluss = release_cache.Ausschluss.aus_text("\n".join(ignore))
+    ordner = [q for q in quellen if "." not in q.rsplit("/", 1)[-1]]
+    for quelle in quellen:
+        assert not ausschluss.schliesst_aus(f"{quelle}/modul.py" if quelle in ordner else quelle), quelle
+    for quelle in ordner:
+        for stoer in ("__pycache__/m.pyc", "x.pyc", ".env", ".env.lokal", "t/daten.db", "a.key", "a.pem", "unter/ordner/__pycache__/x"):
+            assert ausschluss.schliesst_aus(f"{quelle}/{stoer}"), (quelle, stoer)
+    # Das Anker-Zertifikat gehoert ins Image und darf trotz *.pem nicht ausgeschlossen sein.
+    assert not ausschluss.schliesst_aus("heizungsbruecke/src/smartheat_device/anker.pem")
+    # Alles andere (Tests, Doku, Host, Git) liegt nicht im Kontext.
+    for fremd in ("gateway/tests/test_x.py", "heizungsbruecke/tests/t.py", "gateway/host/release-roots.pem", ".git/config", "README.md"):
+        assert ausschluss.schliesst_aus(fremd), fremd
+    # Die Ausschluesse stehen nach den Freigaben (der letzte passende Eintrag gilt).
+    erster_ausschluss = min(i for i, zeile in enumerate(ignore) if zeile.startswith("**/"))
+    assert all(zeile.startswith("!") for zeile in ignore[1:erster_ausschluss] if zeile)
+    assert {"**/__pycache__", "**/*.pyc", "**/.env*", "**/*.db", "**/*.pem", "**/*.key"} <= set(ignore)
+
+
+def test_ausschluss_folgt_der_dockerignore_semantik():
+    ausschluss = release_cache.Ausschluss.aus_text("# Kommentar\n*\n!a/b\n!/c/\n**/tmp\na/b/*.x\n!a/b/keep.x\n")
+    assert ausschluss.schliesst_aus("z") and ausschluss.schliesst_aus("z/y")
+    assert not ausschluss.schliesst_aus("a/b/f.py") and not ausschluss.schliesst_aus("c/d")
+    assert ausschluss.schliesst_aus("a/b/tmp/f") and ausschluss.schliesst_aus("a/b/sub/tmp")
+    assert ausschluss.schliesst_aus("a/b/f.x") and not ausschluss.schliesst_aus("a/b/keep.x")
+    assert ausschluss.schliesst_aus("a/f.py")
 
 
 def test_ablegen_und_holen_rundlauf(tmp_path):
@@ -162,6 +269,94 @@ def test_cache_ordner_ist_nur_fuer_den_besitzer(tmp_path):
     quelle.write_bytes(b"x")
     release_cache.ablegen(tmp_path / "cache", "sbom", "a" * 64, quelle)
     assert (tmp_path / "cache").stat().st_mode & 0o077 == 0
+
+
+def _abgelegt(tmp_path, inhalt=b"archiv"):
+    cache, quelle = tmp_path / "cache", tmp_path / "q.tar"
+    quelle.write_bytes(inhalt)
+    release_cache.ablegen(cache, "oci-archiv", "a" * 64, quelle)
+    return cache, cache / "oci-archiv" / ("a" * 64)
+
+
+def test_cache_ordner_mit_gruppenschreibrecht_gilt_als_aus(tmp_path, capsys):
+    cache, eintrag = _abgelegt(tmp_path)
+    cache.chmod(0o770)
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is False
+    assert not (tmp_path / "z").exists() and eintrag.is_dir()
+    assert "WARNUNG" in capsys.readouterr().err
+    cache.chmod(0o700)
+    (cache / "oci-archiv").chmod(0o757)
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is False
+    with pytest.raises(OSError):
+        release_cache.ablegen(cache, "oci-archiv", "b" * 64, tmp_path / "q.tar")
+    (cache / "oci-archiv").chmod(0o700)
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is True
+
+
+def test_cache_ordner_eines_anderen_besitzers_gilt_als_aus(tmp_path, capsys, monkeypatch):
+    cache, eintrag = _abgelegt(tmp_path)
+    monkeypatch.setattr(release_cache.os, "geteuid", lambda: 4242)
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is False
+    assert "WARNUNG" in capsys.readouterr().err and eintrag.is_dir()
+    with pytest.raises(OSError):
+        release_cache.ablegen(cache, "oci-archiv", "b" * 64, tmp_path / "q.tar")
+
+
+def test_cache_ordner_als_symlink_gilt_als_aus(tmp_path, capsys):
+    cache, _ = _abgelegt(tmp_path)
+    link = tmp_path / "link"
+    link.symlink_to(cache)
+    assert release_cache.hole(link, "oci-archiv", "a" * 64, tmp_path / "z") is False
+    assert "WARNUNG" in capsys.readouterr().err
+
+
+def test_eintrag_als_symlink_wird_abgelehnt_und_das_ziel_bleibt(tmp_path):
+    cache, eintrag = _abgelegt(tmp_path)
+    echt = tmp_path / "echt"
+    eintrag.rename(echt)
+    eintrag.symlink_to(echt)
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is False
+    assert not (tmp_path / "z").exists()
+    assert not eintrag.is_symlink() and (echt / "datei").is_file()  # nur der Link ist weg
+
+
+@pytest.mark.parametrize("name", ["datei", "meta.json"])
+def test_datei_oder_meta_als_symlink_wird_abgelehnt(tmp_path, name):
+    cache, eintrag = _abgelegt(tmp_path)
+    kopie = tmp_path / "kopie"
+    kopie.write_bytes((eintrag / name).read_bytes())
+    (eintrag / name).unlink()
+    (eintrag / name).symlink_to(kopie)
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is False
+    assert not (tmp_path / "z").exists() and not eintrag.exists()
+
+
+def test_fehler_beim_ziel_loescht_den_eintrag_nicht(tmp_path, capsys):
+    cache, eintrag = _abgelegt(tmp_path)
+    (tmp_path / "datei-statt-ordner").write_bytes(b"")
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "datei-statt-ordner" / "z") is False
+    schreibschutz = tmp_path / "ro"
+    schreibschutz.mkdir()
+    schreibschutz.chmod(0o500)
+    try:
+        assert release_cache.hole(cache, "oci-archiv", "a" * 64, schreibschutz / "z") is False
+    finally:
+        schreibschutz.chmod(0o700)
+    assert "Ziel" in capsys.readouterr().err
+    assert (eintrag / "datei").read_bytes() == b"archiv"
+    assert release_cache.hole(cache, "oci-archiv", "a" * 64, tmp_path / "z") is True
+
+
+def test_alte_neu_reste_werden_beim_ablegen_geraeumt(tmp_path):
+    cache, _ = _abgelegt(tmp_path)
+    alt, frisch = cache / "oci-archiv" / ".neu-alt", cache / "oci-archiv" / ".neu-frisch"
+    for ordner in (alt, frisch):
+        ordner.mkdir()
+        (ordner / "datei").write_bytes(b"x")
+    zwei_stunden = time.time() - 7200
+    os.utime(alt, (zwei_stunden, zwei_stunden))
+    release_cache.ablegen(cache, "oci-archiv", "b" * 64, tmp_path / "q.tar")
+    assert not alt.exists() and frisch.is_dir()
 
 
 def test_kommandozeile(repo, tmp_path):
