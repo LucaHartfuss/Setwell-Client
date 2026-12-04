@@ -2,6 +2,10 @@
 
 ## Unveröffentlicht
 
+- Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
+  braucht (Gesamtfrist ab Beginn; das Schließen des Hotspots zählt mit, wird aber nicht gekürzt); danach gilt „Netz nicht
+  gefunden“, die Altprofile kommen zurück.
+
 - Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
