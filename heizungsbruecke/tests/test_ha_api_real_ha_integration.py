@@ -51,6 +51,7 @@ def real_ha():
     try:
         _wait_for_ha_ready(base_url)
         token = _complete_onboarding(base_url)
+        _wait_for_running(base_url, token)
         yield base_url, token
     finally:
         subprocess.run([*DOCKER, "stop", container_name], check=False)
@@ -68,6 +69,21 @@ def _wait_for_ha_ready(base_url: str, timeout: float = 90.0) -> None:
             last_error = error
         time.sleep(2)
     raise TimeoutError(f"HA unter {base_url} wurde nicht rechtzeitig bereit: {last_error}")
+
+
+def _wait_for_running(base_url: str, token: str, timeout: float = 120.0) -> None:
+    """/api/onboarding antwortet schon in Bootstrap-Stufe 0, waehrend HA noch NOT_RUNNING ist; Template-Entitaeten
+    rechnen erst ab dem Start (async_at_start). Ohne dieses Warten blieb ein frisch angelegter Template-Sensor bei
+    kaltem Container laenger als 15 s auf `unknown` (Release-Lauf 47112485642, Versuch 1)."""
+    api = HomeAssistantApi(base_url=base_url, token=token, api_prefix="/api")
+    deadline = time.time() + timeout
+    state = None
+    while time.time() < deadline:
+        state = api.get_config().get("state")
+        if state == "RUNNING":
+            return
+        time.sleep(1)
+    raise TimeoutError(f"HA unter {base_url} meldete nach {timeout:.0f} s nicht RUNNING, sondern {state!r}")
 
 
 def _complete_onboarding(base_url: str) -> str:
@@ -197,8 +213,9 @@ def test_entity_exists_true_for_created_entity_false_for_unknown(real_ha):
 
 
 
-def _wait_for_state(api, entity_id: str, expected: str, timeout: float = 15.0) -> str | None:
-    """Template-Sensoren rechnen asynchron nach einer Quellenaenderung neu."""
+def _wait_for_state(api, entity_id: str, expected: str, timeout: float = 15.0) -> str:
+    """Template-Sensoren rechnen asynchron nach einer Quellenaenderung neu. Bei Zeitablauf nennt die Meldung auch den
+    HA-Zustand (Sonde: ein kuenftiges Rot sagt selbst, ob HA noch nicht lief)."""
     deadline = time.time() + timeout
     state = None
     while time.time() < deadline:
@@ -206,7 +223,8 @@ def _wait_for_state(api, entity_id: str, expected: str, timeout: float = 15.0) -
         if state == expected:
             return state
         time.sleep(0.5)
-    return state
+    raise AssertionError(f"{entity_id} nach {timeout:.0f} s {state!r} statt {expected!r}; "
+                         f"HA-Zustand {api.get_config().get('state')!r}")
 
 
 def _raw(api, entity_id: str) -> str | None:

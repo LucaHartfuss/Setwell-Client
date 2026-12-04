@@ -15,3 +15,10 @@ __pycache__/
 # Oeffentliche Vertrauensanker des Add-ons sind keine Geheimnisse
 !gateway/host/release-roots.pem
 !heizungsbruecke/src/smartheat_device/anker.pem
+
+# Zugangsdaten, HA-Speicher und Datenbanken nie versionieren
+secrets.yaml
+.storage/
+*.db
+*.sqlite
+*.sqlite3
