@@ -5,8 +5,9 @@ Lesecodes. Keine Anmeldung, kein Kontingent. Die Werte sind Messwerte fuer Anzei
 Plausibilitaetsgrenzen seines Eintrags ergibt kein Signal. Jeder Lesefehler (ein Register oder die Verbindung) laesst den
 ganzen Stand fallen: der Cache altert, bis die Abfrage wieder gelingt. Je Abfrage liest der Treiber seriell, eine
 Verbindung nach der anderen (der Leser baut sie je Aufruf auf und schliesst sie). Die Adresse steht nie in Log, Fehler
-oder Erkennung (S-12). Die Pruefung auf eine private IPv4-Adresse folgt mit dem Branch feat/wl-adresse; bis dahin prueft
-der Treiber nur Typ und Vorhandensein."""
+oder Erkennung (S-12). Der Treiber prueft die Adresse selbst (nur private IPv4, nicht das Netz des Gateways): beim Bau
+und erneut unmittelbar vor jeder Abfrage, auch wenn der Server sie schon geprueft hat. Eine unzulaessige Adresse
+fuehrt zu keinem Verbindungsversuch."""
 import logging
 import threading
 import time
@@ -16,6 +17,7 @@ from smartheat_core.binding import BindingDescription
 from smartheat_core.zahlen import ist_endliche_zahl
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, KIND_LOCAL, DriverError, erkennung_daten
 from smartheat_gateway.drivers.weishaupt_modbus import registers
+from smartheat_gateway.drivers.weishaupt_modbus.adresse import AdresseFehler, adresse_pruefen
 from smartheat_gateway.drivers.weishaupt_modbus.leser import ModbusFehler, lesen
 from smartheat_gateway.paths import Paths
 
@@ -36,8 +38,11 @@ def _check_parameter(parameter: dict) -> None:
     poll = parameter.get("poll_seconds")
     if poll is not None and (not ist_endliche_zahl(poll) or not MIN_POLL_SECONDS <= poll <= MAX_POLL_SECONDS):
         raise ValueError(f"poll_seconds muss zwischen {MIN_POLL_SECONDS:g} und {MAX_POLL_SECONDS:g} s liegen")
-    if "adresse" in parameter and (not isinstance(parameter["adresse"], str) or not parameter["adresse"]):
-        raise ValueError("adresse muss ein nicht leerer Text sein")
+    if "adresse" in parameter:
+        try:
+            adresse_pruefen(parameter["adresse"])
+        except AdresseFehler:
+            raise ValueError("adresse muss eine IPv4-Adresse im Heimnetz sein") from None  # nie mit dem Wert
     kreis = parameter.get("heizkreis")
     if kreis is not None and (isinstance(kreis, bool) or not isinstance(kreis, int) or kreis < 0):
         raise ValueError("heizkreis muss eine nicht negative ganze Zahl sein")
@@ -91,7 +96,12 @@ class WeishauptModbusDriver:
         if adresse is None:
             logger.warning("weishaupt_modbus: keine Adresse konfiguriert, keine Abfrage")
             raise DriverError("anlage_nicht_erreichbar")
-        belegt = [eintrag for eintrag in self._tabelle if eintrag.belegt]
+        try:  # unmittelbar vor jeder Verbindung, auch wenn der Bau die Adresse schon geprueft hat
+            adresse_pruefen(adresse)
+        except AdresseFehler as fehler:
+            logger.warning("weishaupt_modbus: Adresse nicht zulaessig (%s), keine Abfrage", fehler.code)
+            raise DriverError("anlage_nicht_erreichbar") from None
+        belegt =[eintrag for eintrag in self._tabelle if eintrag.belegt]
         if not belegt:
             logger.warning("weishaupt_modbus: kein belegter Registereintrag, keine Abfrage")
             raise DriverError("anlage_nicht_erreichbar")

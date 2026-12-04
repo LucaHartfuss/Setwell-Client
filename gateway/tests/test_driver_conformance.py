@@ -24,7 +24,7 @@ PARAMETER_BASIS = {"installation_id": INSTALLATION, "gateway_serial": GATEWAY, "
 PARAMETERS = {
     "simulation": [{"lever_set": lever_set} for lever_set in BINDINGS],
     "vicare_cloud": [{**PARAMETER_BASIS}],
-    "weishaupt_modbus": [{"adresse": "192.0.2.10", "heizkreis": 0, "lever_set": "weishaupt_wwp_basis"}],
+    "weishaupt_modbus": [{"adresse": "192.168.1.10", "heizkreis": 0, "lever_set": "weishaupt_wwp_basis"}],
 }
 # Nur-Lese-Treiber: haben keine Hebel und Hilfswerte und schreiben nie; ihre Hebel-, Schreib- und Pflicht-Rollen-Tests
 # stehen in test_weishaupt_driver.py. Alle anderen Konformitaetstests gelten auch fuer sie.
@@ -33,7 +33,8 @@ NUR_LESEN = {"weishaupt_modbus"}
 DRIVERS = {**REGISTRIERT, WeishauptModbusDriver.driver_id: WeishauptModbusDriver}
 LESE_TABELLE = (registers.Eintrag("outdoor_temp", FC_INPUT, 100, "u16", 0.1, "degC", 0.0, 90.0),)
 CASES = [(driver_id, parameter) for driver_id in DRIVERS for parameter in PARAMETERS[driver_id]]
-CASES_MIT_HEBELN = [fall for fall in CASES if fall[0] not in NUR_LESEN]
+CASES_REGISTRIERT = [fall for fall in CASES if fall[0] in REGISTRIERT]
+CASES_MIT_HEBELN =[fall for fall in CASES if fall[0] not in NUR_LESEN]
 
 
 @pytest.fixture

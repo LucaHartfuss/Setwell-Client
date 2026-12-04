@@ -11,7 +11,7 @@ from bindung_beispiele import BINDINGS
 from configs import konfiguration
 from fake_z2m import FakeZigbee2Mqtt
 from fakes import FakeBus
-from test_driver_conformance import CASES
+from test_driver_conformance import CASES_REGISTRIERT as CASES
 from test_host import _host
 
 from smartheat_core.binding import PlantBinding

@@ -305,6 +305,35 @@ def test_parameter_werden_auf_typ_und_bereich_geprueft(data_dir, clock, leser, p
         bau(data_dir, clock, leser, parameter=parameter)
 
 
+UNZULAESSIG = ("8.8.8.8", "wp.local", "127.0.0.1", "172.30.0.5")
+
+
+@pytest.mark.parametrize("adresse", UNZULAESSIG)
+def test_bau_lehnt_unzulaessige_adresse_ab_ohne_wert_und_ohne_verbindung(data_dir, clock, leser, adresse):
+    with pytest.raises(ValueError) as fehler:
+        bau(data_dir, clock, leser, parameter={"adresse": adresse, "heizkreis": 0})
+    assert adresse not in str(fehler.value) and leser.aufrufe == []
+
+
+@pytest.mark.parametrize("adresse", UNZULAESSIG)
+def test_jede_verbindung_prueft_die_adresse_erneut(data_dir, clock, leser, adresse, caplog):
+    """Auch eine nach dem Bau veraenderte Adresse fuehrt nie zu einem Verbindungsversuch, nicht ueber poll_once, die
+    Erkennung oder die Inventur; Grund und Log nennen den Wert nicht."""
+    instanz = bau(data_dir, clock, leser)
+    instanz._p["adresse"] = adresse
+    instanz.poll_once()
+    for aufruf in (instanz.erkennung, instanz.inventory_sample):
+        with pytest.raises(DriverError) as fehler:
+            aufruf()
+        assert fehler.value.grund == "anlage_nicht_erreichbar" and adresse not in str(fehler.value)
+    assert leser.aufrufe == [] and adresse not in caplog.text
+
+
+def test_zulaessige_adresse_wird_gelesen(data_dir, clock, leser):
+    bau(data_dir, clock, leser, parameter={"adresse": "192.168.1.10", "heizkreis": 0}).poll_once()
+    assert leser.aufrufe and {aufruf[0] for aufruf in leser.aufrufe} == {"192.168.1.10"}
+
+
 def test_takt_mindestens_30_s_auch_ohne_angabe(data_dir, clock, leser):
     assert bau(data_dir, clock, leser, parameter={"adresse": ADRESSE}).poll_seconds >= 30.0
 
