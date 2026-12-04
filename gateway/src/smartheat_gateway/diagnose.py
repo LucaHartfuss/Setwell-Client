@@ -6,7 +6,8 @@ keine Version. Zeigt den Zustand des Geraetekerns (wie die LED), die Seriennumme
 Uebernahme-Code gibt es am Gateway nicht: die Uebernahme laeuft ueber den Etikett-Code im Portal. Die Tabelle zeigt im Stand
 uebernommen die Zeile "uebernommen" und die Maske der Adresse des Kontos (`a***@e***.com`, nie die volle Adresse), solange
 das Geraet eine hat.
-Bei offener Anmeldung beim Hersteller (`anmeldung`) zeigt die Seite hinter der Sitzung den Abschnitt "Anmelden beim Hersteller"
+Bei offener Anmeldung beim Hersteller (`anmeldung`; ohne Quelle seit der Adresse im Ergebnis von begin, entfaellt mit dem
+Umbau der Seite) zeigt die Seite hinter der Sitzung den Abschnitt "Anmelden beim Hersteller"
 mit der Adresse als Link und als QR-Code (Inline-SVG; geheimer state; nur in dieser Antwort, nie im Zustand, in
 diagnostics oder im Log).
 Die festen Texte stehen in lokale_texte.json (de, en); Accept-Language waehlt nur zwischen den beiden (sonst en) und wird nie ausgegeben.
@@ -439,7 +440,8 @@ def start_server(
     Grenzen).
     Die Seite (ohne `nur_health`) verlangt `zugang`: ohne ihn gaebe es keine Anmeldung, und der Server wuerde nicht
     gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
-    nur in die Antwort der Seite hinter der Sitzung. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
+    nur in die Antwort der Seite hinter der Sitzung. Der Laufzeitstart uebergibt keine Quelle mehr (die Adresse geht mit
+    dem Ergebnis von begin hoch); der Parameter entfaellt mit dem Umbau der Seite. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
     fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link. `jetzt` ist die Uhr der Journal-Drossel
     (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im Test gefaelscht)."""
     if zugang is None and not nur_health:
@@ -571,7 +573,7 @@ def start_server(
             return lokale_texte.sprache_waehlen(self.headers.get("Accept-Language"))
 
         def _anmelde_url(self) -> str | None:
-            """Die offene Anmeldung beim Hersteller, nur fuer eine angemeldete Anfrage an die Seite (der Aufrufer prueft
+            """Ohne Quelle seit der Adresse im Ergebnis von begin (entfaellt mit dem Umbau der Seite). Die offene Anmeldung beim Hersteller, nur fuer eine angemeldete Anfrage an die Seite (der Aufrufer prueft
             die Sitzung); die Adresse traegt den geheimen state und steht nur in dieser Antwort, nie im Zustand, nie im Log."""
             if anmeldung is None or nur_health:
                 return None

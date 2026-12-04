@@ -229,7 +229,7 @@ def _anmeldeadresse_gueltig(adresse: object, state_hash: str, payload: dict) -> 
     """Positivliste fuer die Adresse zur Anmeldung beim Hersteller, bevor sie das Geraet verlaesst: genau die Adresse des
     Herstellers (https; http nur mit dem Testschalter, den oauth.iam_base() ebenfalls verlangt) samt Pfad, ohne Zugangsdaten,
     Port oder Fragment, jeder Parameter genau einmal mit den Werten der Anmeldung, einer Challenge von 43 Zeichen,
-    S256 und dem state, dessen SHA-256 der gemeldete Hash ist. Der Server stellt nur Adressen derselben Form zu."""
+    S256 und einem state von 43 URL-sicheren Zeichen (so erzeugt ihn das Geraet), dessen SHA-256 der gemeldete Hash ist. Der Server stellt nur Adressen derselben Form zu."""
     if (not isinstance(adresse, str) or len(adresse) > wire.AUTHORIZE_URL_MAX_ZEICHEN
             or not re.fullmatch(r"[\x21-\x7e]+", adresse) or "#" in adresse):
         return False
@@ -249,6 +249,7 @@ def _anmeldeadresse_gueltig(adresse: object, state_hash: str, payload: dict) -> 
             and werte["redirect_uri"] == payload.get("redirect_uri") and werte["scope"] == payload.get("scope")
             and re.fullmatch(r"[A-Za-z0-9_-]{43}", werte["code_challenge"]) is not None
             and werte["code_challenge_method"] == "S256"
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", werte["state"]) is not None
             and hashlib.sha256(werte["state"].encode()).hexdigest() == state_hash)
 
 

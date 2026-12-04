@@ -612,6 +612,9 @@ def _verstoesse():
     yield "response_type_token", _anmeldeadresse(response_type="token")
     ergebnis, state = _anmeldeadresse()
     yield "state_hash_passt_nicht", ({**ergebnis, "state_hash": "0" * 64}, state)
+    for name, falsch in (("state_42", "s" * 42), ("state_44", "s" * 44), ("state_unerlaubtes_zeichen", "s" * 42 + "+")):
+        adresse, _ = _anmeldeadresse(state=falsch)
+        yield name, ({**adresse, "state_hash": hashlib.sha256(falsch.encode()).hexdigest()}, falsch)  # Hash passt: nur die Form ist falsch
     yield "zu_lang", _anmeldeadresse(state="x" * 2100)
     yield "kein_text", ({"state_hash": ergebnis["state_hash"], "authorize_url": 7}, state)
     yield "fehlt", ({"state_hash": ergebnis["state_hash"]}, state)
