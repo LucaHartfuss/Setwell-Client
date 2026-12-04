@@ -567,22 +567,25 @@ def _anfrage_ohne_sitzung(port: int, path: str) -> tuple[int, bytes, http.client
 
 
 def test_a_client_that_resets_the_connection_leaves_no_traceback_but_a_real_error_does(capsys):
-    """Trennt oder setzt ein Client mitten in der Antwort zurueck (OSError), schreibt der Server keinen Traceback ins
-    Journal; ein anderer Fehler im Handler bleibt sichtbar (Gegenprobe)."""
+    """Trennt oder setzt ein Client mitten in der Antwort zurueck (ConnectionError, TimeoutError), schreibt der Server
+    keinen Traceback ins Journal; jeder andere Fehler im Handler, auch ein sonstiger OSError (Datei, Platte), bleibt
+    sichtbar (Gegenprobe)."""
     server = start_server(0, lambda: SNAPSHOT, zugang=ZUGANG)
     try:
-        for fehler in (ConnectionResetError("weg"), BrokenPipeError("weg"), TimeoutError("zu lang")):
+        for fehler in (ConnectionResetError("weg"), BrokenPipeError("weg"), ConnectionAbortedError("Budget"),
+                       TimeoutError("zu lang")):
             try:
                 raise fehler
             except OSError:
                 server.handle_error(None, ("192.168.2.5", 40000))
         assert capsys.readouterr().err == ""
-        try:
-            raise ValueError("echter Fehler")
-        except ValueError:
-            server.handle_error(None, ("192.168.2.5", 40000))
-        fehler = capsys.readouterr().err
-        assert "Traceback" in fehler and "echter Fehler" in fehler
+        for fehler in (ValueError("echter Fehler"), PermissionError("kein Zugriff"), OSError(28, "Platte voll")):
+            try:
+                raise fehler
+            except Exception:
+                server.handle_error(None, ("192.168.2.5", 40000))
+            ausgabe = capsys.readouterr().err
+            assert "Traceback" in ausgabe and str(fehler) in ausgabe
     finally:
         server.shutdown()
         server.server_close()
