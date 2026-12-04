@@ -12,6 +12,7 @@ from smartheat_core import dateien
 from smartheat_host import wlan
 from smartheat_host.wlan_funk import (
     NFT_HOTSPOT_DATEI,
+    STATION_ABFRAGE_FRIST_S,
     FunkAnbindung,
     Kindprozess,
     SchliessenOffen,
@@ -87,6 +88,7 @@ class LaeuferAttrappe:
                                    verlauf=verlauf)
         self.gestartet = []
         self.ausnahme = None
+        self.fristen = {}  # argv-Tuple -> zuletzt uebergebene Frist
 
     def antwort_setzen(self, *argv, rc=0, ausgabe=""):
         self.antworten[argv] = (rc, ausgabe)
@@ -94,6 +96,7 @@ class LaeuferAttrappe:
     def ausfuehren(self, argv, frist_s):
         self.aufrufe.append(list(argv))
         self.verlauf.append(("ausfuehren", *argv))
+        self.fristen[tuple(argv)] = frist_s
         if self.ausnahme is not None:
             raise self.ausnahme
         antwort = self.antworten.get(tuple(argv), (0, ""))
@@ -1114,7 +1117,8 @@ BSS aa:bb:cc:dd:ee:06(on wlan0)
 
 
 STATION_ABFRAGE = ("iw", "dev", "wlan0", "station", "dump")
-STATION_AUSGABE = "Station aa:bb:cc:dd:ee:ff (on wlan0)\n\tinactive time:\t120 ms\n\tconnected time:\t30 seconds\n"
+STATION_AUSGABE = ("Station aa:bb:cc:dd:ee:ff (on wlan0)\n\tinactive time:\t120 ms\n\tauthorized:\tyes\n"
+                   "\tconnected time:\t30 seconds\n")
 
 
 def test_hotspot_clients_ist_wahr_mit_einer_angemeldeten_station(funk, laeufer):
@@ -1138,6 +1142,46 @@ def test_hotspot_clients_ist_falsch_bei_fehler_der_abfrage(funk, laeufer):
     laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=STATION_AUSGABE)
     laeufer.ausnahme = TimeoutError("zu langsam")
     assert funk.hotspot_clients() is False
+
+
+def test_hotspot_clients_zaehlt_nur_autorisierte_stationen(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe="Station aa:bb:cc:dd:ee:01 (on wlan0)\n\tauthorized:\tno\n")
+    assert funk.hotspot_clients() is False  # nur assoziiert, Handshake nicht bestanden
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe="Station aa:bb:cc:dd:ee:01 (on wlan0)\n\tinactive time:\t5 ms\n")
+    assert funk.hotspot_clients() is False  # Zeile fehlt = nein
+
+
+def test_hotspot_clients_ist_wahr_mit_einem_autorisierten_unter_zwei_stationen(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=(
+        "Station aa:bb:cc:dd:ee:01 (on wlan0)\n\tauthorized:\tno\n"
+        "Station aa:bb:cc:dd:ee:02 (on wlan0)\n\tauthorized: yes\n"))
+    assert funk.hotspot_clients() is True
+
+
+def test_hotspot_clients_ordnet_authorized_dem_eigenen_block_zu(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=(
+        "Station aa:bb:cc:dd:ee:01 (on wlan0)\n\tauthorized:\tno\n"
+        "Station aa:bb:cc:dd:ee:02 (on wlan0)\n\tauthenticated:\tyes\n"))
+    assert funk.hotspot_clients() is False
+
+
+def test_hotspot_clients_hat_eine_kurze_eigene_frist(funk, laeufer):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.antwort_setzen(*STATION_ABFRAGE, ausgabe=STATION_AUSGABE)
+    funk.hotspot_clients()
+    assert laeufer.fristen[STATION_ABFRAGE] == STATION_ABFRAGE_FRIST_S <= 3.0
+
+
+def test_hotspot_clients_loggt_den_ausnahmetyp_ohne_mac_und_ssid(funk, laeufer, caplog):
+    funk.hotspot_oeffnen(WERK_SSID, PMK)
+    laeufer.ausnahme = TimeoutError("zu langsam aa:bb:cc:dd:ee:ff")
+    with caplog.at_level(logging.WARNING):
+        assert funk.hotspot_clients() is False
+    assert "TimeoutError" in caplog.text
+    assert "aa:bb:cc" not in caplog.text and WERK_SSID not in caplog.text
 
 
 def test_hotspot_clients_fragt_ohne_offenen_hotspot_nicht(funk, laeufer):

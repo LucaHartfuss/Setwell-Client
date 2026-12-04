@@ -177,11 +177,7 @@ class Dienst:
         das Fenster endet dann nach der Uhr."""
         if not (self._funk.hotspot_offen and self._funk.hotspot_lebt()):
             return False
-        try:
-            return self._funk.hotspot_clients() is True
-        except OSError as fehler:
-            log.warning("Hotspot-Clients nicht lesbar: %s", type(fehler).__name__)
-            return False
+        return self._funk.hotspot_clients() is True  # die Funk-Anbindung faengt und loggt Fehler der Abfrage selbst
 
     def _oeffnen(self) -> None:
         if self._funk.hotspot_offen and self._funk.hotspot_lebt():

@@ -222,14 +222,6 @@ def test_ohne_angemeldetes_geraet_schliesst_das_fenster_nach_der_uhr(welt):
     assert not welt.funk.offen
 
 
-def test_scheitert_die_abfrage_der_clients_schliesst_das_fenster_nach_der_uhr(welt):
-    profil_fenster_am_ende(welt)
-    welt.funk.clients = True
-    welt.funk.clients_fehler = OSError("iw")
-    welt.weiter(30)
-    assert not welt.funk.offen
-
-
 def test_die_clients_werden_nur_bei_offenem_hotspot_abgefragt(welt):
     welt.funk.clients_fehler = AssertionError("keine Abfrage ohne Hotspot")
     welt.dienst.takt()
