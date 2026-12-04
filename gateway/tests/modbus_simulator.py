@@ -8,8 +8,9 @@ kann, dass nie ein Schreibcode ankam.
 
 Fehler sind je Anfrage schaltbar (`fehler(art, wert, anzahl=...)`): Ausnahmecode, Verbindungsabbruch ohne Antwort,
 abgeschnittene oder um ein Register zu kurze Antwort, falsche Transaktions- oder Unit-ID, gestueckeltes Senden,
-Verzoegerung. Gedacht fuer die Leser-Tests; ohne Aenderung auch fuer Labor- und E2E-Laeufe nutzbar. Die Registerbelegung
-eines Geraets gehoert nicht hierher, sie kommt als Tabelle vom Aufrufer."""
+Verzoegerung. Gedacht als In-Prozess-Pruefkoerper fuer die Leser-Tests auf demselben Host (Loopback, freier Port). Fuer
+Labor- oder E2E-Laeufe waere ein waehlbarer Host und Port sowie ein Start als eigener Prozess noetig; beides gibt es
+bisher nicht. Die Registerbelegung eines Geraets gehoert nicht hierher, sie kommt als Tabelle vom Aufrufer."""
 import contextlib
 import socket
 import socketserver
@@ -22,10 +23,10 @@ FEHLERARTEN = frozenset({
     "ausnahme",       # wert = Ausnahmecode (Standard 2) statt der Werte
     "abbruch",        # Verbindung ohne Antwort schliessen
     "abgeschnitten",  # Kopf und halbe Daten senden, dann schliessen
-    "kurz",           # stimmige Antwort mit einem Register zu wenig
+    "kurz",           # stimmige Antwort mit einem Register zu wenig (bei einem Register: keines)
     "transaktion",    # falsche Transaktions-ID
     "unit",           # falsche Unit-ID
-    "stuecke",        # richtige Antwort in Stuecken von wert Byte (Standard 1)
+    "stuecke",        # richtige Antwort in Stuecken von wert Byte (Standard 1), 20 ms Pause dazwischen
     "verzoegerung",   # wert Sekunden warten, dann richtig antworten
 })
 _KOPF = struct.Struct(">HHHB")
@@ -58,12 +59,23 @@ class ModbusSimulator:
         """Schaltet einen Fehler ein; er gilt fuer die naechsten `anzahl` Anfragen, ohne Angabe bis zum Zuruecksetzen."""
         if art not in FEHLERARTEN:
             raise ValueError(f"unbekannte Fehlerart: {art}")
+        if art == "ausnahme" and wert is not None and not (isinstance(wert, int) and 1 <= wert <= 255):
+            raise ValueError("Ausnahmecode muss 1 bis 255 sein")
+        if art == "stuecke" and wert is not None and not (isinstance(wert, int) and wert >= 1):
+            raise ValueError("Stueckgroesse muss mindestens 1 sein")
+        if art == "verzoegerung" and not (isinstance(wert, int | float) and wert >= 0):
+            raise ValueError("Verzoegerung braucht Sekunden >= 0")
         with self._lock:
             self._fehler = (art, wert, anzahl)
 
     def fehler_zuruecksetzen(self) -> None:
         with self._lock:
             self._fehler = None
+
+    def handler_threads(self) -> list[threading.Thread]:
+        """Threads der gerade bedienten Verbindungen (zum Nachweis, dass nach dem Stoppen keiner haengt)."""
+        with self._lock:
+            return list(self._handler)
 
     @property
     def laeuft(self) -> bool:
@@ -93,10 +105,12 @@ class ModbusSimulator:
             handler = list(self._handler)
         for conn in offene:
             _schliessen(conn)
-        for thread in handler:
-            thread.join(timeout=2)
-        if self._thread is not None:
-            self._thread.join(timeout=2)
+        for thread in [*handler, self._thread]:
+            if thread is not None:
+                thread.join(timeout=2)
+        haengend = [t for t in [*handler, self._thread] if t is not None and t.is_alive()]
+        if haengend:
+            raise RuntimeError(f"{len(haengend)} Thread(s) des Simulators haengen nach dem Stoppen")
 
     # Bedienung -------------------------------------------------------------------------------------------------
     def _genau(self, conn: socket.socket, n: int) -> bytes | None:
@@ -129,6 +143,7 @@ class ModbusSimulator:
             self._verbindungen.add(conn)
             self._handler.add(threading.current_thread())
         conn.settimeout(0.2)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # gestueckelte Antworten kommen wirklich getrennt an
         try:
             while True:
                 kopf = self._genau(conn, _KOPF.size)
@@ -149,14 +164,17 @@ class ModbusSimulator:
             _schliessen(conn)
             with self._lock:
                 self._verbindungen.discard(conn)
+                self._handler.discard(threading.current_thread())
 
     def _lesewerte(self, unit: int, fc: int, pdu: bytes) -> list[int] | int:
         """Werte der Anfrage oder der Ausnahmecode."""
         if len(pdu) != 5:
             return 3
         start, anzahl = _ANFRAGE_DATEN.unpack(pdu[1:])
-        if not 1 <= anzahl <= _MAX_REGISTER or start + anzahl > 65536:
+        if not 1 <= anzahl <= _MAX_REGISTER:
             return 3
+        if start + anzahl > 65536:
+            return 2
         werte = [self.tabelle.get((unit, fc, r)) for r in range(start, start + anzahl)]
         if any(w is None for w in werte):
             return 2
@@ -177,7 +195,7 @@ class ModbusSimulator:
         if isinstance(ergebnis, int):
             antwort_pdu = bytes([fc | 0x80, ergebnis])
         else:
-            if art == "kurz" and len(ergebnis) > 1:
+            if art == "kurz":
                 ergebnis = ergebnis[:-1]
             daten = struct.pack(f">{len(ergebnis)}H", *ergebnis)
             antwort_pdu = bytes([fc, len(daten)]) + daten
@@ -194,7 +212,7 @@ class ModbusSimulator:
                 groesse = max(1, int(wert or 1))
                 for i in range(0, len(antwort), groesse):
                     conn.sendall(antwort[i:i + groesse])
-                    if self._stopp.wait(0.01):
+                    if self._stopp.wait(0.02):
                         return False
                 return True
             conn.sendall(antwort)
