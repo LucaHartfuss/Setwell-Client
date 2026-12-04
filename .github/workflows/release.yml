@@ -22,6 +22,8 @@ env:
   REGISTRY: ghcr.io/lucahartfuss
   # syft fuer das CycloneDX-SBOM: Digest gepinnt, derselbe wie in gateway/release/release_lokal.sh (ein Test haelt beide gleich).
   SYFT_IMAGE: anchore/syft:v1.55.0@sha256:4cc92b64ca74ffca4c94d4c8fcc01f217731375300be14d0b6eeb2e82eaa110a
+  # SBOM-Generator von buildx (SPDX-Attestierung): per Digest gepinnt statt stable-1, derselbe wie in release_lokal.sh.
+  SBOM_GENERATOR: docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
 jobs:
   ci:
     # Volle Stufe (Docker, Real-HA-Container-Tests); der Push-Lauf faehrt nur die Standardstufe.
@@ -134,12 +136,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/meta"
           for paar in aarch64:linux/arm64 amd64:linux/amd64; do
             arch="${paar%%:*}"
-            docker buildx build --platform "${paar#*:}" --sbom=true "${push[@]}" \
+            docker buildx build --platform "${paar#*:}" --attest "type=sbom,generator=$SBOM_GENERATOR" "${push[@]}" \
               --metadata-file "$RUNNER_TEMP/meta/$arch.json" \
               --build-arg BUILD_VERSION="$VERSION" --build-arg BUILD_ARCH="$arch" \
               --tag "$REGISTRY/$arch-heizungsbruecke:$VERSION" heizungsbruecke
           done
-      # CycloneDX-SBOM (SG-16) des gepushten Digests je Architektur; --sbom=true oben haengt SPDX als Attestierung an.
+      # CycloneDX-SBOM (SG-16) des gepushten Digests je Architektur; --attest type=sbom oben haengt SPDX als Attestierung an.
       - name: CycloneDX-SBOM der gepushten Images
         if: steps.ver.outputs.dryrun == 'false'
         env:
