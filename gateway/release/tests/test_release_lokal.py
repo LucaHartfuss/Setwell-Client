@@ -42,6 +42,12 @@ from pathlib import Path
 sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
 from oci_helper import make_oci_archive
 logs = Path(os.environ["ATTRAPPE_LOGS"])
+if sys.argv[1:3] == ["buildx", "version"]:  # Werkzeug-Versionen fuer den Cache-Schluessel: nicht protokolliert
+    print(os.environ.get("ATTRAPPE_BUILDX_VERSION", "github.com/docker/buildx v0.0.0"))
+    sys.exit(0)
+if sys.argv[1:2] == ["version"]:
+    print(os.environ.get("ATTRAPPE_DOCKER_VERSION", "0.0.0"))
+    sys.exit(0)
 with (logs / "docker.log").open("a") as protokoll:
     protokoll.write(json.dumps(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
@@ -172,6 +178,7 @@ def werk(tmp_path, echte_kette_vorlage):
     werk.repo, werk.bin, werk.logs, werk.kette, werk.erlaubt, werk.fremd = repo, bin_dir, logs, kette, erlaubt, fremd
     werk.ablage, werk.test_kette = ablage, test_kette
     werk.aus = tmp_path / "labor-aus"
+    werk.cache = tmp_path / "cache"
     return werk
 
 
@@ -195,7 +202,7 @@ def _lauf(werk, *args, version=VERSION, umgebung=None, ohne_system=True, art="fu
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
            "PATH": f"{werk.bin}:{os.environ['PATH']}", "ATTRAPPE_LOGS": str(werk.logs), "PYTHON": sys.executable,
            "TMPDIR": str(werk.bin.parent), "ATTRAPPE_LOG": str(werk.logs / "rauc.log"),
-           "ATTRAPPE_OPENSSL_ECHT": OPENSSL_ECHT,
+           "ATTRAPPE_OPENSSL_ECHT": OPENSSL_ECHT, "SHG_RELEASE_CACHE": str(werk.cache),
            "ATTRAPPE_IMAGE": json.dumps({rauc_bundle.IMAGE_VERSION_PY: f'GATEWAY_VERSION = "{VERSION}"\n',
                                          rauc_bundle.IMAGE_VERSION_DATEI: f"{VERSION}\n"})}
     env.pop("SHG_BUNDLE_ZIEL", None)
@@ -1554,3 +1561,134 @@ def test_ohne_anker_ist_der_build_kontext_der_checkout(werk_anker):
     assert Path(kontext["kontext"]) == werk.repo
     assert kontext["datei"] == str(werk.repo / "gateway" / "Dockerfile")
     assert kontext["anker"] == werk.paket_text
+
+
+# Release-Cache: OCI-Archiv und CycloneDX-SBOM werden bei gleichem Schluessel aus dem Cache geholt; Pruefung, Signatur und
+# Bundle laufen immer neu.
+
+def _aufrufe(werk, art: str) -> int:
+    """Anzahl der docker-Aufrufe: `buildx` (Bau) oder `run` (syft)."""
+    return sum(1 for zeile in _log(werk, "docker.log") if zeile[0] == art)
+
+
+def _probe_argumente(werk, *zusatz):
+    return ("--probe", "--schluessel", str(werk.test_kette / "release.key"), "--zertifikat", str(werk.test_kette / "release.crt"),
+            "--roots", str(werk.test_kette / "root.crt"), "--aus", str(werk.aus), *zusatz)
+
+
+def _noch_einmal(werk, **kwargs):
+    """Zweiter Lauf: der Arbeitsordner des ersten ist weg (er bleibt sonst stehen und das Skript lehnt ihn ab)."""
+    shutil.rmtree(werk.aus)
+    return _probe(werk, **kwargs)
+
+
+def _eintraege(werk, schritt: str) -> list[Path]:
+    return sorted(p for p in (werk.cache / schritt).iterdir() if not p.name.startswith("."))
+
+
+def test_zweiter_lauf_holt_archiv_und_sbom_aus_dem_cache(werk):
+    erster = _probe(werk)
+    assert erster.returncode == 0, erster.stderr
+    assert "aus Cache" not in erster.stderr
+    sbom = (werk.aus / f"gateway-{VERSION}.cdx.json").read_text()
+    signatur = (werk.aus / VERSION / "manifest.json.sig").read_bytes()
+    zweiter = _noch_einmal(werk)
+    assert zweiter.returncode == 0, zweiter.stderr
+    assert (_aufrufe(werk, "buildx"), _aufrufe(werk, "run")) == (1, 1)
+    assert "aus Cache: oci-archiv" in zweiter.stderr and "aus Cache: sbom" in zweiter.stderr
+    assert (werk.aus / f"gateway-{VERSION}.cdx.json").read_text() == sbom
+    assert (werk.aus / VERSION / "manifest.json.sig").read_bytes() != signatur  # frisch signiert, nie aus dem Cache
+    assert _pruefen(werk, werk.aus / VERSION, werk.test_kette) == 0
+    for schritt in ("oci-archiv", "sbom"):
+        (eintrag,) = _eintraege(werk, schritt)
+        assert sorted(p.name for p in eintrag.iterdir()) == ["datei", "meta.json"]
+    assert sorted(p.name for p in werk.cache.iterdir()) == ["oci-archiv", "sbom"]
+    assert stat.S_IMODE(werk.cache.stat().st_mode) == 0o700
+
+
+def test_neuer_commit_baut_neu(werk):
+    assert _probe(werk).returncode == 0
+    _git(werk.repo, "commit", "-q", "--allow-empty", "-m", "Weiter")
+    ergebnis = _noch_einmal(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 2  # das SBOM haengt am Archivinhalt: die Attrappe baut dasselbe Archiv
+    assert "aus Cache: oci-archiv" not in ergebnis.stderr
+
+
+def test_geaenderte_unversionierte_datei_baut_neu(werk):
+    (werk.repo / "Nachtrag.txt").write_text("a\n")
+    assert _probe(werk).returncode == 0
+    (werk.repo / "Nachtrag.txt").write_text("b\n")
+    assert _noch_einmal(werk).returncode == 0
+    assert _aufrufe(werk, "buildx") == 2
+    assert _noch_einmal(werk).returncode == 0  # unveraendert: Treffer
+    assert _aufrufe(werk, "buildx") == 2
+
+
+@pytest.mark.parametrize("variable", ["ATTRAPPE_BUILDX_VERSION", "ATTRAPPE_DOCKER_VERSION"])
+def test_andere_werkzeug_version_baut_neu(werk, variable):
+    assert _probe(werk).returncode == 0
+    ergebnis = _noch_einmal(werk, umgebung={variable: "99.0.1"})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 2
+
+
+def test_manipuliertes_archiv_im_cache_wird_verworfen(werk):
+    assert _probe(werk).returncode == 0
+    (eintrag,) = _eintraege(werk, "oci-archiv")
+    with (eintrag / "datei").open("ab") as datei:
+        datei.write(b"MANIPULIERT")
+    ergebnis = _noch_einmal(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 2
+    assert "verworfen" in ergebnis.stderr
+    assert b"MANIPULIERT" not in (werk.aus / VERSION / "gateway-image.oci.tar").read_bytes()
+    assert b"MANIPULIERT" not in (werk.aus / "image.oci.tar").read_bytes()
+
+
+def test_manipuliertes_sbom_im_cache_wird_verworfen(werk):
+    assert _probe(werk).returncode == 0
+    (eintrag,) = _eintraege(werk, "sbom")
+    (eintrag / "datei").write_text(json.dumps(dict(bomFormat="CycloneDX", manipuliert=True)))
+    ergebnis = _noch_einmal(werk)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert (_aufrufe(werk, "buildx"), _aufrufe(werk, "run")) == (1, 2)
+    assert "verworfen" in ergebnis.stderr
+    assert "manipuliert" not in (werk.aus / f"gateway-{VERSION}.cdx.json").read_text()
+
+
+def test_ohne_cache_liest_und_schreibt_nichts(werk):
+    argumente = _probe_argumente(werk, "--ohne-cache")
+    assert _lauf(werk, *argumente).returncode == 0
+    shutil.rmtree(werk.aus)
+    ergebnis = _lauf(werk, *argumente)
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert (_aufrufe(werk, "buildx"), _aufrufe(werk, "run")) == (2, 2)
+    assert not werk.cache.exists()
+
+
+def test_ohne_cache_ignoriert_einen_vorhandenen_cache(werk):
+    assert _probe(werk).returncode == 0
+    shutil.rmtree(werk.aus)
+    ergebnis = _lauf(werk, *_probe_argumente(werk, "--ohne-cache"))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _aufrufe(werk, "buildx") == 2
+    assert "aus Cache" not in ergebnis.stderr
+
+
+def test_cache_ort_im_repo_wird_abgelehnt(werk):
+    ergebnis = _probe(werk, umgebung={"SHG_RELEASE_CACHE": str(werk.repo / "cache")})
+    assert ergebnis.returncode == 1
+    assert "Repo" in ergebnis.stderr
+    assert _log(werk, "docker.log") == []
+    assert not (werk.repo / "cache").exists()
+
+
+def test_abbruch_nach_dem_bau_haelt_das_archiv_im_cache(werk):
+    erster = _probe(werk, umgebung={"ATTRAPPE_SYFT_FEHLER": "1"})
+    assert erster.returncode != 0
+    assert len(_eintraege(werk, "oci-archiv")) == 1
+    zweiter = _probe(werk)
+    assert zweiter.returncode == 0, zweiter.stderr
+    assert _aufrufe(werk, "buildx") == 1
+    assert "aus Cache: oci-archiv" in zweiter.stderr
