@@ -793,6 +793,41 @@ def test_verbinden_haengt_connect_bis_zum_deckel_stellt_er_her_und_meldet_netz_f
     assert not profil(pfade).exists()
 
 
+def test_nach_abgelaufenem_versuch_startet_der_naechste_mit_frischer_frist(laeufer, pfade):
+    zeit = Zeit()
+    antwort = laeufer.ausfuehren
+
+    def langsam(argv, frist_s):
+        rc_ausgabe = antwort(argv, frist_s)
+        zeit.jetzt += frist_s
+        return rc_ausgabe
+
+    laeufer.ausfuehren = langsam
+    funk = FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, **pfade)
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
+    laeufer.ausfuehren = antwort  # jetzt schnell
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
+
+
+def test_verbinden_connect_timeout_bei_genug_restzeit_bleibt_funk_fehler(laeufer, pfade):
+    zeit = Zeit()
+    antwort = laeufer.ausfuehren
+
+    def haengend(argv, frist_s):
+        if argv[3:4] == ["connect"]:
+            raise TimeoutError("Befehl nicht rechtzeitig fertig")  # Restzeit >= 30 s: eigene Frist, kein Deckel
+        return antwort(argv, frist_s)
+
+    laeufer.ausfuehren = haengend
+    funk = FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, **pfade)
+    with pytest.raises(OSError, match="Verbindungsversuch nicht moeglich"):
+        funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() is None
+    assert not profil(pfade).exists()
+
+
 def test_verbinden_ohne_adresse_bis_zur_frist_scheitert_und_stellt_her(funk, laeufer, pfade):
     laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
     funk.verbinden(SSID, PASSWORT)
