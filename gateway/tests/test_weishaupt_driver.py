@@ -1,6 +1,8 @@
 """Treiber `weishaupt_modbus`: nur Lesen ueber den Modbus-Leser; Cache und Altersgrenze wie bei den Cloud-Treibern,
 Wert ausserhalb der Plausibilitaet = kein Signal, jeder Schreibversuch scheitert, der Leser sieht nur die Lesecodes."""
 import logging
+import threading
+import time
 
 import pytest
 from modbus_simulator import ModbusSimulator
@@ -93,6 +95,11 @@ def test_mitgelieferte_belegung_ist_vorlaeufig_und_liefert_kein_signal(data_dir,
     instanz = WeishauptModbusDriver({"adresse": ADRESSE, "heizkreis": 0}, Paths(data_dir), clock=clock, leser=leser)
     instanz.poll_once()
     assert instanz.signals() == {} and leser.aufrufe == []
+    with pytest.raises(ValueError, match="veraltet"):  # kein belegter Eintrag: nie ein frischer Cache
+        instanz.read_signal("outdoor_temp")
+    with pytest.raises(DriverError) as fehler:  # und die Erkennung meldet keine Verbindung als gelungen
+        instanz.erkennung()
+    assert fehler.value.grund == "anlage_nicht_erreichbar" and leser.aufrufe == []
 
 
 def test_ein_eintrag_mit_schreibcode_ist_nicht_darstellbar():
@@ -167,14 +174,91 @@ def test_jeder_schreibweg_scheitert_und_beruehrt_das_geraet_nicht(treiber, leser
     for aufruf in (lambda: treiber.write("room_setpoint", 20.0), lambda: treiber.write_group({"curve": 1.0}),
                    treiber.prepare, lambda: treiber.restore_aux({"mode_select": "normal"}),
                    lambda: treiber.restore_aux({}, {"curve": 1.0})):
-        with pytest.raises(DriverError) as fehler:
+        with pytest.raises(RuntimeError, match="^Der Treiber kann nur lesen$") as fehler:
             aufruf()
-        assert fehler.value.grund in DRIVER_ERROR_TEXTE
+        assert type(fehler.value) is RuntimeError
     assert treiber.physical_writes == 0 and len(leser.aufrufe) == vorher
     assert treiber.has("room_setpoint") is False and treiber.needs_preparation() is False
     assert treiber.is_prepared() is False and treiber.read_aux() == {}
     assert treiber.aux_zulaessig("mode_select", "normal") is False and treiber.limits("curve") is None
     assert treiber.read_or("curve", 1.5) == 1.5
+
+
+def test_ohne_adresse_loggt_festen_text_ohne_wert(data_dir, clock, leser, caplog):
+    instanz = bau(data_dir, clock, leser, parameter={"heizkreis": 0})
+    with caplog.at_level(logging.WARNING):
+        instanz.poll_once()
+    assert [satz.getMessage() for satz in caplog.records] == ["weishaupt_modbus: keine Adresse konfiguriert, keine Abfrage"]
+    assert leser.aufrufe == [] and instanz.signals() == {}
+
+
+def test_unerwarteter_fehler_in_der_schleife_beendet_den_thread_nicht(data_dir, clock):
+    erster, zweiter = threading.Event(), threading.Event()
+    stand = {"n": 0}
+
+    def leser(host, port, unit_id, funktion, start, anzahl, *, frist_s):
+        stand["n"] += 1
+        if stand["n"] == 1:
+            erster.set()
+            raise RuntimeError("unerwartet")
+        zweiter.set()
+        return (100,) * anzahl
+
+    instanz = bau(data_dir, clock, leser, tabelle=TABELLE[:1])
+    instanz.poll_seconds = 0.01
+    instanz.start()
+    try:
+        assert erster.wait(5) and zweiter.wait(5)  # der Takt nach dem Fehler liest wieder
+        assert instanz._thread.is_alive()
+    finally:
+        instanz.stop()
+        instanz._thread.join(5)
+
+
+def _poll_threads() -> list:
+    return [t for t in threading.enumerate() if t.name == "weishaupt-poll" and t.is_alive()]
+
+
+def test_start_stop_beendet_den_thread_und_startet_nur_einen(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)
+    instanz.poll_seconds = 0.01
+    vorher = len(_poll_threads())
+    instanz.start()
+    instanz.start()  # doppelter Start: kein zweiter Thread
+    thread = instanz._thread
+    assert len(_poll_threads()) == vorher + 1
+    instanz.stop()
+    thread.join(5)
+    assert not thread.is_alive() and len(_poll_threads()) == vorher
+
+
+def test_start_fragt_nicht_selbst_vor_dem_ersten_takt(data_dir, clock, leser):
+    instanz = bau(data_dir, clock, leser)  # POLL 30 s: der erste Takt kommt in der Testzeit nie
+    instanz.start()
+    instanz.stop()
+    instanz._thread.join(5)
+    assert leser.aufrufe == []
+
+
+def test_abfragen_zweier_instanzen_laufen_nie_gleichzeitig(data_dir, clock):
+    laufend, hoechst, schloss = [0], [0], threading.Lock()
+
+    def leser(host, port, unit_id, funktion, start, anzahl, *, frist_s):
+        with schloss:
+            laufend[0] += 1
+            hoechst[0] = max(hoechst[0], laufend[0])
+        time.sleep(0.01)
+        with schloss:
+            laufend[0] -= 1
+        return (100,) * anzahl
+
+    instanzen = [bau(data_dir, clock, leser, tabelle=TABELLE[:2]) for _ in range(2)]
+    threads = [threading.Thread(target=i.erkennung) for i in instanzen]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert hoechst[0] == 1
 
 
 def test_erkennung_liest_nur_und_haelt_den_vertrag_ohne_adresse(treiber, leser):

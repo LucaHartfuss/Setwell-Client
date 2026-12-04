@@ -10,6 +10,8 @@ from smartheat_device import wire
 from smartheat_device.nachrichten import Vertragsfehler
 from smartheat_gateway.drivers.base import LEVER_ROLES
 from smartheat_gateway.drivers.registry import DRIVERS, create
+from smartheat_gateway.drivers.weishaupt_modbus import registers
+from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_INPUT
 from smartheat_gateway.paths import Paths
 from smartheat_runtime.roles import REQUIRED_ROLES_BY_LEVER_SET
 
@@ -20,9 +22,14 @@ PARAMETER_BASIS = {"installation_id": INSTALLATION, "gateway_serial": GATEWAY, "
 PARAMETERS = {
     "simulation": [{"lever_set": lever_set} for lever_set in BINDINGS],
     "vicare_cloud": [{**PARAMETER_BASIS}],
-    "weishaupt_modbus": [],  # Nur-Lese-Treiber ohne Hebel und Hilfswerte: eigene Tests in test_weishaupt_driver.py
+    "weishaupt_modbus": [{"adresse": "192.0.2.10", "heizkreis": 0, "lever_set": "weishaupt_wwp_basis"}],
 }
+# Nur-Lese-Treiber: haben keine Hebel und Hilfswerte und schreiben nie; ihre Hebel-, Schreib- und Pflicht-Rollen-Tests
+# stehen in test_weishaupt_driver.py. Alle anderen Konformitaetstests gelten auch fuer sie.
+NUR_LESEN = {"weishaupt_modbus"}
+LESE_TABELLE = (registers.Eintrag("outdoor_temp", FC_INPUT, 100, "u16", 0.1, "degC", 0.0, 90.0),)
 CASES = [(driver_id, parameter) for driver_id in DRIVERS for parameter in PARAMETERS[driver_id]]
+CASES_MIT_HEBELN = [fall for fall in CASES if fall[0] not in NUR_LESEN]
 
 
 @pytest.fixture
@@ -35,8 +42,12 @@ def driver(request, data_dir, clock, monkeypatch):
         monkeypatch.setenv("SHG_TEST_ENDPOINTS", "1")
         monkeypatch.setenv("SHG_VICARE_IAM_BASE", base)
         monkeypatch.setenv("SHG_VICARE_API_BASE", base)
+    extra = {}
+    if driver_id in NUR_LESEN:  # ohne Netz: der Leser liefert 20,0 Grad
+        extra = {"leser": lambda host, port, unit_id, funktion, start, anzahl, *, frist_s: (200,) * anzahl,
+                 "tabelle": LESE_TABELLE}
     instance = create(driver_id, parameter, Paths(data_dir), clock=clock, writer=True,
-                      description=BINDINGS[parameter["lever_set"]])
+                      description=BINDINGS[parameter["lever_set"]], **extra)
     if server is not None:
         instance.login_begin({"phase": "begin", "driver_id": driver_id, **ANMELDE_PARAMETER})
         instance.login_finish({"phase": "finish", "driver_id": driver_id, "code": GOOD_CODE})
@@ -60,7 +71,7 @@ def test_binding_description_is_the_one_of_the_configuration(driver):
     assert driver.description.lever_set.id in type(driver).LEVER_SETS
 
 
-@pytest.mark.parametrize("driver", CASES, indirect=True)
+@pytest.mark.parametrize("driver", CASES_MIT_HEBELN, indirect=True)
 def test_levers_read_write_and_aux(driver):
     for lever in driver.description.lever_set.levers:
         assert driver.has(lever)
@@ -73,7 +84,7 @@ def test_levers_read_write_and_aux(driver):
     driver.restore_aux(aux)
 
 
-@pytest.mark.parametrize("driver", CASES, indirect=True)
+@pytest.mark.parametrize("driver", CASES_MIT_HEBELN, indirect=True)
 def test_signals_cover_the_required_roles_except_the_room(driver):
     required = set(REQUIRED_ROLES_BY_LEVER_SET[driver.description.lever_set.id]) - {"room_actual", "room_target"}
     assert required <= set(driver.signals())

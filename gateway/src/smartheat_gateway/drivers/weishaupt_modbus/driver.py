@@ -1,11 +1,12 @@
 """Treiber `weishaupt_modbus`: Weishaupt-Waermepumpe lokal ueber Modbus TCP, nur Lesen (Funktionscodes 3 und 4).
 
-Kein Schreibweg: write, prepare und restore_aux scheitern mit DriverError, der Treiber ruft den Leser nur mit den
+Kein Schreibweg: write, prepare und restore_aux scheitern mit RuntimeError, der Treiber ruft den Leser nur mit den
 Lesecodes. Keine Anmeldung, kein Kontingent. Die Werte sind Messwerte fuer Anzeige und Diagnose; ein Wert ausserhalb der
 Plausibilitaetsgrenzen seines Eintrags ergibt kein Signal. Jeder Lesefehler (ein Register oder die Verbindung) laesst den
 ganzen Stand fallen: der Cache altert, bis die Abfrage wieder gelingt. Je Abfrage liest der Treiber seriell, eine
 Verbindung nach der anderen (der Leser baut sie je Aufruf auf und schliesst sie). Die Adresse steht nie in Log, Fehler
-oder Erkennung (S-12); ob sie privat ist, prueft die Adressuebergabe vor dem Treiber, hier nur Typ und Vorhandensein."""
+oder Erkennung (S-12). Die Pruefung auf eine private IPv4-Adresse folgt mit dem Branch feat/wl-adresse; bis dahin prueft
+der Treiber nur Typ und Vorhandensein."""
 import logging
 import threading
 import time
@@ -24,6 +25,10 @@ MIN_POLL_SECONDS = 30.0  # Last auf die Waermepumpe (Massenwirkung): nie schnell
 MAX_POLL_SECONDS = 86400.0
 FRIST_S = 5.0  # je Leseaufruf (Aufbau und Antwort zusammen)
 LEVER_SET = "weishaupt_wwp_basis"
+NUR_LESEN = "Der Treiber kann nur lesen"
+# Eine Abfrage zugleich ueber alle Instanzen: eine Verbindung je Register, seriell, nie zwei Verbindungen zur Waermepumpe
+# (auch nicht aus erkennung oder inventory_sample einer zweiten Instanz).
+_ABFRAGE = threading.Lock()
 
 
 def _check_parameter(parameter: dict) -> None:
@@ -67,7 +72,6 @@ class WeishauptModbusDriver:
         self.lever_set_id = LEVER_SET
         self.physical_writes = 0
         self._lock = threading.RLock()  # Cache
-        self._abfrage = threading.Lock()  # eine Abfrage zugleich: nie zwei Verbindungen zur Waermepumpe
         self._cache: dict[str, float | str] = {}
         self._cache_at: float | None = None
         self._stop = threading.Event()
@@ -85,12 +89,15 @@ class WeishauptModbusDriver:
         """Liest alle belegten Eintraege; DriverError anlage_nicht_erreichbar bei jedem Lesefehler."""
         adresse = self._p.get("adresse")
         if adresse is None:
+            logger.warning("weishaupt_modbus: keine Adresse konfiguriert, keine Abfrage")
+            raise DriverError("anlage_nicht_erreichbar")
+        belegt = [eintrag for eintrag in self._tabelle if eintrag.belegt]
+        if not belegt:
+            logger.warning("weishaupt_modbus: kein belegter Registereintrag, keine Abfrage")
             raise DriverError("anlage_nicht_erreichbar")
         stand: dict[str, float | str] = {}
-        with self._abfrage:
-            for eintrag in self._tabelle:
-                if not eintrag.belegt:
-                    continue
+        with _ABFRAGE:
+            for eintrag in belegt:
                 try:
                     roh = self._leser(adresse, registers.PORT, registers.UNIT_ID, eintrag.funktion, eintrag.register,
                                       1, frist_s=FRIST_S)[0]
@@ -131,8 +138,7 @@ class WeishauptModbusDriver:
     def stop(self) -> None:
         self._stop.set()  # am Geraet ist nichts gesetzt, nichts zurueckzustellen
 
-    def _run(self) -> None:
-        self.poll_once()
+    def _run(self) -> None:  # die Erstabfrage macht der Host vor start()
         while not self._stop.wait(self.poll_seconds):
             try:
                 self.poll_once()
@@ -154,10 +160,10 @@ class WeishauptModbusDriver:
         return fallback
 
     def write(self, lever: str, value: float) -> None:
-        raise DriverError("treiber_unbekannt")
+        raise RuntimeError(NUR_LESEN)
 
     def write_group(self, values: Mapping[str, float]) -> None:
-        raise DriverError("treiber_unbekannt")
+        raise RuntimeError(NUR_LESEN)
 
     def needs_preparation(self) -> bool:
         return False
@@ -166,7 +172,7 @@ class WeishauptModbusDriver:
         return False
 
     def prepare(self) -> bool:
-        raise DriverError("treiber_unbekannt")
+        raise RuntimeError(NUR_LESEN)
 
     def read_aux(self) -> dict[str, str | float]:
         return {}
@@ -175,7 +181,7 @@ class WeishauptModbusDriver:
         return False
 
     def restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float] | None = None) -> None:
-        raise DriverError("treiber_unbekannt")
+        raise RuntimeError(NUR_LESEN)
 
     def limits(self, lever: str) -> tuple[float, float] | None:
         return None
