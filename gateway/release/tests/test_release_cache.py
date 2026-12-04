@@ -116,6 +116,16 @@ def test_dateimodus_unter_einer_copy_quelle_aendert_den_schluessel(kontext):
     assert _kontext_schluessel(kontext) != grund
 
 
+def test_dateimodus_einer_git_ignorierten_datei_unter_einer_copy_quelle_aendert_den_schluessel(kontext):
+    """Bei versionierten Dateien faengt schon der Diff den Modus ab; bei ignorierten und bei Rechten ohne Ausfuehrbit nur der Kontext."""
+    datei = kontext / "src" / "a" / "lokal.log"
+    datei.write_text("1")
+    datei.chmod(0o644)
+    grund = _kontext_schluessel(kontext)
+    datei.chmod(0o600)
+    assert _kontext_schluessel(kontext) != grund
+
+
 def test_ignorierte_dateien_im_kontext_werden_gemeldet(kontext):
     assert release_cache.ignorierte_im_kontext(kontext, kontext / "Dockerfile") == []
     (kontext / "src" / "a" / "__pycache__").mkdir()
