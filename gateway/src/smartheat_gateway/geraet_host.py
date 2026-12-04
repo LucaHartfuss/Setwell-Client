@@ -20,6 +20,7 @@ Einen Werksreset am Geraet gibt es nicht; die Ursprungswerte setzt nur die Abmel
 Seriennummer aus host/werk.json."""
 import logging
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -195,9 +196,12 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.zustand = GeraetZustand()
         self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
         self._schutz_gemeldet: set[int] = set()  # Kreise, deren laufender Schutz schon als "ohne Eingriff" gemeldet ist
-        # Kreise mit Ausloesung, die noch auf die Verbindung des Geraetekerns wartet; in schutz_offen.json gespeichert,
-        # damit ein Neustart vor der Verbindung die Meldung nicht verliert
+        # Kreise mit Ausloesung, deren Meldung der Geraetekern noch nicht an den Server gesendet hat; in
+        # schutz_offen.json gespeichert und erst nach dem Versand gestrichen, damit ein Neustart vor dem Versand die
+        # Meldung nicht verliert. Rueckruf des Geraetekerns (Geraete-Thread) und Beobachter (Worker) teilen sie.
         self._schutz_offen: set[int] = self._schutz_offen_laden()
+        self._schutz_gepusht: set[int] = set()  # in diesem Prozess an den Geraetekern gegeben, Versand noch offen
+        self._schutz_sperre = threading.Lock()
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
@@ -443,18 +447,41 @@ class GatewayDeviceHost(GeraetHostBasis):
         for eintrag in event.get("kreise") or []:
             kreis = eintrag["kreis"]
             aktiv = eintrag.get("kaelteschutz", "aus") != "aus" or eintrag.get("boost") == "notfall"
-            if aktiv and kreis not in self._schutz_gemeldet and kreis not in self._schutz_offen:
-                self._schutz_offen.add(kreis)
-                self._schutz_offen_speichern()
-            elif not aktiv:
-                self._schutz_gemeldet.discard(kreis)
-            if kreis in self._schutz_offen and self.device is not None:
-                self._schutz_offen.discard(kreis)
-                if aktiv:
-                    self._schutz_gemeldet.add(kreis)
+            neu = aktiv and kreis not in self._schutz_gemeldet
+            with self._schutz_sperre:
+                if neu and kreis not in self._schutz_offen:
+                    self._schutz_offen.add(kreis)
+                    self._schutz_offen_speichern()
+                elif not aktiv:
+                    self._schutz_gemeldet.discard(kreis)
+                # eine neue Ausloesung geht immer an den Geraetekern (gleicher Key: ersetzt eine noch ungesendete);
+                # eine aus der Datei geladene oder vor dem Neustart ausgeloeste nur einmal je Prozess
+                faellig = kreis in self._schutz_offen and (neu or kreis not in self._schutz_gepusht)
+                if faellig and self.device is not None:
+                    self._schutz_gepusht.add(kreis)
+                    if aktiv:
+                        self._schutz_gemeldet.add(kreis)
+                else:
+                    faellig = False
+            if faellig:
                 self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
                                       meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
-                self._schutz_offen_speichern()
+
+    def verbinden(self, device) -> None:
+        super().verbinden(device)
+        device.meldungen_gesendet = self._meldungen_gesendet
+
+    def _meldungen_gesendet(self, items: list[dict]) -> None:
+        """Rueckruf des Geraetekerns nach dem Versand von up/notifications: erst jetzt gilt die Meldung "ohne Eingriff"
+        eines Kreises als zugestellt und verlaesst die Datei."""
+        gesendet = {item.get("kreis") for item in items if item.get("code") == "meldung.kaelteschutz_ohne_eingriff"}
+        with self._schutz_sperre:
+            erledigt = self._schutz_offen & gesendet
+            if not erledigt:
+                return
+            self._schutz_offen -= erledigt
+            self._schutz_gepusht -= erledigt
+            self._schutz_offen_speichern()
 
     # --- Software-Bruecke ---
 

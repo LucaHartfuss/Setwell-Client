@@ -209,12 +209,10 @@ def _zustellen(world: GatewayWorld) -> None:
 
 
 def test_a_protection_that_ended_while_disconnected_is_reported_once_after_connecting(world, gesperrt):
-    world.start_runtime()
-    geraet, verbunden = world.geraet, world.geraet.device
-    geraet.device = None
+    world.start_runtime()  # Geraetekern gebunden, Server noch nicht verbunden
+    geraet = world.geraet
     geraet._schutz_beobachten(_schutz_ereignis("frost"))
-    geraet._schutz_beobachten(_schutz_ereignis("aus"))  # vorbei, bevor der Geraetekern verbunden ist
-    geraet.device = verbunden
+    geraet._schutz_beobachten(_schutz_ereignis("aus"))  # vorbei, bevor der Server erreichbar ist
     geraet._schutz_beobachten(_schutz_ereignis("aus"))
     geraet._schutz_beobachten(_schutz_ereignis("aus"))  # je Auslösung einmal, nie je Takt
     _zustellen(world)
@@ -223,10 +221,8 @@ def test_a_protection_that_ended_while_disconnected_is_reported_once_after_conne
 
 def test_a_protection_active_while_disconnected_is_reported_once_after_connecting(world, gesperrt):
     world.start_runtime()
-    geraet, verbunden = world.geraet, world.geraet.device
-    geraet.device = None
+    geraet = world.geraet
     geraet._schutz_beobachten(_schutz_ereignis("frost"))
-    geraet.device = verbunden
     geraet._schutz_beobachten(_schutz_ereignis("frost"))
     geraet._schutz_beobachten(_schutz_ereignis("frost"))
     _zustellen(world)
@@ -235,16 +231,39 @@ def test_a_protection_active_while_disconnected_is_reported_once_after_connectin
 
 def _ausloesung_ohne_verbindung(world: GatewayWorld) -> None:
     world.start_runtime()
-    world.geraet.device = None
     world.geraet._schutz_beobachten(_schutz_ereignis("frost"))
+
+
+def test_the_pending_file_stays_until_the_message_is_published(world, gesperrt):
+    _ausloesung_ohne_verbindung(world)
+    world.advance(5)  # Geraetekern laeuft, der Server ist nicht erreichbar
+    assert world.paths.schutz_offen.exists()
+    assert _kaelteschutz_meldungen(world) == []
+    world.connect()
+    world.advance(5)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert not world.paths.schutz_offen.exists()
 
 
 def test_a_trigger_waiting_for_the_connection_survives_a_restart_and_is_reported_once(world, gesperrt):
     _ausloesung_ohne_verbindung(world)
-    world.start_runtime()  # Neustart vor der Verbindung: neue Host-Instanz, gleiche Dateien
+    world.start_runtime()  # Neustart vor dem Versand: neue Host-Instanz, gleiche Dateien
+    assert world.paths.schutz_offen.exists()
     world.geraet._schutz_beobachten(_schutz_ereignis("aus"))
     _zustellen(world)
     assert len(_kaelteschutz_meldungen(world)) == 1
+    assert not world.paths.schutz_offen.exists()
+
+
+def test_a_trigger_still_active_after_a_restart_is_reported_once_and_the_file_goes_after_publishing(world, gesperrt):
+    _ausloesung_ohne_verbindung(world)
+    world.start_runtime()
+    world.geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    world.geraet._schutz_beobachten(_schutz_ereignis("frost"))
+    assert world.paths.schutz_offen.exists()
+    _zustellen(world)
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert not world.paths.schutz_offen.exists()
 
 
 def test_a_delivered_trigger_is_not_reported_again_after_a_restart(world, gesperrt):
