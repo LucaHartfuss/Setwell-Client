@@ -868,6 +868,20 @@ def test_rejected_is_kept_for_the_same_updater_and_key(tmp_path):
     assert world.state().rejected == [world.abgelehnt()]
 
 
+def test_a_rejected_version_under_a_standing_critical_offer_is_not_installed_again(tmp_path):
+    """Ein Dauerangebot (`einmalig`: die Einstellung `updates` gilt nicht) bleibt auch nach der Ablehnung stehen: die
+    abgelehnte Version wird weder neu geladen noch gestartet noch erneut gemeldet, auch nicht nach einem Neustart."""
+    world = World(tmp_path, healthy=False)
+    world.api.desired_answer["einmalig"] = True
+    assert world.updater.run_once() == "zurueckgerollt"
+    assert world.state().rejected == [world.abgelehnt()]
+    ergebnisse, aufrufe, abrufe = list(world.api.results), list(world.compose.calls), list(world.fetched)
+    for updater_neu in (world.updater, world.rebuild()):
+        assert updater_neu.run_once() == "aktuell"
+    assert (world.api.results, world.compose.calls, world.fetched) == (ergebnisse, aufrufe, abrufe)
+    assert world.state().current == "0.2.0" and world.state().in_progress is None
+
+
 def test_rejected_is_cleared_after_an_updater_upgrade(tmp_path):
     world = World(tmp_path, manifest_over={"min_updater_version": "0.2.5"})  # der neue Updater bleibt unter dem Angebot (A7-22)
     assert world.updater.run_once() == "abgelehnt"
