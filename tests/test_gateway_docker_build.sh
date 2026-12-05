@@ -112,7 +112,7 @@ grep -q "shg_sitzung" "$jar" || fail "kein Sitzungs-Cookie nach der Anmeldung"
 page="$(curl -fsS -b "$jar" -H 'Accept-Language: de' http://127.0.0.1:8080/ 2>/dev/null)"
 page_en="$(curl -fsS -b "$jar" -H 'Accept-Language: en' http://127.0.0.1:8080/ 2>/dev/null)"
 printf '%s' "$page" | grep -q "SHG-0001" || fail "Diagnoseseite zeigt die Seriennummer nicht"
-printf '%s' "$page" | grep -q "SmartHeat-Gateway" || fail "Diagnoseseite antwortet nicht"
+printf '%s' "$page" | grep -q "Setwell-Gateway" || fail "Diagnoseseite antwortet nicht"
 # Gegenprobe: nach der Uebernahme erscheint der Code in keiner Sprache (Beschriftung de und en)
 ! printf '%s' "$page" | grep -q "Übernahme-Code" || fail "Diagnoseseite zeigt nach der Uebernahme den Code (de)"
 ! printf '%s' "$page_en" | grep -q "Claim code" || fail "Diagnoseseite zeigt nach der Uebernahme den Code (en)"
