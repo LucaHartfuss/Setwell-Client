@@ -861,3 +861,111 @@ def test_ohne_wechseldatei_und_ohne_gesehen_stand_gilt_null_als_gesehen(welt, cl
     _wechsel(welt, 1)  # nach dem Neustart: der Stand 0 blieb auf der Platte, der erste Wechsel wird gemeldet
     neu.anzeigen(_anzeige())
     assert len(_wlan_meldungen(welt)) == 1
+
+
+# --- Frische-Warnung des Updaters: updates_veraltet.json wird zur Meldung des Geraets ---
+
+def _frische(welt, inhalt) -> None:
+    dateien.schreiben_json(welt.paths.updates_veraltet, inhalt, modus=dateien.LESBAR)
+
+
+def _frische_meldungen(welt) -> list:
+    return [eintrag for eintrag in welt.device.meldungen if eintrag[0] == "updates_veraltet"]
+
+
+def _takt(welt, clock) -> None:
+    clock.advance(gh.SOFTWARE_SECONDS)
+    welt.host.anzeigen(_anzeige())
+
+
+@pytest.mark.parametrize("grund", ["ablauf", "kein_angebot"])
+def test_a_valid_staleness_file_shows_the_orange_message_once(welt, clock, grund):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": grund}, "stufe": "orange"}})
+    welt.host.anzeigen(_anzeige())
+    erwartet = meldungen.neu("meldung.updates_veraltet", grund=grund)
+    assert erwartet.stufe == "orange"
+    assert _frische_meldungen(welt) == [("updates_veraltet", erwartet, True)]
+    _takt(welt, clock)
+    _takt(welt, clock)
+    assert len(_frische_meldungen(welt)) == 1  # gleicher Inhalt: keine zweite Sendung
+
+
+def test_a_changed_reason_replaces_the_open_message(welt, clock):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "kein_angebot"}}})
+    _takt(welt, clock)
+    assert _frische_meldungen(welt) == [
+        ("updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="ablauf"), True),
+        ("updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="kein_angebot"), True)]
+
+
+@pytest.mark.parametrize("weg", ["null", "fehlt", "kaputt"])
+def test_the_message_is_withdrawn_when_the_file_has_no_valid_warning_any_more(welt, clock, weg):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    if weg == "null":
+        _frische(welt, {"meldung": None})
+    elif weg == "fehlt":
+        welt.paths.updates_veraltet.unlink()
+    else:
+        welt.paths.updates_veraltet.write_text("{kaputt")
+    _takt(welt, clock)
+    # geschlossen wird mit der zuletzt offenen Meldung des keys
+    assert _frische_meldungen(welt)[-1] == (
+        "updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="ablauf"), False)
+    assert len(_frische_meldungen(welt)) == 2
+    _takt(welt, clock)
+    assert len(_frische_meldungen(welt)) == 2  # nichts offen: nicht noch einmal schliessen
+
+
+FALSCHE_FRISCHE = [
+    {"meldung": {"code": "meldung.nur_lesen", "params": {"grund": "ablauf"}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "boese"}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": ["ablauf"]}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": {}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": "ablauf"}},
+    {"meldung": {"code": ["meldung.updates_veraltet"], "params": {"grund": "ablauf"}}},
+    {"meldung": "meldung.updates_veraltet"},
+    {"meldung": []},
+    {"andere": 1},
+    ["meldung"],
+    "ablauf",
+    7,
+]
+
+
+@pytest.mark.parametrize("inhalt", FALSCHE_FRISCHE)
+def test_a_foreign_or_malformed_staleness_file_shows_nothing_and_logs_no_content(welt, clock, caplog, inhalt):
+    _frische(welt, inhalt)
+    with caplog.at_level(logging.DEBUG):
+        welt.host.anzeigen(_anzeige())
+        _takt(welt, clock)
+    assert _frische_meldungen(welt) == []
+    assert "boese" not in caplog.text and "nur_lesen" not in caplog.text
+
+
+def test_the_level_comes_from_the_catalog_never_from_the_file(welt):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf", "text": "Hallo"},
+                                "stufe": "rot", "text": "Hallo"}})
+    welt.host.anzeigen(_anzeige())
+    assert _frische_meldungen(welt) == [
+        ("updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="ablauf"), True)]
+    assert _frische_meldungen(welt)[0][1].stufe == "orange"
+
+
+def test_an_open_message_is_withdrawn_when_the_file_turns_foreign(welt, clock):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "boese"}}})
+    _takt(welt, clock)
+    assert _frische_meldungen(welt)[-1][2] is False
+
+
+def test_the_staleness_file_is_read_in_the_cycle_of_the_software_bridge(welt, clock):
+    welt.host.anzeigen(_anzeige())
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    assert _frische_meldungen(welt) == []  # binnen SOFTWARE_SECONDS noch nicht
+    _takt(welt, clock)
+    assert len(_frische_meldungen(welt)) == 1
