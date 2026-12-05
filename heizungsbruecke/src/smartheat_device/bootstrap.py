@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -102,6 +103,21 @@ def _antwort(body) -> Antwort:
     return Antwort(state, Zugang(cert, Endpoint(host, port, ca, alpn)))
 
 
+#: Letzter gesendeter Zeitstempel je Geraet. Prozessweit, weil der Client je Aufruf neu gebaut wird.
+_LETZTER_TS: dict[str, int] = {}
+_LETZTER_TS_SPERRE = threading.Lock()
+
+
+def _naechster_zeitstempel(device_id: str, jetzt: int) -> int:
+    """Streng wachsend je Geraet. Der Server uebernimmt einen neuen Code-Hash beim register nur, wenn dessen Zeitstempel
+    juenger ist als der gespeicherte; zwei Anfragen in derselben Sekunde (Erstanmeldung, dann neuer Uebernahmecode) wuerden
+    sonst den zweiten Code verlieren. Der Vorlauf von einer Sekunde liegt weit im Fenster von 300 s."""
+    with _LETZTER_TS_SPERRE:
+        zeitstempel = max(jetzt, _LETZTER_TS.get(device_id, jetzt - 1) + 1)
+        _LETZTER_TS[device_id] = zeitstempel
+        return zeitstempel
+
+
 class BootstrapClient:
     """Signierte Anfragen an register und certificate (Signatur wie die Polling-API)."""
 
@@ -129,7 +145,7 @@ class BootstrapClient:
         data = json.dumps(body, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
         if len(data) > wire.MAX_BODY_BYTES:
             raise ValueError(f"{route}: Koerper hat {len(data)} Bytes, erlaubt {wire.MAX_BODY_BYTES}")
-        timestamp = int(self._now())
+        timestamp = _naechster_zeitstempel(self._ident.device_id, int(self._now()))
         headers = {
             wire.HEADER_DEVICE: self._ident.device_id,
             wire.HEADER_TIMESTAMP: str(timestamp),
