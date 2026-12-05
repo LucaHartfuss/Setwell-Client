@@ -38,6 +38,9 @@ _ARCHIVE = ("docs", "archiv")
 DOCKERFILE_NAMES = ("Dockerfile*", "*.Dockerfile", "Containerfile*")
 COMPOSE_NAMES = ("docker-compose*.y*ml", "compose*.y*ml")
 _FROM_LINE = re.compile(r"^\s*FROM(?:\s|$)", re.IGNORECASE)
+_ARG_OHNE_VORGABE = re.compile(r"^\s*ARG\s+(\w+)\s*$", re.IGNORECASE)
+_ARG_MIT_VORGABE = re.compile(r"^\s*ARG\s+(\w+)\s*=", re.IGNORECASE)
+_ARG_VERWEIS =re.compile(r"^\$\{?(\w+)\}?$")
 _FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)
 _PIP_INSTALL = re.compile(r"\bpip3?\s+install\b")
 # Workflows: jedes pip install laeuft mit --require-hashes oder ist ausdruecklich markiert (CI-Jobs
@@ -93,12 +96,21 @@ def _logical_lines(text: str) -> list[str]:
 
 
 def _check_dockerfile(repo: Path, path: Path) -> list[str]:
+    """FROM mit Digest, Alias einer frueheren Stufe, `scratch` oder `${ARG}` mit `ARG` ohne Vorgabewert davor (der Pin steht
+    beim Aufrufer). Ein spaeteres `ARG X=<Vorgabe>` hebt die offene Deklaration auf. Dass der Aufrufer das Bau-Argument mit
+    Digest uebergibt, prueft dieses Werkzeug nicht; fuer das Image der Browserprobe tut das `tools/tests/test_e2e_run_sh.py`."""
     problems = []
     name = path.relative_to(repo)
     stages: set[str] = set()
+    leere_args: set[str] = set()  # ARG ohne Vorgabewert: der Pin kommt vom Aufrufer (Build-Argument), ohne Wert scheitert der Bau
     for line in _logical_lines(path.read_text()):
         if line.lstrip().startswith("#"):
             continue
+        arg = _ARG_OHNE_VORGABE.match(line)
+        if arg is not None:
+            leere_args.add(arg.group(1))
+        elif (mit_wert := _ARG_MIT_VORGABE.match(line)) is not None:
+            leere_args.discard(mit_wert.group(1))  # der Vorgabewert gilt jetzt und braucht seinen eigenen Digest
         match = _FROM.match(line)
         if match is not None and match.group(1).startswith("-"):
             match = None  # nur Optionen, kein Image
@@ -107,7 +119,10 @@ def _check_dockerfile(repo: Path, path: Path) -> list[str]:
                 problems.append(f"{name}: FROM-Zeile nicht auswertbar: {line.strip()}")
         else:
             image, alias = match.group(1), match.group(2)
-            if image.lower() != "scratch" and image.lower() not in stages and DIGEST.search(image) is None:
+            aus_arg = _ARG_VERWEIS.match(image)
+            if aus_arg is not None and aus_arg.group(1) in leere_args:
+                pass
+            elif image.lower() != "scratch" and image.lower() not in stages and DIGEST.search(image) is None:
                 problems.append(f"{name}: FROM {image} ohne @sha256-Digest")
             if alias:
                 stages.add(alias.lower())
