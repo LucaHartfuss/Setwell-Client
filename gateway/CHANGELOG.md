@@ -7,8 +7,9 @@
   und der Host den offenen Hotspot meldet. Der Host lässt das Löschen nur bei offenem Hotspot zu (unabhängige Prüfung);
   die Prüfung des Absenders im DHCP-Bereich ist nur eine Plausibilitätsprüfung gegen Fehler im Container, denn der
   Absender kommt vom Container. Das Löschen wirkt wie ein WLAN-Ausfall, Regelung und Grenzen bleiben unberührt. Bei einem
-  übernommenen Gerät bleibt das Einrichtungs-WLAN nur bis 30 Minuten nach dem Start offen; danach das Gerät kurz vom
-  Strom trennen, um es wieder zu öffnen.
+  übernommenen Gerät bleibt das Einrichtungs-WLAN nur bis 30 Minuten nach dem Start offen; danach ist das Gerät nicht
+  mit dem Server verbunden (offline), bis es kurz vom Strom getrennt und neu gestartet wird. Die Texte der Seite sagen
+  das vor und nach dem Löschen. Ein nicht übernommenes Gerät behält den offenen Hotspot.
 - Geräteseite im Hotspot: Das Captive-Fenster von Android und iOS ruft die Seite als fremde Seite (`Sec-Fetch-Site:
   cross-site`) ab; das Laden der Seite per GET im offenen Hotspot gilt deshalb nicht mehr als Fremdaufruf (nur als
   Navigation, nur im Hotspot; jedes Absenden behält Token und Origin-Prüfung).

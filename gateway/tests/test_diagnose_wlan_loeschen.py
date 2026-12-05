@@ -111,6 +111,17 @@ def _loeschen(port, *, bestaetigt="ja", csrf=CSRF, **kwargs):
     return _anfrage(port, "POST", "/wlan/loeschen", felder=felder, **kwargs)
 
 
+# --- die Texte sagen, was nach dem Loeschen geschieht (offline bis zum Neustart, wenn der Hotspot geschlossen hat) ---
+
+@pytest.mark.parametrize("sprache,offline,strom", [("de", "nicht mit dem Server verbunden", "vom Strom"),
+                                                    ("en", "not connected to the server", "from power")])
+def test_die_texte_nennen_offline_und_neustart_statt_zu_versprechen(sprache, offline, strom):
+    for schluessel in ("wlan.loeschen.hinweis", "wlan.loeschen.frage", "wlan.loeschen.regelung"):
+        text = _text(sprache, schluessel)
+        assert offline in text, schluessel
+        assert strom in text, schluessel
+
+
 # --- der Weg zum Host ---
 
 @pytest.mark.parametrize("sprache", ["de", "en"])
