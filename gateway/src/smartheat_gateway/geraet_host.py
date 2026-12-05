@@ -203,7 +203,10 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
         self._frische_grund: str | None = None  # Grund der offenen Frische-Meldung, None = keine offen
-        self._frische_ungueltig = False  # Datei zuletzt ungueltig: einmal loggen, nicht jeden Takt
+        # Datei zuletzt ungueltig (kaputt oder fremd): die eigene Warnung des Hosts kommt einmal je Lage, nicht je Takt
+        # (die Warnung von `dateien.lesen_json` bei kaputtem JSON kommt dagegen je Lesen und ist nicht abstellbar)
+        self._frische_ungueltig = False
+        self._frische_fehler: str | None = None  # Typ der letzten unerwarteten Ausnahme beim Lesen, einmal geloggt
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
         self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
@@ -444,12 +447,28 @@ class GatewayDeviceHost(GeraetHostBasis):
         """Die Frische-Warnung des Updaters (updates_veraltet.json) als Meldung des Geraets: gueltig = offen (bei
         Aenderung des Grundes neu), null, fehlend oder ungueltig = geschlossen, wenn offen. Der Updater darf `meldungen`
         nicht importieren und legt nur Code, Grund und Stufe ab; hier zaehlt allein der Katalog: Code genau der des
-        Katalogs, Grund aus FRISCHE_GRUENDE, Stufe und Text nie aus der Datei. Ein Lesefehler stoert den Takt nie."""
-        raw = dateien.lesen_json(self.paths.updates_veraltet)
-        grund, gueltig = self._frische_lesen(raw)
+        Katalogs, Grund aus FRISCHE_GRUENDE, Stufe und Text nie aus der Datei. Eine Ausnahme stoert den Takt nie: der
+        Typ wird einmal geloggt, die Meldung bleibt, wie sie ist."""
+        try:
+            self._frische_abgleichen()
+            self._frische_fehler = None
+        except Exception as error:  # der Takt der Software-Bruecke darf daran nie scheitern
+            art = type(error).__name__
+            if art != self._frische_fehler:
+                logger.warning("Frische-Meldung nicht abgeglichen (%s)", art)
+            self._frische_fehler = art
+
+    def _frische_abgleichen(self) -> None:
+        pfad = self.paths.updates_veraltet
+        raw = dateien.lesen_json(pfad)
+        if raw is None and pfad.exists():
+            # `lesen_json` liefert auch fuer kaputtes JSON None: eine vorhandene Datei ohne Inhalt ist ungueltig wie eine
+            # fremde, nur eine fehlende Datei gilt als "keine Warnung"
+            grund, gueltig = None, False
+        else:
+            grund, gueltig = self._frische_lesen(raw)
         if not gueltig and not self._frische_ungueltig:
-            logger.warning("Frische-Datei %s ungueltig (%s), keine Meldung", self.paths.updates_veraltet.name,
-                           type(raw).__name__)
+            logger.warning("Frische-Datei %s ungueltig (%s), keine Meldung", pfad.name, type(raw).__name__)
         self._frische_ungueltig = not gueltig
         if grund == self._frische_grund:
             return

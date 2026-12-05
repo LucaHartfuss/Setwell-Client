@@ -932,7 +932,12 @@ FALSCHE_FRISCHE = [
     ["meldung"],
     "ablauf",
     7,
+    {"meldung": {"code": "meldung.nur_lesen", "params": {"grund": "Hallo"}, "text": "Hallo"}},
 ]
+
+
+def _frische_warnungen(caplog) -> list[str]:
+    return [satz.getMessage() for satz in caplog.records if satz.getMessage().startswith("Frische-Datei")]
 
 
 @pytest.mark.parametrize("inhalt", FALSCHE_FRISCHE)
@@ -942,7 +947,56 @@ def test_a_foreign_or_malformed_staleness_file_shows_nothing_and_logs_no_content
         welt.host.anzeigen(_anzeige())
         _takt(welt, clock)
     assert _frische_meldungen(welt) == []
-    assert "boese" not in caplog.text and "nur_lesen" not in caplog.text
+    for inhalt_wort in ("boese", "nur_lesen", "Hallo", "ablauf", "meldung.updates_veraltet"):
+        assert inhalt_wort not in caplog.text
+    assert len(_frische_warnungen(caplog)) == 1
+
+
+@pytest.mark.parametrize("lage", ["fremd", "kaputt"])
+def test_an_invalid_staleness_file_is_warned_about_once_per_situation_not_per_cycle(welt, clock, caplog, lage):
+    if lage == "fremd":
+        _frische(welt, {"meldung": {"code": "meldung.nur_lesen", "params": {"grund": "ablauf"}}})
+    else:
+        dateien.schreiben_text(welt.paths.updates_veraltet, '{"meldung": "Hallo ablauf', modus=dateien.LESBAR)
+    with caplog.at_level(logging.DEBUG):
+        welt.host.anzeigen(_anzeige())
+        _takt(welt, clock)
+        _takt(welt, clock)
+        assert len(_frische_warnungen(caplog)) == 1
+        _frische(welt, {"meldung": None})  # gueltig: die Lage ist vorbei
+        _takt(welt, clock)
+        welt.paths.updates_veraltet.write_text("{")  # neue ungueltige Lage: wieder genau eine Warnung
+        _takt(welt, clock)
+        _takt(welt, clock)
+    assert len(_frische_warnungen(caplog)) == 2
+    assert "Hallo" not in caplog.text and "ablauf" not in caplog.text
+    assert _frische_meldungen(welt) == []
+
+
+def test_a_broken_staleness_file_closes_an_open_message_like_a_foreign_one(welt, clock):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    welt.paths.updates_veraltet.write_text("")  # leere Datei: lesen_json liefert None, die Datei existiert
+    _takt(welt, clock)
+    assert _frische_meldungen(welt)[-1][2] is False
+
+
+def test_an_unexpected_exception_in_the_staleness_reader_never_stops_the_cycle(welt, clock, caplog, monkeypatch):
+    def kaputt(raw):
+        raise RecursionError("Hallo")
+
+    monkeypatch.setattr(welt.host, "_frische_lesen", kaputt)
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    with caplog.at_level(logging.DEBUG):
+        welt.host.anzeigen(_anzeige())
+        _takt(welt, clock)
+        _takt(welt, clock)
+    assert _frische_meldungen(welt) == []
+    treffer = [satz.getMessage() for satz in caplog.records if "nicht abgeglichen" in satz.getMessage()]
+    assert treffer == ["Frische-Meldung nicht abgeglichen (RecursionError)"]
+    monkeypatch.undo()
+    _takt(welt, clock)  # der Takt laeuft weiter: die gueltige Datei wird danach gelesen
+    assert len(_frische_meldungen(welt)) == 1
 
 
 def test_the_level_comes_from_the_catalog_never_from_the_file(welt):
