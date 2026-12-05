@@ -4,6 +4,8 @@
 
 - Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
+- Auch die lokalen Meldungen des Geräts (Präfix „Setwell-Gateway“, Hinweis zur erneuerten Anmeldung im „Setwell-Portal“)
+  tragen den Namen Setwell statt „SmartHeat“.
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
 
