@@ -4,10 +4,13 @@ version, v5_schemas) in strenger Form, unbekannte Felder werden ignoriert, ein u
 verlaengert nichts. Eine Faelschung kann hoechstens eine Version oder den Hinweis „Integration aelter als das
 Status-Schema des Add-ons“ zeigen. Zeit kommt als monotone Sekunden vom Aufrufer, nie von der Wanduhr. Versionen und Schemata
 gehoeren nicht in Logs."""
+import logging
 import threading
 
 from heizungsbruecke import geraet_status
 from smartheat_device.nachrichten import integration_version_gueltig
+
+_LOGGER = logging.getLogger(__name__)
 
 #: Ohne Ereignis seit so vielen Sekunden ist die Version der Integration unbekannt (die Integration sendet alle 300 s).
 FRIST_SECONDS = 900
@@ -38,6 +41,7 @@ class IntegrationStand:
         self._lock = threading.Lock()
         self._aussage: tuple[str, bool] | None = None
         self._zeit = 0.0
+        self._unlesbar = False  # das letzte Ereignis war unlesbar (eine Warnung je Wechsel)
 
     def _gueltig(self, jetzt: float) -> tuple[str, bool] | None:
         if self._aussage is None or jetzt - self._zeit >= FRIST_SECONDS:
@@ -46,11 +50,17 @@ class IntegrationStand:
 
     def ereignis(self, daten, jetzt: float) -> bool:
         """Nimmt ein Ereignis auf; True, wenn sich Version oder Hinweis gegenueber dem Stand davor geaendert haben
-        (auch nach Ablauf der Frist), sonst False. Ein unlesbares Ereignis aendert nichts."""
+        (auch nach Ablauf der Frist), sonst False. Ein unlesbares Ereignis aendert nichts; es hinterlaesst eine Warnung
+        je Wechsel von lesbar zu unlesbar, ohne Inhalt."""
         neu = _lesen(daten)
         if neu is None:
+            with self._lock:
+                erstes, self._unlesbar = not self._unlesbar, True
+            if erstes:
+                _LOGGER.warning("Lebenszeichen der Integration nicht lesbar (Inhalt nicht geloggt)")
             return False
         with self._lock:
+            self._unlesbar = False
             alt = self._gueltig(jetzt)
             self._aussage, self._zeit = neu, jetzt
             return alt != neu
