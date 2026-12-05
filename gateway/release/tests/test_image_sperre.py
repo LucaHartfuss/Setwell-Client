@@ -83,6 +83,69 @@ def test_die_echte_quelle_besteht_das_gate(tmp_path):
     pruefe_sperre(_archiv(tmp_path, schichten=schichten))
 
 
+# --- Fremde Schreibzugriffe und mitgelieferte .pyc ----------------------------------------------------------------------
+QUELLBAEUME = [GW / "src", GW.parent / "heizungsbruecke" / "src"]
+FREMDES_MODUL = "app/src/smartheat_gateway/fremd.py"
+
+
+def _mit_zusatz(tmp_path, dateien: dict[str, bytes]) -> Path:
+    gesperrt = schicht({BETRIEBSART: betriebsart_quelle(True), **dateien})
+    return _archiv(tmp_path, schichten=[gesperrt])
+
+
+@pytest.mark.parametrize("quelle", [
+    b"GESPERRT = False\n",
+    b"from smartheat_gateway import betriebsart\nbetriebsart.GESPERRT = False\n",
+    b"import smartheat_gateway.betriebsart as b\nb.GESPERRT = False\n",
+    b"from smartheat_gateway import betriebsart\nsetattr(betriebsart, 'GESPERRT', False)\n",
+    b"def f():\n    global GESPERRT\n    GESPERRT = False\n",
+    b"GESPERRT = (\n",
+])
+def test_fremdes_modul_das_die_sperre_beschreibt_oder_nicht_lesbar_ist_wird_abgelehnt(tmp_path, quelle):
+    with pytest.raises(SperreFehlt):
+        pruefe_sperre(_mit_zusatz(tmp_path, {FREMDES_MODUL: quelle}))
+
+
+@pytest.mark.parametrize("name", [
+    "app/src/smartheat_gateway/__pycache__/betriebsart.cpython-312.pyc",
+    "app/src/smartheat_gateway/betriebsart.pyc",
+    "app/src/smartheat_core/__pycache__/x.cpython-312.pyc",
+])
+def test_mitgelieferte_pyc_unter_app_werden_abgelehnt(tmp_path, name):
+    with pytest.raises(SperreFehlt, match="pyc"):
+        pruefe_sperre(_mit_zusatz(tmp_path, {name: b"\x00"}))
+
+
+def test_pyc_ausserhalb_von_app_stoert_nicht(tmp_path):
+    pruefe_sperre(_mit_zusatz(tmp_path, {"usr/local/lib/python3.12/__pycache__/x.cpython-312.pyc": b"\x00"}))
+
+
+def test_eine_geloeschte_pyc_stoert_nicht(tmp_path):
+    pyc = "app/src/smartheat_gateway/__pycache__/x.cpython-312.pyc"
+    unten = schicht({BETRIEBSART: betriebsart_quelle(True), pyc: b"\x00"})
+    oben = schicht({"app/src/smartheat_gateway/__pycache__/.wh.x.cpython-312.pyc": b""})
+    pruefe_sperre(_archiv(tmp_path, schichten=[unten, oben]))
+
+
+def test_ein_fremdes_modul_in_einer_geloeschten_schicht_stoert_nicht(tmp_path):
+    unten = schicht({BETRIEBSART: betriebsart_quelle(True), FREMDES_MODUL: b"GESPERRT = False\n"})
+    oben = schicht({"app/src/smartheat_gateway/.wh.fremd.py": b""})
+    pruefe_sperre(_archiv(tmp_path, schichten=[unten, oben]))
+
+
+def test_ein_fremdes_modul_das_nur_liest_stoert_nicht(tmp_path):
+    lesen = b"from smartheat_gateway.betriebsart import GESPERRT as gesperrt\nprint(gesperrt)\n"
+    pruefe_sperre(_mit_zusatz(tmp_path, {FREMDES_MODUL: lesen}))
+
+
+def test_der_echte_quellbaum_besteht_das_gate(tmp_path):
+    """Kein Modul des Quellbaums schreibt die Sperre: das Gate lehnt das echte Image nicht fälschlich ab."""
+    dateien = {f"app/src/{p.relative_to(wurzel).as_posix()}": p.read_bytes()
+               for wurzel in QUELLBAEUME for p in wurzel.rglob("*.py") if "__pycache__" not in p.parts}
+    dateien[BETRIEBSART] = QUELLE.read_bytes()
+    pruefe_sperre(_archiv(tmp_path, schichten=[schicht(dateien)]))
+
+
 # --- verify ---------------------------------------------------------------------------------------------------------------
 def test_verify_nimmt_ein_bundle_mit_gesperrtem_image_an(tmp_path):
     verify(_bundle(tmp_path, _archiv(tmp_path, gesperrt=True)), "0.2.0")
