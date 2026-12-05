@@ -51,7 +51,7 @@ def test_thermostat_tritt_erst_nach_dem_oeffnen_bei():
     assert (eintrag["definition"]["model"], eintrag["definition"]["vendor"]) == ("TH-S04D", "Aqara")
     namen = {e.get("name") for e in eintrag["definition"]["exposes"]}
     assert "thermostat_mode" in namen and "temperature" in namen
-    assert fake_z2m._W100 == eintrag["definition"]["exposes"]
+    assert eintrag["definition"]["exposes"] == fake_z2m._W100
     meldung = [body for topic, body in bus.decoded() if topic == "zigbee2mqtt/" + THERMOSTAT][-1]
     assert meldung["local_temperature"] == 19.5
 
