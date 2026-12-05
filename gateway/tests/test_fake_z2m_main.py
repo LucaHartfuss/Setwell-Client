@@ -33,6 +33,22 @@ def test_main_connects_to_the_bus_port_whatever_the_environment_says(monkeypatch
     assert seen == [("mosquitto", bus.BUS_PORT)]
 
 
+def test_main_thermostat_tritt_mit_dem_schalter_erst_nach_permit_join_bei(monkeypatch):
+    bus = FakeBus()
+    monkeypatch.setenv("FAKE_Z2M_THERMOSTAT", "0x00124b0000000002,0x00124b0000000004")
+    monkeypatch.setenv("FAKE_Z2M_THERMOSTAT_ERST_BEI_KOPPLUNG", "1")
+    monkeypatch.setattr("smartheat_gateway.bus.LocalBus", lambda *a, **k: bus)
+    monkeypatch.setattr(fake_z2m.time, "sleep", lambda s: (_ for _ in ()).throw(SystemExit(0)))
+    with pytest.raises(SystemExit):
+        fake_z2m.main()
+
+    def geraete():
+        return {d["ieee_address"] for topic, body in bus.decoded() if topic == "zigbee2mqtt/bridge/devices" for d in body}
+    assert geraete() == {"0x00124b0000000001"}
+    bus.publish("zigbee2mqtt/bridge/request/permit_join", {"time": 120})
+    assert geraete() == {"0x00124b0000000001", "0x00124b0000000002", "0x00124b0000000004"}
+
+
 def test_main_adds_more_sensors_and_thermostats_for_a_second_circuit(monkeypatch):
     bus = FakeBus()
     monkeypatch.setenv("FAKE_Z2M_THERMOSTAT", "0x00124b0000000002,0x00124b0000000004")

@@ -29,11 +29,16 @@ _NUR_MIT_MODUS_ON = ("occupied_heating_setpoint", "system_mode")
 
 
 class FakeZigbee2Mqtt:
-    def __init__(self, bus, wall=None) -> None:
+    def __init__(self, bus, wall=None, log=None) -> None:
         """`wall`: Wanduhr (Sekunden); gesetzt, tragen alle Meldungen last_seen (E2E-Prozess: time.time), damit das
-        retained Replay nach einem Neustart der Laufzeit als frisch gilt."""
+        retained Replay nach einem Neustart der Laufzeit als frisch gilt. `log`: nimmt je erhaltenem permit_join und
+        je Beitritt eine Zeile (E2E-Prozess: Standardausgabe, die der Treiber aus den Compose-Logs liest)."""
         self._bus = bus
         self._wall = wall
+        self._log = log or (lambda zeile: None)
+        self._wartend: list[tuple[str, dict]] = []
+        #: Anfragen an permit_join, die Zigbee2MQTT 2.x ablehnt (altes Format mit `value`, kein ganzzahliges `time`)
+        self.permit_join_abgelehnt: list[dict] = []
         self._devices: list[dict] = []
         self._sleepy: set[str] = set()
         self._held: dict[str, float] = {}
@@ -112,11 +117,31 @@ class FakeZigbee2Mqtt:
         })
         self._bus.publish(f"{BASE}/bridge/devices", self._devices, retain=True)
 
+    def add_thermostat_nach_kopplung(self, ieee: str, **meldung) -> None:
+        """Ein W100, das erst beitritt, wenn ein gueltiges permit_join eintrifft: erst dann steht es in bridge/devices
+        (interview_completed, Definition wie Zigbee2MQTT 2.14) und meldet `meldung`."""
+        self._wartend.append((ieee, meldung))
+
     def _on_permit_join(self, topic, payload, retain) -> None:
         body = decode(payload)
-        if isinstance(body, dict):
-            self.permit_join_requests.append(int(body.get("time", 0)))
-            self._bus.publish(f"{BASE}/bridge/response/permit_join", {"status": "ok", "data": body})
+        if not isinstance(body, dict):
+            return
+        # Zigbee2MQTT 2.x: {"time": <Sekunden>} ohne `value` (das alte Format {"value": true} gibt es nicht mehr)
+        zeit = body.get("time")
+        if "value" in body or not isinstance(zeit, int) or isinstance(zeit, bool):
+            self.permit_join_abgelehnt.append(body)
+            self._log(f"permit_join abgelehnt: {body}")
+            self._bus.publish(f"{BASE}/bridge/response/permit_join", {
+                "status": "error", "error": 'permit_join erwartet {"time": <Sekunden>} ohne "value"', "data": body})
+            return
+        self.permit_join_requests.append(zeit)
+        self._log(f"permit_join erhalten: {body}")
+        self._bus.publish(f"{BASE}/bridge/response/permit_join", {"status": "ok", "data": body})
+        wartend, self._wartend = self._wartend, []
+        for ieee, meldung in wartend:
+            self.add_w100(ieee)
+            self.report(ieee, **meldung)
+            self._log(f"Geraet {ieee} ist beigetreten")
 
     def _on_set(self, topic, payload, retain) -> None:
         ieee = topic.split("/")[1]
@@ -143,13 +168,21 @@ def main() -> None:  # laeuft im Container (E2E gateway2), getestet in test_fake
     )
     bus.start()
     bus.wait_connected()
-    z2m = FakeZigbee2Mqtt(bus, wall=time.time)  # last_seen wie Zigbee2MQTT: der retained-Pfad kommt in die E2E
+    # last_seen wie Zigbee2MQTT: der retained-Pfad kommt in die E2E
+    z2m = FakeZigbee2Mqtt(bus, wall=time.time, log=lambda zeile: print(f"fake-z2m: {zeile}", flush=True))
     z2m.bridge(online=True)
     sensor = os.environ.get("FAKE_Z2M_SENSOR", "0x00124b0000000001")
     z2m.add_sensor(sensor)
     temperature = float(os.environ.get("FAKE_Z2M_TEMPERATURE", "20.0"))
     # E2E gateway2: Bedienwunsch am Thermostat; kommagetrennt auch mehrere (zweiter Heizkreis)
     thermostate = [t for t in os.environ.get("FAKE_Z2M_THERMOSTAT", "").split(",") if t]
+    if os.environ.get("FAKE_Z2M_THERMOSTAT_ERST_BEI_KOPPLUNG"):
+        # E2E Kopplung ueber das Portal: die Thermostate sind Aqara W100 und treten erst nach permit_join bei
+        for thermostat in thermostate:
+            z2m.add_thermostat_nach_kopplung(
+                thermostat, thermostat_mode="ON", system_mode="heat", occupied_heating_setpoint=20.0,
+                local_temperature=temperature, temperature=temperature, battery=90)
+        thermostate = []
     for thermostat in thermostate:
         z2m.add_thermostat(thermostat)
         z2m.report(thermostat, occupied_heating_setpoint=20.0, local_temperature=temperature, battery_low=False)
