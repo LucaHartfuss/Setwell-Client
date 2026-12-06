@@ -703,7 +703,7 @@ def start_server(
             else:
                 self._answer(code)
 
-        def _formular(self, max_felder: int, max_bytes: int = ANMELDUNG_MAX_BYTES,
+        def _formular(self, max_felder: int, max_bytes: int = FORMULAR_MAX_BYTES,
                       als_seite: bool = False) -> dict[str, list[str]] | None:
             """Der Koerper eines Formulars (`application/x-www-form-urlencoded`, hoechstens `max_bytes`): Typ und Laenge
             werden vor dem Lesen geprueft. Ist er unbrauchbar, ist die Antwort schon gesendet und das Ergebnis None."""
@@ -725,7 +725,7 @@ def start_server(
                 self._abgewiesen(400, "formular", als_seite)
                 return None
 
-        def _geschuetzt(self, treffer: tuple[str, Sitzungen], max_felder: int, max_bytes: int = ANMELDUNG_MAX_BYTES,
+        def _geschuetzt(self, treffer: tuple[str, Sitzungen], max_felder: int, max_bytes: int = FORMULAR_MAX_BYTES,
                         als_seite: bool = False) -> dict[str, list[str]] | None:
             """Der Koerper eines Formulars hinter der Anmeldung (Sitzung schon geprueft): Origin ist Pflicht (genau einer,
             kein fremder Ursprung), dann der Koerper, dann das CSRF-Token der Sitzung (genau ein Feld `csrf`). Bei jedem
