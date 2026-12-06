@@ -11,7 +11,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeGuard
@@ -70,6 +70,10 @@ class NotLoggedIn(Exception):
 
 class TokenUnavailable(Exception):
     """Das IAM ist nicht erreichbar; die Anmeldung gilt weiter."""
+
+
+class ForeignAccount(Exception):
+    """Das neue Konto sieht die lokal gebundene Anlage nicht: die Anmeldung wird verworfen, die Token-Datei bleibt."""
 
 
 class LoginRejected(Exception):
@@ -161,9 +165,16 @@ class TokenStore:
         return {"state_hash": hashlib.sha256(state.encode()).hexdigest(),
                 "authorize_url": f"{iam_base()}{AUTHORIZE_PATH}?{query}"}
 
-    def anmeldung_abschliessen(self, code: str) -> None:
+    def anmeldung_abschliessen(self, code: str, *, sichten: Callable[[str], list[dict]] | None = None,
+                               kandidat: tuple[int, str] | None = None) -> None:
         """Tauscht den Code gegen Tokens; `client_id` und `redirect_uri` stammen aus der offenen Anmeldung, die in jedem
-        Fall verbraucht ist (auch bei Ablehnung oder unerreichbarem IAM). Eine bestehende Anmeldung bleibt dabei erhalten."""
+        Fall verbraucht ist (auch bei Ablehnung oder unerreichbarem IAM). Eine bestehende Anmeldung bleibt dabei erhalten.
+
+        Bindung: Ist die Token-Datei an eine Anlage gebunden (`bindung`: installation_id und gateway_serial, lokal
+        festgehalten), muss das neue Konto sie sehen, bevor die Datei geschrieben wird (`sichten` liefert die Anlagen des
+        Kontos zum neuen Zugangstoken, TokenUnavailable bei nicht erreichbarer API); sonst ForeignAccount und die Datei
+        bleibt unveraendert. Die Bindung kommt nie aus `kandidat` (der Konfiguration des Servers): ohne Bindung bindet
+        der erste Abschluss, bei dem das neue Konto den Kandidaten sieht; vorher ist Ersetzen frei."""
         with self._locked():
             data = self._load()
             pending = data.pop("pending", None)
@@ -176,7 +187,32 @@ class TokenStore:
                 "redirect_uri": pending["redirect_uri"], "code_verifier": pending["verifier"]})
             if body is None:
                 raise LoginRejected()
-            self._save(self._with_tokens({"client_id": pending["client_id"]}, body))
+            neu = self._with_tokens({"client_id": pending["client_id"]}, body)
+            if "bindung" in data:
+                bindung = self._bindung(data["bindung"])
+                if bindung is None or sichten is None:
+                    logger.warning("Anmeldung verworfen: gebundene Anlage nicht pruefbar")
+                    raise ForeignAccount()
+                if not self._sieht(sichten(body["access_token"]), bindung):
+                    logger.warning("Anmeldung verworfen: das neue Konto sieht die gebundene Anlage nicht")
+                    raise ForeignAccount()
+                neu["bindung"] = data["bindung"]
+            elif sichten is not None and kandidat is not None:
+                if self._sieht(sichten(body["access_token"]), kandidat):
+                    neu["bindung"] = {"installation_id": kandidat[0], "gateway_serial": kandidat[1]}
+            self._save(neu)
+
+    @staticmethod
+    def _bindung(wert: object) -> tuple[int, str] | None:
+        if (isinstance(wert, dict) and type(wert.get("installation_id")) is int
+                and isinstance(wert.get("gateway_serial"), str) and wert["gateway_serial"]):
+            return wert["installation_id"], wert["gateway_serial"]
+        return None
+
+    @staticmethod
+    def _sieht(anlagen: list[dict], gesucht: tuple[int, str]) -> bool:
+        """Beide Teile der Kennung muessen in demselben Eintrag stehen."""
+        return any(a.get("installation_id") == gesucht[0] and a.get("gateway_serial") == gesucht[1] for a in anlagen)
 
     def _offen(self, pending: object) -> TypeGuard[dict]:
         return (isinstance(pending, dict) and all(isinstance(pending.get(k), str)
@@ -203,7 +239,8 @@ class TokenStore:
             if body is None:
                 # Ein vorbereiteter PKCE-Zustand bleibt, die laufende Anmeldung im Portal gelingt noch
                 kept = {"pending": data["pending"]} if isinstance(data.get("pending"), dict) else {}
-                self._save({"client_id": data.get("client_id"), "abgelaufen": True, **kept})
+                bindung = {"bindung": data["bindung"]} if "bindung" in data else {}  # das Konto bleibt gebunden
+                self._save({"client_id": data.get("client_id"), "abgelaufen": True, **kept, **bindung})
                 raise NotLoggedIn("Die Anmeldung bei Viessmann ist abgelaufen.")
             data = self._with_tokens(data, body)
             self._save(data)
