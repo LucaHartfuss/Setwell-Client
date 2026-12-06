@@ -304,4 +304,4 @@ def test_main_heilen_ruft_heilen_mit_der_wurzel(root, monkeypatch):
 
 def test_die_speicher_stehen_fest():
     erwartet = (Path("/var/lib/docker"), Path("/var/lib/containerd"))
-    assert firstboot.DOCKER_SPEICHER == erwartet
+    assert erwartet == firstboot.DOCKER_SPEICHER
