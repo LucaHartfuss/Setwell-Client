@@ -52,18 +52,29 @@ def test_hotspot_flut_stoert_die_regelung_nicht_und_haelt_die_grenzen(welt, capl
     assert flut.lan_antwort == b"", flut.lan_antwort[:80]  # Absender im Hausnetz: Verbindung zu, ohne Antwort
     assert flut.kopf_antwort == b"", flut.kopf_antwort[:80]  # der Kopf von 6 MB: Verbindung zu, ohne Antwort
 
-    # hoechstens HOTSPOT_SITZUNG_MAX Sitzungen: bei MAX + 2 Aufrufen nacheinander gelten nur die juengsten MAX (die
-    # juengsten zuerst geprueft, denn eine ungueltige Sitzung legt beim Abweisen eine neue an)
-    absender = "127.0.0.21"
+    # hoechstens HOTSPOT_SITZUNG_MAX Sitzungen: bei MAX + 2 Aufrufen aus MAX + 2 verschiedenen Adressen nacheinander
+    # gelten nur die juengsten MAX (die juengsten zuerst geprueft, denn eine ungueltige Sitzung legt beim Abweisen eine neue an)
     sitzungen = []
-    for _ in range(HOTSPOT_SITZUNG_MAX + 2):
-        code, kopf, koerper = seite_holen(port, absender)
+    for nr in range(HOTSPOT_SITZUNG_MAX + 2):
+        code, kopf, koerper = seite_holen(port, f"127.0.0.{21 + nr}")
         assert code == 200
         sitzungen.append(sitzung_aus(kopf, koerper))
-    codes = [wlan_senden(port, absender, cookie, csrf, KANARIE_SSID, KANARIE_PASSWORT)
-             for cookie, csrf in reversed(sitzungen)]
+    codes = [wlan_senden(port, f"127.0.0.{21 + nr}", cookie, csrf, KANARIE_SSID, KANARIE_PASSWORT)
+             for nr, (cookie, csrf) in reversed(list(enumerate(sitzungen)))]
     assert codes == [200] * HOTSPOT_SITZUNG_MAX + [401] * 2, codes
     assert wlan.gespeichert == [(KANARIE_SSID, KANARIE_PASSWORT)] * HOTSPOT_SITZUNG_MAX  # nur gueltige Sitzungen schreiben
+
+    # hoechstens eine Sitzung je Adresse: holt eine Adresse mehrfach, gilt nur ihre juengste (diese zuerst geprueft)
+    absender = "127.0.0.40"
+    mehrfach = []
+    for _ in range(3):
+        code, kopf, koerper = seite_holen(port, absender)
+        assert code == 200
+        mehrfach.append(sitzung_aus(kopf, koerper))
+    codes = [wlan_senden(port, absender, cookie, csrf, KANARIE_SSID, KANARIE_PASSWORT)
+             for cookie, csrf in reversed(mehrfach)]
+    assert codes == [200, 401, 401], codes
+    sitzungen += mehrfach
 
     # kein Geheimnis im Log: weder WLAN-Passwort noch Sitzung noch CSRF-Token
     protokoll = caplog.text
