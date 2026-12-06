@@ -643,22 +643,18 @@ def start_server(
             return str(ip) if ip is not None else self.client_address[0]
 
         def _sitzung_treffer(self) -> tuple[str, Sitzungen] | None:
-            """Token und Topf der gueltigen Sitzung aus dem Cookie, sonst None: eine Passwort-Sitzung (jede Adresse) oder
-            eine Hotspot-Sitzung dieser Adresse, solange `_hotspot_ohne_passwort` jetzt gilt. Die Sitzung, die diese
-            Anfrage selbst angelegt hat (`_neue_sitzung`), gilt fuer diese Anfrage; ihr Cookie traegt die Antwort."""
-            if zugang is None:
+            """Token und Topf der gueltigen Hotspot-Sitzung aus dem Cookie, sonst None (die Sitzung gilt nur fuer die Adresse,
+            an die sie gebunden wurde). Die Sitzung, die diese Anfrage selbst angelegt hat (`_neue_sitzung`), gilt fuer
+            diese Anfrage; ihr Cookie traegt die Antwort."""
+            if nur_health:
                 return None
             if self._neue_sitzung is not None:
                 return self._neue_sitzung
             for kopf in self.headers.get_all("Cookie", []):
                 for teil in kopf.split(";"):
                     name, _, wert = teil.strip().partition("=")
-                    if name != SITZUNG_COOKIE:
-                        continue
-                    if zugang.sitzungen.gueltig(wert):
-                        return wert, zugang.sitzungen
-                    if zugang.hotspot_sitzungen.gueltig(wert, self._adresse()) and self._hotspot_ohne_passwort():
-                        return wert, zugang.hotspot_sitzungen
+                    if name == SITZUNG_COOKIE and sitzungen.gueltig(wert, self._adresse()):
+                        return wert, sitzungen
             return None
 
         def _sitzung(self) -> str | None:
@@ -671,91 +667,60 @@ def start_server(
             treffer = self._sitzung_treffer()
             return treffer[1].csrf(treffer[0], self._adresse()) if treffer is not None else None
 
-        def _angemeldet(self) -> bool:
-            return zugang is None or self._sitzung() is not None  # ohne Zugang: Gesundheitsserver, nur Loopback des Hosts
-
-        def _sitzung_ausgeben(self, sitzungen: Sitzungen, ziel: str, adresse: str | None = None) -> None:
-            """Neue Sitzung im Topf `sitzungen`: 303 auf `ziel` mit dem Sitzungs-Cookie (die Passwort-Anmeldung; die
-            Hotspot-Sitzung kommt mit der Seite selbst, nie auf diesem Weg)."""
-            token = sitzungen.neu(adresse)
-            self._answer(303, extra=(("Location", ziel), ("Set-Cookie", f"{SITZUNG_COOKIE}={token}; {SITZUNG_ATTRIBUTE}")))
-
         def _hotspot_beitritt(self) -> bool:
-            """Darf diese Anfrage ohne Sitzung im offenen Hotspot eine bekommen (Zugang, kein Gesundheitsserver, kein
-            fremder Ursprung, `_hotspot_ohne_passwort`)? Gefragt bei GET auf Seiten und bei der Antwort auf eine
-            abgewiesene WLAN-Eingabe (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
-            return (zugang is not None and not nur_health and self._sitzung() is None
-                    and not self._fremder_ursprung() and self._hotspot_ohne_passwort())
+            """Darf diese Anfrage ohne Sitzung eine bekommen (kein Gesundheitsserver, kein fremder Ursprung)? Dass der
+            Absender im offenen Hotspot ist, hat `parse_request` schon geprueft. Gefragt bei GET auf Seiten und bei der
+            Antwort auf eine abgewiesene WLAN-Eingabe (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
+            return not nur_health and self._sitzung() is None and not self._fremder_ursprung()
 
         def do_GET(self):
             if not self._zugelassen():
                 return
-            if self.path in ("/", "/wlan") and self._hotspot_beitritt():
-                # Die Sitzung kommt mit der Antwort, nie per Umleitung auf sich selbst: eine cross-site Kette (Captive-
-                # Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis.
-                assert zugang is not None
-                self._neue_sitzung = (zugang.hotspot_sitzungen.neu(self._adresse()), zugang.hotspot_sitzungen)
-            elif self.path == "/anmelden" and self._hotspot_beitritt():
-                self._answer(303, extra=(("Location", "/"),))  # die Sitzung entsteht erst auf der Startseite
-                return
-            if self.path == "/anmelden" and not nur_health:
-                self._seite(200, render_anmeldung(None, self._sprache()))
-                return
-            if self.path == "/wlan" and not nur_health and zugang is not None:
-                if not self._angemeldet():
-                    self._answer(303, extra=(("Location", "/anmelden"),))
-                elif not self._wlan_erreichbar():
+            if nur_health:
+                if self.path != "/healthz":
                     self._answer(404)
-                else:
-                    self._wlan_seite()
-                return
-            if self.path not in (("/healthz",) if nur_health else ("/", "/healthz")):
-                if nur_health or self._angemeldet():
-                    self._answer(404)
-                else:
-                    self._answer(303, extra=(("Location", "/anmelden"),))
-                return
-            if not self._angemeldet():
-                if self.path == "/healthz":
-                    self._answer(401)
-                else:
-                    self._answer(303, extra=(("Location", "/anmelden"),))
-                return
-            data = snapshot_fn()
-            if self.path == "/healthz":
+                    return
+                data = snapshot_fn()
                 body = json.dumps({"server_ok": data["server_ok"], "runtime_status": data["laufzeit"],
                                    "zustand": data["zustand"]})
                 self._answer(200, body.encode(), "application/json")
                 return
-            werk = zugang.werk() if zugang is not None else None
-            wlan_link = self._wlan_erreichbar()
-            data = {**data, "seriennummer": werk["seriennummer"] if werk is not None else None,
-                    "anmelde_url": self._anmelde_url(), "wlan_link": wlan_link,
-                    "wlan_verbindungsfehler": self._wlan_verbindungsfehler() if wlan_link else None}
+            if self.path not in ("/", "/wlan"):
+                self._answer(404)
+                return
+            if self._sitzung() is None:
+                if not self._hotspot_beitritt():
+                    self._answer(403)  # eine fremde Webseite loest den Aufruf aus: keine Sitzung, kein Inhalt
+                    return
+                # Die Sitzung kommt mit der Antwort, nie per Umleitung auf sich selbst: eine cross-site Kette (Captive-
+                # Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis.
+                self._neue_sitzung = (sitzungen.neu(self._adresse()), sitzungen)
+            if self.path == "/wlan":
+                self._wlan_seite()
+                return
+            werk = werk_lesen(werk_pfad) if werk_pfad is not None else None
+            data = {**snapshot_fn(), "seriennummer": werk["seriennummer"] if werk is not None else None,
+                    "wlan_verbindungsfehler": self._wlan_verbindungsfehler()}
             self._seite(200, render_html(data, self._sprache()))
 
         def do_POST(self):
             if not self._zugelassen():
                 return
-            if zugang is None:
+            if nur_health:
                 self.send_error(501)
                 return
-            if self.path == "/anmelden":
-                self._anmelden(zugang)
+            if self.path == "/":
+                self.send_error(501)
+                return
+            if self.path != "/wlan":
+                self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
+                self._answer(404)
                 return
             treffer = self._sitzung_treffer()
             if treffer is None:
-                if self.path == "/wlan" and self._wlan_erreichbar():
-                    self._wlan_abweisen(401, "sitzung")
-                else:
-                    self._answer(401)
-            elif self.path == "/wlan" and self._wlan_erreichbar():
-                self._wlan_wahl(treffer)
-            elif self.path == "/":
-                self.send_error(501)
+                self._wlan_abweisen(401, "sitzung")
             else:
-                self.close_connection = True  # ein ungelesener Koerper darf nicht als naechste Anfrage gelten
-                self._answer(404)
+                self._wlan_wahl(treffer)
 
         def _abgewiesen(self, code: int, grund: str, als_seite: bool) -> None:
             """Die Abweisung einer Eingabe: bei `als_seite` (die WLAN-Wahl) die Formularseite mit dem Grund, sonst nur der
@@ -807,10 +772,6 @@ def start_server(
                 return None
             return felder
 
-        def _wlan_erreichbar(self) -> bool:
-            """Gibt es die WLAN-Wahl fuer diesen Client? Nur mit Anschluss und nur aus dem Hotspot-Netz des Geraets."""
-            return wlan is not None and not nur_health and im_hotspot_netz(self.client_address[0])
-
         def _wlan_seite(self) -> None:
             """GET /wlan (Sitzung schon geprueft): Netze und Zustand vom Host; ohne Selbstaktualisierung."""
             if wlan is None:
@@ -850,8 +811,8 @@ def start_server(
             bleibt sie leer. Eingaben des Besuchers, Adressen und Kopfzeilen kommen weder in die Seite noch ins Journal."""
             self.close_connection = True  # der Koerper ist ungelesen oder nicht mehr gebraucht
             abweisung_zaehlen(grund)
-            if zugang is not None and self._hotspot_beitritt():
-                self._neue_sitzung = (zugang.hotspot_sitzungen.neu(self._adresse()), zugang.hotspot_sitzungen)
+            if self._hotspot_beitritt():
+                self._neue_sitzung = (sitzungen.neu(self._adresse()), sitzungen)
             csrf, sprache = self._csrf(), self._sprache()
             if csrf is None or wlan is None:
                 self._seite(code, render_wlan_abweisung(grund, sprache))
@@ -862,29 +823,6 @@ def start_server(
             except Exception:  # der Host darf die Abweisung nie verhindern
                 netze = Ergebnis(True, None, LEERER_ZUSTAND)
             self._seite(code, render_wlan(netze, csrf, sprache, abweisung=grund))
-
-        def _anmelden(self, zugang: Zugang) -> None:
-            """Formular mit nur dem Passwort."""
-            if self._fremder_ursprung():
-                self.close_connection = True
-                self._answer(403)  # ohne Pruefung und ohne Zaehlung
-                return
-            felder = self._formular(max_felder=4)
-            if felder is None:
-                return
-            passwort = felder.get("passwort", [])
-            if len(passwort) != 1:
-                self._answer(400)
-                return
-            ergebnis = zugang.pruefstelle.anmelden(passwort[0])
-            if ergebnis == "ok":
-                self._sitzung_ausgeben(zugang.sitzungen, "/")
-                return
-            if ergebnis == "falsch":
-                logger.warning("Anmeldung fehlgeschlagen von %s", self.client_address[0])  # nie die Eingabe
-            code = {"falsch": 401, "gesperrt": 429, "belegt": 429, "kein_werk": 503}[ergebnis]
-            warten = (("Retry-After", str(zugang.pruefstelle.sperre_rest() if ergebnis == "gesperrt" else 1)),)
-            self._seite(code, render_anmeldung(ergebnis, self._sprache()), warten if code == 429 else ())
 
     server = _BegrenzterServer(("0.0.0.0", port), Handler, MAX_VERBINDUNGEN)
     threading.Thread(target=server.serve_forever, name="diagnose", daemon=True).start()
