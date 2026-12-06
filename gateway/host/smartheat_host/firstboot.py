@@ -13,16 +13,19 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   dem Laden muss jedes Image da sein, sonst loescht der Lauf seine neuen Merker, meldet im Journal "FEHLER:
   Container-Images fehlen nach dem Laden der Archive" und endet mit Exit 1 (systemd wiederholt nach 30 s), ohne `up`. Fehlt ein Geraet aus devices: (Zigbee-Stick),
   startet der Schritt alle Dienste ausser zigbee2mqtt und endet mit Exit 0 (ein fehlender Stick ist eine Meldung, kein
-  Fehler); mit Geraet schreibt er vorher `host/zigbee_adapter` (Eigenschaft der udev-Regel) und startet alles. Ein offener
+  Fehler); erkennt er dabei keinen Dienst, startet er nichts und endet mit Exit 1 (`up` ohne Liste startete alles). Die
+  Phase `gestartet` steht nur nach einem tatsaechlichen `up` (voll oder Teilstart), nicht wenn der Updater uebernimmt;
+  mit Geraet schreibt er vorher `host/zigbee_adapter` (Eigenschaft der udev-Regel) und startet alles. Ein offener
   Updater-Auftrag (in_progress oder ein Systemwechsel `system`, auch erst waehrend des Ladens eroeffnet) oder ein
   Bundle-Wechsel gehoert dem Updater: dann nur laden, nicht starten.
 - `zigbee` (smartheat-zigbee.service, von der udev-Regel beim Einstecken des Sticks gezogen, auch beim Kaltstart): unter
   der Compose-Sperre startet es `init` und `zigbee2mqtt` des laufenden Bundles, nachdem es `host/zigbee_adapter`
-  geschrieben hat; fehlen Bundle oder Images oder gehoert der Stack dem Updater, tut es nichts (Exit 0).
+  geschrieben hat; fehlen Bundle, Images oder das Geraet (etwa nach der Docker-Heilung ohne Stick) oder gehoert der Stack
+  dem Updater, tut es nichts (Exit 0).
 - `heilen` (smartheat-dockerheilung.service, nur wenn docker.service scheitert): setzt einen Docker-Speicher zurueck, den ein
   Stromausfall mitten im Laden zerschossen hat (beschaedigte Datenbank von Docker oder containerd). Der Speicher wird nur
   beiseite geschoben, wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen; je Start
-  hoechstens einmal. Reihenfolge: Heilmerker, Docker stoppen, Lade-Merker (`host/geladen/*`, `host/dockerbereit`) loeschen,
+  hoechstens einmal; die erste Journalzeile nennt das Ergebnis von docker.service als Grund. Reihenfolge: Heilmerker, Docker stoppen, Lade-Merker (`host/geladen/*`, `host/dockerbereit`) loeschen,
   verschieben (Ordner `defekt/<Stempel>-<Boot-Kennung>`), Docker und Abhaengige starten, erst danach aeltere
   `defekt/`-Ordner loeschen (nur bei Erfolg). Nutzdaten (`data`, `zigbee2mqtt`, `bus`) bleiben unberuehrt.
 
@@ -247,6 +250,9 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
         if fehlt:
             logger.warning("Zigbee-Stick fehlt (%s): das Gateway startet ohne %s", ", ".join(fehlt), ZIGBEE_DIENST)
             dienste = tuple(name for name in bundles.compose_services(text) if name != ZIGBEE_DIENST)
+            if not dienste:  # `up` ohne Dienstliste startete alles, auch den Dienst, der das Geraet braucht
+                logger.error("FEHLER: Teilstart: keine Dienste erkannt, es wird nichts gestartet")
+                return 1
         else:
             dienste = None
         # Der Updater (startet parallel, nicht hinter diesem Schritt) kann waehrend des Ladens einen Auftrag eroeffnet oder
@@ -264,7 +270,7 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
                 else:
                     compose.up(version, dienste)
                 logger.info("Bundle %s gestartet", version)
-    _phase(root, boot, "gestartet")
+                _phase(root, boot, "gestartet")  # nur nach einem tatsaechlichen `up`
     return 0
 
 
@@ -291,10 +297,11 @@ def _adapter_schreiben(root: Path, adapter: str | None) -> None:
         dateien.schreiben_text(root / "host" / "zigbee_adapter", adapter + "\n", modus=dateien.LESBAR)
 
 
-def zigbee(root: Path, compose, adapter: Callable[[], str | None] = zigbee_adapter) -> int:
+def zigbee(root: Path, compose, adapter: Callable[[], str | None] = zigbee_adapter,
+           path_exists: Callable[[str], bool] = os.path.exists) -> int:
     """Nachstart nach dem Einstecken des Sticks (smartheat-zigbee.service, von udev gezogen): `init` und `zigbee2mqtt` des
-    laufenden Bundles. Fehlen Bundle oder Images oder gehoert der Stack dem Updater, geschieht nichts (Exit 0): der volle
-    Start (`run`) startet dann alles selbst."""
+    laufenden Bundles. Fehlen Bundle, Images oder das Geraet oder gehoert der Stack dem Updater, geschieht nichts (Exit 0):
+    der volle Start (`run`) startet dann alles selbst."""
     with compose.sperre():
         state = updater.State.load(root / "updater" / "state.json")
         if state.in_progress or state.system or state.current is None:
@@ -304,8 +311,13 @@ def zigbee(root: Path, compose, adapter: Callable[[], str | None] = zigbee_adapt
         if not datei.is_file():
             logger.info("Zigbee-Nachstart: Bundle %s fehlt, der volle Start uebernimmt", state.current)
             return 0
-        if any(not compose.has_image(ref) for ref in bundles.compose_images(datei.read_text())):
+        text = datei.read_text()
+        if any(not compose.has_image(ref) for ref in bundles.compose_images(text)):
             logger.info("Zigbee-Nachstart: Images fehlen noch, der volle Start uebernimmt")
+            return 0
+        fehlt = [pfad for pfad in bundles.compose_devices(text) if not path_exists(pfad)]
+        if fehlt:  # etwa nach der Docker-Heilung ohne Stick: das Einstecken zieht den Nachstart erneut
+            logger.info("Zigbee-Nachstart: Geraet fehlt (%s), nichts zu starten", ", ".join(fehlt))
             return 0
         _adapter_schreiben(root, adapter())
         compose.up(state.current, ("init", ZIGBEE_DIENST))
@@ -317,6 +329,18 @@ def _systemctl(*args: str) -> None:
     ergebnis = subprocess.run(["systemctl", *args], check=False)
     if ergebnis.returncode != 0:
         logger.warning("systemctl %s endete mit %d", " ".join(args), ergebnis.returncode)
+
+
+def _docker_ergebnis(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str:
+    """Ergebnis von docker.service (`systemctl show -p Result`: etwa exit-code, timeout, signal), der Grund der Heilung für das
+    Journal; jeder Lesefehler ist "unbekannt"."""
+    try:
+        ergebnis = run(["systemctl", "show", "docker.service", "-p", "Result", "--value"], capture_output=True, text=True,
+                       check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "unbekannt"
+    wert = (ergebnis.stdout or "").strip()
+    return wert if ergebnis.returncode == 0 and wert else "unbekannt"
 
 
 def _stempel() -> str:
@@ -373,9 +397,10 @@ def _beiseite(speicher: tuple[Path, ...], fs_wurzel: Path, ziel_wurzel: Path) ->
 
 def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: Callable[..., None] = _systemctl,
            speicher: tuple[Path, ...] = DOCKER_SPEICHER, fs_wurzel: Path = Path("/persistent"),
-           boot_id: Callable[[], str] = _boot_id, stempel: Callable[[], str] = _stempel) -> int:
+           boot_id: Callable[[], str] = _boot_id, stempel: Callable[[], str] = _stempel,
+           docker_ergebnis: Callable[[], str] = _docker_ergebnis) -> int:
     """Setzt den Docker-Speicher zurueck (Modul-Kopf). 0: nichts getan oder geheilt; 1: Verschieben gescheitert (Docker wird
-    trotzdem gestartet)."""
+    trotzdem gestartet). Die erste Journalzeile der Heilung nennt das Ergebnis von docker.service als Grund."""
     boot = boot_id()
     merker = root / "host" / "heilung"
     try:
@@ -394,6 +419,7 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
         return 0
     dateien.schreiben_text(merker, boot + "\n", modus=dateien.LESBAR)  # vor dem Verschieben: ein Abbruch heilt nicht zweimal
     _phase(root, boot, "heilung")
+    logger.warning("Heilung beginnt: docker.service endete mit Ergebnis %s", docker_ergebnis())
     defekt = fs_wurzel / "defekt"
     name = f"{stempel()}-{boot[:8]}"  # ohne RTC/NTP kann der Stempel wiederkehren: die Boot-Kennung macht ihn je Start eindeutig
     systemctl("stop", "docker.socket", "docker.service", "containerd.service")

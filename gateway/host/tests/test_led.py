@@ -271,6 +271,16 @@ def test_die_laufzeit_schreibt_genau_die_felder_die_die_led_liest(tmp_path):
     assert led.state_from_file(_state(tmp_path, "keine_verbindung")) == "keine_verbindung"
 
 
+def test_ein_stempel_in_der_zukunft_ist_nicht_frisch(tmp_path):
+    # Wanduhr nach einem Stromabbruch hinter st_mtime (fake-hwclock): negatives Alter zaehlt nicht als frisch
+    assert led.state_from_file(_state(tmp_path, "regelt", age=-100)) == "stoerung"
+    wlan = tmp_path / "led_wlan.json"
+    wlan.write_text(json.dumps({"hotspot_offen": True}))
+    zukunft = time.time() + 100
+    os.utime(wlan, (zukunft, zukunft))
+    assert led.hotspot_offen(wlan) is False
+
+
 def test_ein_veralteter_oder_unbekannter_zustand_bleibt_stoerung_auch_mit_alten_feldern(tmp_path):
     veraltet = _state_mit_feldern(tmp_path, "regelt", code_fenster=True)
     alt = time.time() - 301

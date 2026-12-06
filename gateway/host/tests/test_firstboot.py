@@ -330,7 +330,7 @@ def test_run_defaults_to_the_werkseinstellung_of_the_image():
 
 
 def _zigbee(root, compose, adapter="ember"):
-    return firstboot.zigbee(root, compose, adapter=lambda: adapter)
+    return firstboot.zigbee(root, compose, adapter=lambda: adapter, path_exists=lambda p: True)
 
 
 def test_zigbee_startet_mit_images_init_und_zigbee2mqtt_unter_der_sperre_und_schreibt_den_adapter(root_voll):
@@ -367,7 +367,7 @@ def test_zigbee_mit_offenem_updater_auftrag_tut_nichts_und_endet_mit_exit_0(root
 
 def test_zigbee_ohne_lesbaren_adapter_startet_trotzdem_und_laesst_die_datei_stehen(root_voll):
     compose = FakeCompose()
-    assert firstboot.zigbee(root_voll, compose, adapter=lambda: None) == 0
+    assert firstboot.zigbee(root_voll, compose, adapter=lambda: None, path_exists=lambda p: True) == 0
     assert compose.dienste == [("init", "zigbee2mqtt")] and not (root_voll / "host" / "zigbee_adapter").exists()
 
 
@@ -873,3 +873,58 @@ def test_das_laden_der_archive_liegt_ausserhalb_der_sperre(root, werkein):
         faden.join(2)
     assert _lauf(root, runner, werkein, load=laden) == 0
     assert gehalten == [True, True]
+
+
+# --- Nachstart ohne Stick, Phase gestartet, leere Dienstliste ------------------------------------------------------------
+
+
+def test_zigbee_ohne_geraet_startet_nichts_und_endet_mit_exit_0(root_voll, caplog):
+    compose = FakeCompose()
+    with caplog.at_level(logging.INFO):
+        code = firstboot.zigbee(root_voll, compose, adapter=lambda: "ember", path_exists=lambda p: False)
+    assert code == 0 and compose.ups == []
+    assert not (root_voll / "host" / "zigbee_adapter").exists()
+    assert "/dev/zigbee" in caplog.text
+
+
+def test_zigbee_mit_geraet_startet_wie_bisher(root_voll):
+    compose = FakeCompose()
+    assert firstboot.zigbee(root_voll, compose, adapter=lambda: "ember", path_exists=lambda p: True) == 0
+    assert compose.dienste == [("init", "zigbee2mqtt")]
+
+
+def _phasen_namen(root):
+    return [z.split()[0] for z in (root / "host" / "startphasen").read_text().splitlines()[1:]]
+
+
+def test_die_phase_gestartet_fehlt_wenn_der_updater_uebernommen_hat(root, werkein):
+    updater.State(current="0.3.0", system=SYSTEM_AUFTRAG).save(root / "updater" / "state.json")
+    compose = FakeCompose()
+    assert _lauf(root, compose, werkein) == 0 and compose.ups == []
+    assert "gestartet" not in _phasen_namen(root)
+
+
+def test_die_phase_gestartet_fehlt_wenn_der_updater_waehrend_des_ladens_uebernimmt(root, werkein):
+    def laden(_archiv):
+        updater.State(current="0.3.0", system=SYSTEM_AUFTRAG).save(root / "updater" / "state.json")
+
+    compose = FakeCompose()
+    assert _lauf(root, compose, werkein, load=laden) == 0 and compose.ups == []
+    assert "gestartet" not in _phasen_namen(root)
+
+
+def test_die_phase_gestartet_steht_nach_dem_teilstart_und_nach_dem_vollstart(root_voll, werkein):
+    assert _lauf(root_voll, FakeCompose(), werkein, path_exists=lambda p: False) == 0
+    assert "gestartet" in _phasen_namen(root_voll)
+    assert _lauf(root_voll, FakeCompose(), werkein) == 0
+    assert "gestartet" in _phasen_namen(root_voll)
+
+
+def test_ohne_erkannte_dienste_startet_der_teilstart_nichts_und_endet_mit_exit_1(root, werkein, caplog):
+    # `root` kennt nur zigbee2mqtt: ohne Stick bliebe nichts uebrig, `up` ohne Dienstliste startete alles
+    compose = FakeCompose()
+    with caplog.at_level(logging.INFO):
+        code = _lauf(root, compose, werkein, path_exists=lambda p: False)
+    assert code == 1 and compose.ups == []
+    assert "Teilstart: keine Dienste erkannt" in caplog.text
+    assert "gestartet" not in _phasen_namen(root)

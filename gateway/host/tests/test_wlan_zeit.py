@@ -290,6 +290,18 @@ def test_uebernommen_ausdruecklich_zaehlt_nur_ein_echtes_true_in_frischer_datei(
     assert wlan.uebernommen_ausdruecklich(tmp_path / "fehlt.json") is False
 
 
+def test_eine_datei_mit_stempel_in_der_zukunft_ist_nicht_frisch(tmp_path):
+    # Wanduhr nach einem Stromabbruch hinter st_mtime (fake-hwclock): negatives Alter ist Zweifel, nicht frisch
+    jetzt = 1_000_000.0
+    pfad = _datei(tmp_path, {"uebernommen": True, "zustand": "startet"})
+    os.utime(pfad, (jetzt + 100, jetzt + 100))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is False
+    assert wlan.uebernommen_ausdruecklich(pfad, lambda: jetzt) is False  # Zweifel: nicht uebernommen
+    pfad.write_text(json.dumps({"uebernommen": False}))
+    os.utime(pfad, (jetzt + 100, jetzt + 100))
+    assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is True  # Zweifel: uebernommen
+
+
 def test_laufzeit_lebt_nur_bei_frischer_lesbarer_datei_mit_objekt(tmp_path):
     jetzt = 1_000_000.0
     pfad = _datei(tmp_path, {"zustand": "startet"})

@@ -49,7 +49,7 @@ def hotspot_offen(path: Path, now: Callable[[], float] = time.time) -> bool:
     """True nur, wenn die frische Datei `hotspot_offen: true` meldet; fehlende, alte oder kaputte Dateien zaehlen nicht."""
     try:
         data, info = lesen.read_stat(path)
-        if now() - info.st_mtime > WLAN_STALE_SECONDS:
+        if not 0 <= now() - info.st_mtime <= WLAN_STALE_SECONDS:  # auch hier gilt ein Stempel in der Zukunft als nicht frisch
             return False
         return lesen.parse_json(data).get("hotspot_offen") is True
     except (OSError, ValueError, AttributeError):
@@ -90,7 +90,7 @@ def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei
     except OSError:
         return ohne_frischen_stand()
     try:
-        if now() - info.st_mtime > STALE_SECONDS:
+        if not 0 <= now() - info.st_mtime <= STALE_SECONDS:  # ein Stempel in der Zukunft (Wanduhr zurueck) ist nicht frisch
             return ohne_frischen_stand()
         inhalt = lesen.parse_json(data)
         zustand = inhalt.get("zustand")

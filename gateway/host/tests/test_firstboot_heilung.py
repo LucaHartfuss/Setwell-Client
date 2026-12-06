@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -85,6 +86,8 @@ def test_der_start_haelt_die_phasen_je_boot_fest(root, werkein):
 
 
 def test_ein_start_ohne_stick_haelt_alle_phasen_fest_und_endet_mit_exit_0(root, werkein):
+    compose_datei = root / "bundles" / "0.3.0" / "docker-compose.yml"
+    compose_datei.write_text(COMPOSE + "  mosquitto:\n    image: m@sha256:" + "c" * 64 + "\n")
     assert _lauf(root, FakeCompose(), werkein, path_exists=lambda p: False) == 0
     assert _phasen(root)[1] == ["docker", "geladen", "gestartet"]
 
@@ -171,7 +174,8 @@ class Heil:
 
     def heilen(self):
         return firstboot.heilen(self.root, self.werk, systemctl=self.systemctl, speicher=self.speicher,
-                                fs_wurzel=self.persistent, boot_id=lambda: self.boot, stempel=lambda: next(self.stempel))
+                                fs_wurzel=self.persistent, boot_id=lambda: self.boot, stempel=lambda: next(self.stempel),
+                                docker_ergebnis=lambda: "exit-code")
 
     def beiseite(self):
         ordner = self.persistent / "defekt"
@@ -201,6 +205,28 @@ def test_heilen_verschiebt_beide_speicher_und_startet_in_der_reihenfolge(heil):
     assert heil.systemctl.aufrufe == AUFRUFE
     # beim Stoppen ist der Speicher noch voll, ab dem Zuruecksetzen leer: erst stoppen, dann verschieben
     assert heil.systemctl.leer[0] == [False, False] and heil.systemctl.leer[1] == [True, True]
+
+
+def test_die_heilung_nennt_zu_beginn_den_grund_aus_dem_ergebnis_von_docker(heil, caplog):
+    with caplog.at_level(logging.INFO):
+        assert firstboot.heilen(heil.root, heil.werk, systemctl=heil.systemctl, speicher=heil.speicher,
+                                fs_wurzel=heil.persistent, boot_id=lambda: heil.boot, stempel=lambda: "2026120T",
+                                docker_ergebnis=lambda: "exit-code") == 0
+    zeilen = [r.getMessage() for r in caplog.records if "Heilung" in r.getMessage()]
+    assert "exit-code" in zeilen[0] and "docker.service" in zeilen[0]
+
+
+def test_ein_nicht_lesbares_docker_ergebnis_heisst_unbekannt():
+    def kaputt(*args, **kwargs):
+        raise OSError("kein systemctl")
+
+    assert firstboot._docker_ergebnis(run=kaputt) == "unbekannt"
+    leer = subprocess.CompletedProcess([], 0, stdout="\n")
+    assert firstboot._docker_ergebnis(run=lambda *a, **k: leer) == "unbekannt"
+    fehler = subprocess.CompletedProcess([], 1, stdout="exit-code\n")
+    assert firstboot._docker_ergebnis(run=lambda *a, **k: fehler) == "unbekannt"
+    gut = subprocess.CompletedProcess([], 0, stdout="exit-code\n")
+    assert firstboot._docker_ergebnis(run=lambda *a, **k: gut) == "exit-code"
 
 
 def test_heilen_leert_die_geladen_merker_und_laesst_nutzdaten_und_andere_host_dateien(heil):

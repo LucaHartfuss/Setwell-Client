@@ -190,7 +190,7 @@ def uebernommen_lesen(pfad: Path, jetzt: Callable[[], float] = time.time) -> boo
     30 Minuten."""
     try:
         daten, info = lesen.read_stat(pfad)
-        if jetzt() - info.st_mtime > STAND_ALTER_MAX_S:
+        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
             return True
         return lesen.parse_json(daten).get("uebernommen") is not False
     except (OSError, ValueError, AttributeError):
@@ -203,7 +203,7 @@ def uebernommen_ausdruecklich(pfad: Path, jetzt: Callable[[], float] = time.time
     WLAN-Wechsels (Meldung an den Server) darf nie aus einem Zweifel entstehen."""
     try:
         daten, info = lesen.read_stat(pfad)
-        if jetzt() - info.st_mtime > STAND_ALTER_MAX_S:
+        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
             return False
         return lesen.parse_json(daten).get("uebernommen") is True
     except (OSError, ValueError, AttributeError):
@@ -216,7 +216,7 @@ def laufzeit_lebt(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
     Laufzeit bleibt der Hotspot zu."""
     try:
         daten, info = lesen.read_stat(pfad)
-        if jetzt() - info.st_mtime > STAND_ALTER_MAX_S:
+        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
             return False
         return isinstance(lesen.parse_json(daten), dict)
     except (OSError, ValueError, AttributeError):
