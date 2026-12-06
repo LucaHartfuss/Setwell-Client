@@ -165,16 +165,21 @@ class TokenStore:
         return {"state_hash": hashlib.sha256(state.encode()).hexdigest(),
                 "authorize_url": f"{iam_base()}{AUTHORIZE_PATH}?{query}"}
 
-    def anmeldung_abschliessen(self, code: str, *, sichten: Callable[[str], list[dict]] | None = None,
+    def anmeldung_abschliessen(self, code: str, *, sichten: Callable[[str], list[dict]],
+                               sichten_alt: Callable[[str], list[dict]],
                                kandidat: tuple[int, str] | None = None) -> None:
         """Tauscht den Code gegen Tokens; `client_id` und `redirect_uri` stammen aus der offenen Anmeldung, die in jedem
         Fall verbraucht ist (auch bei Ablehnung oder unerreichbarem IAM). Eine bestehende Anmeldung bleibt dabei erhalten.
 
-        Bindung: Ist die Token-Datei an eine Anlage gebunden (`bindung`: installation_id und gateway_serial, lokal
-        festgehalten), muss das neue Konto sie sehen, bevor die Datei geschrieben wird (`sichten` liefert die Anlagen des
-        Kontos zum neuen Zugangstoken, TokenUnavailable bei nicht erreichbarer API); sonst ForeignAccount und die Datei
-        bleibt unveraendert. Die Bindung kommt nie aus `kandidat` (der Konfiguration des Servers): ohne Bindung bindet
-        der erste Abschluss, bei dem das neue Konto den Kandidaten sieht; vorher ist Ersetzen frei."""
+        Bindung (`bindung`: installation_id und gateway_serial, lokal festgehalten): `sichten` und `sichten_alt` sind
+        Pflicht (kein Aufrufer ueberspringt die Pruefung) und liefern die Anlagen eines Kontos zu einem Zugangstoken
+        (TokenUnavailable bei nicht erreichbarer API, NotLoggedIn bei einem abgelehnten Token). Die Pruefung laeuft vor
+        dem Schreiben; bei ForeignAccount bleibt die Datei unveraendert (ausser einem erneuerten alten Token).
+        - Gebunden: das neue Konto muss die gebundene Anlage sehen; der Kandidat (die Konfiguration des Servers) zaehlt nie.
+        - Ungebunden, aber mit altem Token: der Kandidat muss vom neuen UND vom alten Konto gesehen werden, dann wird
+          ersetzt und gebunden; ohne Kandidat oder bei fehlender Sicht ForeignAccount.
+        - Ungebunden ohne alten Token oder mit nachweislich ungueltigem (invalid_grant, abgelehnt): Ersetzen ist frei,
+          gebunden wird, wenn das neue Konto den Kandidaten sieht."""
         with self._locked():
             data = self._load()
             pending = data.pop("pending", None)
@@ -190,17 +195,39 @@ class TokenStore:
             neu = self._with_tokens({"client_id": pending["client_id"]}, body)
             if "bindung" in data:
                 bindung = self._bindung(data["bindung"])
-                if bindung is None or sichten is None:
-                    logger.warning("Anmeldung verworfen: gebundene Anlage nicht pruefbar")
-                    raise ForeignAccount()
-                if not self._sieht(sichten(body["access_token"]), bindung):
+                if bindung is None or not self._sieht(sichten(body["access_token"]), bindung):
                     logger.warning("Anmeldung verworfen: das neue Konto sieht die gebundene Anlage nicht")
                     raise ForeignAccount()
                 neu["bindung"] = data["bindung"]
-            elif sichten is not None and kandidat is not None:
-                if self._sieht(sichten(body["access_token"]), kandidat):
+            else:
+                alt = self._alter_zugang(data)
+                alt_sieht = None  # None: kein verwertbares altes Konto
+                if alt is not None:
+                    try:
+                        alt_sieht = kandidat is not None and self._sieht(sichten_alt(alt), kandidat)
+                    except NotLoggedIn:  # der alte Token ist nachweislich ungueltig
+                        alt_sieht = None
+                neu_sieht = kandidat is not None and self._sieht(sichten(body["access_token"]), kandidat)
+                if alt_sieht is not None and not (alt_sieht and neu_sieht):
+                    logger.warning("Anmeldung verworfen: bisheriges und neues Konto sehen nicht dieselbe Anlage der Konfiguration")
+                    raise ForeignAccount()
+                if neu_sieht and kandidat is not None:
                     neu["bindung"] = {"installation_id": kandidat[0], "gateway_serial": kandidat[1]}
             self._save(neu)
+
+    def _alter_zugang(self, data: dict) -> str | None:
+        """Zugangstoken der bisherigen Anmeldung (unter der Sperre erneuert und gespeichert, wenn noetig) oder None,
+        wenn es keine gibt oder sie nachweislich ungueltig ist (invalid_grant). TokenUnavailable, wenn offen."""
+        if not data.get("refresh_token"):
+            return None
+        if self._fresh(data):
+            return data["access_token"]
+        body = self._token_request({"grant_type": "refresh_token", "client_id": data.get("client_id"),
+                                    "refresh_token": data["refresh_token"]}, revoked_only=True)
+        if body is None:
+            return None
+        self._save(self._with_tokens(data, body))
+        return body["access_token"]
 
     @staticmethod
     def _bindung(wert: object) -> tuple[int, str] | None:

@@ -2,6 +2,10 @@
 
 ## Unveröffentlicht
 
+- Viessmann-Anmeldung: Das Gateway bindet die gespeicherte Anmeldung lokal an die Anlage und ersetzt sie nur durch ein Konto,
+  das diese Anlage sieht (bei noch ungebundener alter Anmeldung müssen das bisherige und das neue Konto die Anlage der
+  Konfiguration sehen); sonst meldet es `fremdes_konto` und die Anmeldung bleibt unverändert.
+
 - WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
   mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist

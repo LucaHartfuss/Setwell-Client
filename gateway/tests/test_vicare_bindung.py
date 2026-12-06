@@ -3,6 +3,7 @@ Konfiguration des Servers."""
 import json
 
 import pytest
+from conftest import EIN_KONTO
 from fake_vicare.server import GATEWAY, GOOD_CODE, INSTALLATION, FakeVicare
 from test_vicare_driver import BEGIN, FINISH, PARAMETER
 
@@ -54,6 +55,11 @@ def _kennung(anlage) -> tuple[int, str]:
     return anlage["installation_id"], anlage["gateway_serial"]
 
 
+def _nie(access_token):
+    """Das alte Konto wird nur ohne Bindung und mit gespeichertem Token befragt: sonst ist ein Aufruf ein Fehler."""
+    raise AssertionError("sichten_alt darf hier nicht aufgerufen werden")
+
+
 def _gebunden(tmp_path, wall=None):
     """TokenStore mit angemeldetem, an ANLAGE_A gebundenem Konto (Zugang `zugang1`)."""
     zaehler = iter(range(1, 100))
@@ -65,7 +71,7 @@ def _gebunden(tmp_path, wall=None):
     pfad = tmp_path / "vicare.json"
     tokens = oauth.TokenStore(pfad, wall=wall or (lambda: 5000.0), iam="https://iam.test", post=post)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("c1", sichten=_Konto(pfad, ANLAGE_A), kandidat=_kennung(ANLAGE_A))
+    tokens.anmeldung_abschliessen("c1", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_nie, kandidat=_kennung(ANLAGE_A))
     return tokens
 
 
@@ -85,17 +91,132 @@ def test_the_first_finish_with_a_seen_configured_installation_binds_it_locally(t
     assert "pending" not in datei
 
 
-def test_without_a_binding_replacing_is_free_and_nothing_unseen_is_bound(tmp_path):
+def _ungebunden(tmp_path, post=None):
+    """TokenStore ohne Datei; jede Token-Antwort ist `zugangN`/`erneuernN` (oder `post`)."""
+    zaehler = iter(range(1, 100))
+
+    def standard(url, data, timeout):
+        n = next(zaehler)
+        return _Resp(200, {"access_token": f"zugang{n}", "refresh_token": f"erneuern{n}", "expires_in": 3600})
+
     pfad = tmp_path / "vicare.json"
-    tokens = oauth.TokenStore(pfad, wall=lambda: 5000.0, iam="https://iam.test",
-                              post=lambda url, data, timeout: _Resp(200, {"access_token": "t", "refresh_token": "r", "expires_in": 3600}))
-    for kandidat in (None, _kennung(ANLAGE_A)):
-        tokens.anmeldung_beginnen(GUTE_PARAMS)
-        tokens.anmeldung_abschliessen("c", sichten=_Konto(pfad, ANLAGE_B), kandidat=kandidat)
-        assert "bindung" not in json.loads(pfad.read_text())  # nichts genannt oder nichts gesehen: keine Bindung
+    return pfad, oauth.TokenStore(pfad, wall=lambda: 5000.0, iam="https://iam.test", post=post or standard)
+
+
+KANDIDAT_A = _kennung(ANLAGE_A)
+
+
+def _anmelden_ungebunden(tokens, pfad, neu, alt=_nie, kandidat=KANDIDAT_A):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("c")  # ohne Pruefung (Aufruf ohne Konfiguration) bleibt es bei frei
-    assert tokens.logged_in()
+    tokens.anmeldung_abschliessen("c", sichten=_Konto(pfad, *neu), sichten_alt=alt, kandidat=kandidat)
+
+
+def test_without_a_binding_and_without_an_old_token_replacing_is_free_and_nothing_unseen_is_bound(tmp_path):
+    pfad, tokens = _ungebunden(tmp_path)
+    for kandidat, neu in ((None, ANLAGE_B), (_kennung(ANLAGE_A), ANLAGE_B)):
+        _anmelden_ungebunden(tokens, pfad, (neu,), kandidat=kandidat)
+        assert "bindung" not in json.loads(pfad.read_text())  # nichts genannt oder nichts gesehen: keine Bindung
+        tokens.forget()  # kein alter Token mehr
+    _anmelden_ungebunden(tokens, pfad, (ANLAGE_A,))
+    assert json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+
+
+def test_without_the_checks_the_call_is_refused_by_the_signature(tmp_path):
+    pfad, tokens = _ungebunden(tmp_path)
+    tokens.anmeldung_beginnen(GUTE_PARAMS)
+    with pytest.raises(TypeError):
+        tokens.anmeldung_abschliessen("c")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        tokens.anmeldung_abschliessen("c", sichten=_Konto(pfad, ANLAGE_A))  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        tokens.anmeldung_abschliessen("c", sichten_alt=_nie)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        tokens.anmeldung_abschliessen("c", None, None)  # type: ignore[misc]  # nur per Schluesselwort
+    assert not tokens.logged_in()
+
+
+# --- ungebunden, aber mit altem Token: die Konfiguration des Servers muss beide Konten treffen ---
+
+def _mit_altem_token(tmp_path, anlagen_alt=(ANLAGE_A,)):
+    """Angemeldet ohne Bindung (wie nach einem Update); liefert pfad, tokens und die Datei vor der neuen Anmeldung."""
+    pfad, tokens = _ungebunden(tmp_path)
+    _anmelden_ungebunden(tokens, pfad, (ANLAGE_B,))  # das Konto sieht A nicht: kein Binden
+    assert tokens.logged_in() and "bindung" not in json.loads(pfad.read_text())
+    tokens.anmeldung_beginnen(GUTE_PARAMS)
+    return pfad, tokens, _ohne_offene_anmeldung(pfad)
+
+
+def test_an_unbound_old_token_and_a_configuration_on_a_foreign_installation_is_refused(tmp_path):
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    alt = _Konto(pfad, ANLAGE_A)  # das bisherige Konto sieht nur die eigene Anlage
+    with pytest.raises(oauth.ForeignAccount):
+        # kompromittierter Server: Konfiguration auf eine Anlage, die nur das neue (fremde) Konto sieht
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), sichten_alt=alt, kandidat=_kennung(ANLAGE_B))
+    assert pfad.read_bytes() == erwartet and tokens.access_token() == "zugang1"
+    assert alt.token == ["zugang1"]
+
+
+def test_an_unbound_old_token_is_replaced_and_bound_when_both_accounts_see_the_candidate(tmp_path):
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+    alt = _Konto(pfad, ANLAGE_A, ANLAGE_B)
+    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=alt, kandidat=_kennung(ANLAGE_A))
+    assert tokens.access_token() == "zugang2" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+    assert alt.token == ["zugang1"]
+
+
+def test_an_unbound_old_token_is_refused_when_only_the_new_account_sees_the_candidate(tmp_path):
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    with pytest.raises(oauth.ForeignAccount):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_Konto(pfad, ANLAGE_B),
+                                      kandidat=_kennung(ANLAGE_A))
+    assert pfad.read_bytes() == erwartet
+
+
+def test_an_unbound_old_token_is_refused_when_only_the_old_account_sees_the_candidate(tmp_path):
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    with pytest.raises(oauth.ForeignAccount):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), sichten_alt=_Konto(pfad, ANLAGE_A),
+                                      kandidat=_kennung(ANLAGE_A))
+    assert pfad.read_bytes() == erwartet
+
+
+def test_an_unbound_old_token_without_a_candidate_is_refused(tmp_path):
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    with pytest.raises(oauth.ForeignAccount):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_Konto(pfad, ANLAGE_A))
+    assert pfad.read_bytes() == erwartet
+
+
+def test_an_unbound_old_token_that_is_provably_dead_is_replaced_freely(tmp_path):
+    # Zugang abgelaufen und das Erneuern lehnt der Hersteller ab (invalid_grant): wie ohne alten Token
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+    tokens._wall = lambda: 9000.0
+    tokens.anmeldung_beginnen(GUTE_PARAMS)
+    antworten = iter([_Resp(200, {"access_token": "neu", "refresh_token": "r", "expires_in": 3600}),  # Code-Tausch
+                      _Resp(400, {"error": "invalid_grant"})])  # Erneuern des alten Tokens
+    tokens._post = lambda url, data, timeout: next(antworten)
+    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_nie, kandidat=_kennung(ANLAGE_A))
+    assert tokens.access_token() == "neu" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+
+
+def test_an_unbound_old_token_rejected_by_the_api_is_replaced_freely(tmp_path):
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+
+    def abgelehnt(access_token):
+        raise oauth.NotLoggedIn("abgelehnt")  # so meldet der Treiber ein 401 des alten Tokens
+
+    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=abgelehnt, kandidat=_kennung(ANLAGE_A))
+    assert tokens.access_token() == "zugang2" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+
+
+@pytest.mark.parametrize("fehler_bei", ["alt", "neu"])
+def test_an_unbound_old_token_with_an_unreachable_api_stays(tmp_path, fehler_bei):
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    ok, kaputt = _Konto(pfad, ANLAGE_A), _Konto(pfad, fehler=oauth.TokenUnavailable())
+    neu, alt = (ok, kaputt) if fehler_bei == "alt" else (kaputt, ok)
+    with pytest.raises(oauth.TokenUnavailable):
+        tokens.anmeldung_abschliessen("c2", sichten=neu, sichten_alt=alt, kandidat=_kennung(ANLAGE_A))
+    assert pfad.read_bytes() == erwartet and tokens.access_token() == "zugang1"
 
 
 def test_an_old_token_file_without_a_binding_loads_renews_and_binds_cleanly_at_the_next_finish(tmp_path):
@@ -107,7 +228,8 @@ def test_an_old_token_file_without_a_binding_loads_renews_and_binds_cleanly_at_t
     assert tokens.logged_in() and tokens.access_token() == "neu"
     assert "bindung" not in json.loads(pfad.read_text())
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("c", sichten=_Konto(pfad, ANLAGE_A), kandidat=_kennung(ANLAGE_A))
+    tokens.anmeldung_abschliessen("c", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_Konto(pfad, ANLAGE_A),
+                                  kandidat=_kennung(ANLAGE_A))
     assert json.loads(pfad.read_text())["bindung"] == ANLAGE_A
 
 
@@ -117,7 +239,7 @@ def test_a_foreign_account_is_discarded_and_the_file_stays_byte_identical(tmp_pa
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     erwartet = _ohne_offene_anmeldung(pfad)
     with pytest.raises(oauth.ForeignAccount):
-        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), kandidat=_kennung(ANLAGE_A))
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), sichten_alt=_nie, kandidat=_kennung(ANLAGE_A))
     assert pfad.read_bytes() == erwartet
     assert tokens.access_token() == "zugang1"
     assert str(ANLAGE_A["installation_id"]) not in caplog.text and ANLAGE_A["gateway_serial"] not in caplog.text
@@ -133,7 +255,7 @@ def test_both_the_installation_id_and_the_serial_must_match(tmp_path, fremd):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     erwartet = _ohne_offene_anmeldung(pfad)
     with pytest.raises(oauth.ForeignAccount):
-        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, fremd), kandidat=_kennung(ANLAGE_A))
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, fremd), sichten_alt=_nie, kandidat=_kennung(ANLAGE_A))
     assert pfad.read_bytes() == erwartet
 
 
@@ -141,7 +263,8 @@ def test_the_same_account_replaces_the_tokens_also_with_the_bound_installation_n
     tokens = _gebunden(tmp_path)
     pfad = tmp_path / "vicare.json"
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B, ANLAGE_A), kandidat=_kennung(ANLAGE_A))
+    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B, ANLAGE_A), sichten_alt=_nie,
+                                  kandidat=_kennung(ANLAGE_A))
     assert tokens.access_token() == "zugang2"
     assert json.loads(pfad.read_text())["bindung"] == ANLAGE_A
 
@@ -152,7 +275,7 @@ def test_the_check_runs_with_the_new_token_before_the_file_is_written(tmp_path):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     vorher = _ohne_offene_anmeldung(pfad)
     konto = _Konto(pfad, ANLAGE_A)
-    tokens.anmeldung_abschliessen("c2", sichten=konto, kandidat=_kennung(ANLAGE_A))
+    tokens.anmeldung_abschliessen("c2", sichten=konto, sichten_alt=_nie, kandidat=_kennung(ANLAGE_A))
     assert konto.token == ["zugang2"]
     assert konto.datei_bei_pruefung == [vorher]  # beim Pruefen steht noch das alte Konto in der Datei
     assert tokens.access_token() == "zugang2"
@@ -165,11 +288,12 @@ def test_a_configuration_with_another_identifier_does_not_change_the_binding(tmp
     erwartet = _ohne_offene_anmeldung(pfad)
     # ein Server stellt die Kennung auf die Anlage eines fremden Kontos um; dieses Konto sieht nur sie
     with pytest.raises(oauth.ForeignAccount):
-        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), kandidat=_kennung(ANLAGE_B))
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), sichten_alt=_nie, kandidat=_kennung(ANLAGE_B))
     assert pfad.read_bytes() == erwartet
     # das eigene Konto bleibt gebunden, auch wenn die Konfiguration eine andere Kennung nennt
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("c3", sichten=_Konto(pfad, ANLAGE_A, ANLAGE_B), kandidat=_kennung(ANLAGE_B))
+    tokens.anmeldung_abschliessen("c3", sichten=_Konto(pfad, ANLAGE_A, ANLAGE_B), sichten_alt=_nie,
+                                  kandidat=_kennung(ANLAGE_B))
     assert json.loads(pfad.read_text())["bindung"] == ANLAGE_A
 
 
@@ -179,24 +303,22 @@ def test_an_unreachable_api_keeps_the_old_token_and_the_file(tmp_path):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     erwartet = _ohne_offene_anmeldung(pfad)
     with pytest.raises(oauth.TokenUnavailable):
-        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, fehler=oauth.TokenUnavailable()),
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, fehler=oauth.TokenUnavailable()), sichten_alt=_nie,
                                       kandidat=_kennung(ANLAGE_A))
     assert pfad.read_bytes() == erwartet and tokens.access_token() == "zugang1"
 
 
-def test_a_bound_store_without_a_check_or_with_a_damaged_binding_refuses(tmp_path):
+def test_a_bound_store_with_a_damaged_binding_refuses(tmp_path):
     tokens = _gebunden(tmp_path)
     pfad = tmp_path / "vicare.json"
-    tokens.anmeldung_beginnen(GUTE_PARAMS)
-    with pytest.raises(oauth.ForeignAccount):
-        tokens.anmeldung_abschliessen("c2")  # ohne Pruefung kein Ersetzen eines gebundenen Kontos
     for kaputt in ("A", {"installation_id": "x"}, {"gateway_serial": "S"}, None):
         daten = json.loads(pfad.read_text())
         daten["bindung"] = kaputt
         pfad.write_text(json.dumps(daten))
         tokens.anmeldung_beginnen(GUTE_PARAMS)
         with pytest.raises(oauth.ForeignAccount):
-            tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), kandidat=_kennung(ANLAGE_A))
+            tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_nie,
+                                          kandidat=_kennung(ANLAGE_A))
 
 
 def test_a_rejected_code_never_reaches_the_check(tmp_path):
@@ -206,7 +328,7 @@ def test_a_rejected_code_never_reaches_the_check(tmp_path):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     konto = _Konto(pfad, ANLAGE_A)
     with pytest.raises(oauth.LoginRejected):
-        tokens.anmeldung_abschliessen("falsch", sichten=konto, kandidat=_kennung(ANLAGE_A))
+        tokens.anmeldung_abschliessen("falsch", sichten=konto, sichten_alt=_nie, kandidat=_kennung(ANLAGE_A))
     assert konto.token == []
 
 
@@ -277,6 +399,20 @@ def test_an_old_login_without_a_binding_binds_at_the_first_finish_after_the_upda
     assert json.loads(_datei(tmp_path).read_text())["bindung"]["installation_id"] == INSTALLATION
 
 
+def test_an_old_login_without_a_binding_refuses_a_configuration_on_another_installation(tmp_path, clock, iam):
+    treiber = _anmelden(tmp_path, clock, {})  # angemeldet, ohne Bindung
+    alt = treiber._tokens.access_token()
+    treiber.login_begin(BEGIN)
+    erwartet = _ohne_offene_anmeldung(_datei(tmp_path))
+    umgestellt = {**PARAMETER, "installation_id": ANLAGE_B["installation_id"],
+                  "gateway_serial": ANLAGE_B["gateway_serial"]}
+    fremd = ViCareCloudDriver(umgestellt, Paths(tmp_path), clock=clock)
+    with pytest.raises(DriverError) as fehler:
+        fremd.login_finish(FINISH)
+    assert fehler.value.grund == "fremdes_konto"
+    assert _datei(tmp_path).read_bytes() == erwartet and treiber._tokens.access_token() == alt
+
+
 def test_a_foreign_account_is_refused_with_its_own_reason_and_the_file_stays(tmp_path, clock, iam):
     treiber = _anmelden(tmp_path, clock, PARAMETER)
     alt = treiber._tokens.access_token()
@@ -321,7 +457,7 @@ def test_the_api_check_uses_the_given_token_and_not_the_stored_one(tmp_path, iam
     monkeypatch.setenv("SHG_PORTAL_BASE_URL", "https://portal.setwell.de")
     tokens = oauth.TokenStore(tmp_path / "vicare.json", iam=oauth.iam_base())
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     client = vicare.ViCareApi(tokens, None, base=oauth.api_base())
     with pytest.raises(vicare.NotAuthenticated):
         client.installations_fuer("unbekannt")  # ein anderes Token als das gespeicherte
