@@ -22,6 +22,9 @@ class FakeCompose:
     def __init__(self):
         self.ups = []
 
+    def has_image(self, ref):
+        return True
+
     @contextlib.contextmanager
     def sperre(self):
         yield

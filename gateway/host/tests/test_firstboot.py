@@ -23,6 +23,12 @@ class FakeCompose:
     def __init__(self, fail=False):
         self.ups, self.fail, self.gehalten = [], fail, False
         self.up_unter_sperre = []
+        self.fehlende_images = set()  # Images, die der Docker des Geraets nicht kennt
+        self.geprueft = []
+
+    def has_image(self, ref):
+        self.geprueft.append(ref)
+        return ref not in self.fehlende_images
 
     @contextlib.contextmanager
     def sperre(self):
@@ -113,6 +119,49 @@ def test_a_marker_is_only_written_after_a_successful_load(root, werkein):
     loaded = []  # der naechste Versuch holt nur nach, was fehlt
     _lauf(root, compose, werkein, load=lambda path: loaded.append(path.stem))
     assert loaded == [ARCHIV_B] and compose.ups == ["0.3.0"]
+
+
+IMAGE = "koenkk/zigbee2mqtt@sha256:" + "a" * 64
+
+
+def test_ein_fehlendes_image_ignoriert_die_merker_und_laedt_alle_archive_neu(root, werkein):
+    """P-0003: Merker standen, der Docker-Speicher war leer. Fehlt ein Image der Compose-Datei, gelten die Merker nicht."""
+    _lauf(root, FakeCompose(), werkein)
+    assert _merker(root) == [ARCHIV_A, ARCHIV_B]
+    compose, geladen = FakeCompose(), []
+    compose.fehlende_images = {IMAGE}
+
+    def laden(path):
+        geladen.append(path.stem)
+        compose.fehlende_images.clear()
+    assert _lauf(root, compose, werkein, load=laden) == 0
+    assert geladen == [ARCHIV_A, ARCHIV_B] and _merker(root) == [ARCHIV_A, ARCHIV_B] and compose.ups == ["0.3.0"]
+
+
+def test_ein_abbruch_beim_laden_laesst_keinen_merker_fuer_dieses_archiv(root, werkein):
+    def zweites_bricht_ab(path):
+        if path.stem == ARCHIV_B:
+            raise RuntimeError("Strom weg")
+    compose = FakeCompose()
+    with pytest.raises(RuntimeError):
+        _lauf(root, compose, werkein, load=zweites_bricht_ab)
+    assert _merker(root) == [ARCHIV_A] and compose.ups == []
+
+
+def test_fehlt_das_image_nach_dem_laden_weiter_gibt_es_keinen_merker_und_exit_1_ohne_up(root, werkein, caplog):
+    compose = FakeCompose()
+    compose.fehlende_images = {IMAGE}
+    with caplog.at_level(logging.ERROR):
+        assert _lauf(root, compose, werkein) == 1
+    assert _merker(root) == [] and compose.ups == []
+    assert f"FEHLER: Container-Images fehlen nach dem Laden der Archive: {IMAGE}" in caplog.text
+
+
+def test_sind_alle_images_da_wird_nichts_geladen_und_gestartet(root, werkein):
+    _lauf(root, FakeCompose(), werkein)
+    compose, geladen = FakeCompose(), []
+    assert _lauf(root, compose, werkein, load=lambda path: geladen.append(path.stem)) == 0
+    assert geladen == [] and compose.ups == ["0.3.0"] and IMAGE in compose.geprueft
 
 
 def test_files_in_the_archive_folder_that_are_no_digest_archives_are_skipped_with_a_warning(root, werkein, caplog):
@@ -593,8 +642,11 @@ def test_ordner_angleichen_nutzt_standardmaessig_os_fchown():
 
 
 def _runner(root, aufrufe):
-    return bundles.ComposeRunner(
-        root, run=lambda cmd, **kw: aufrufe.append(cmd[cmd.index("-f") + 2:]) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    def lauf(cmd, **kw):
+        if "-f" in cmd:  # nur die Compose-Aufrufe zaehlen; `docker image inspect` (has_image) kennt das Image
+            aufrufe.append(cmd[cmd.index("-f") + 2:])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    return bundles.ComposeRunner(root, run=lauf)
 
 
 def test_up_wartet_auf_die_sperre_eines_anderen_prozesses(root):

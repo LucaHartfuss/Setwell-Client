@@ -8,7 +8,10 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   Werkseinstellung an (nur ohne `updater/state.json`; danach gehoert der Zustand dem Updater).
 - `start` (smartheat-firstboot.service, jeder Start): laedt die Archive, die dieses Geraet noch nicht geladen hat (Merker
   `host/geladen/<SHA-256>`, je Archiv einmal; Archive werden nie geloescht), und startet das laufende Bundle
-  (`updater/state.json` "current") mit `compose.up`. Fehlt ein Geraet aus devices: (Zigbee-Stick), endet der Schritt mit
+  (`updater/state.json` "current") mit `compose.up`. Vor dem Laden gilt: kennt Docker ein Image der Compose-Datei nicht
+  (Merker stehen, Speicher ist leer oder zurueckgesetzt), werden die Merker verworfen und alle Archive neu geladen; nach
+  dem Laden muss jedes Image da sein, sonst loescht der Lauf seine neuen Merker, meldet im Journal "FEHLER:
+  Container-Images fehlen nach dem Laden der Archive" und endet mit Exit 1 (systemd wiederholt nach 30 s), ohne `up`. Fehlt ein Geraet aus devices: (Zigbee-Stick), endet der Schritt mit
   EXIT_RETRY, bevor etwas geladen wird, und systemd versucht es nach 30 s erneut. Ein offener Updater-Auftrag
   (in_progress oder ein Systemwechsel `system`, auch erst waehrend des Ladens eroeffnet) oder ein Bundle-Wechsel gehoert
   dem Updater: dann nur laden, nicht starten.
@@ -210,6 +213,13 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
         # Docker hat seinen Speicher frisch angelegt: auf den Datentraeger, bevor ein Stromausfall ihn halb geschrieben laesst
         sync()
         dateien.schreiben_text(bereit, "bereit\n", modus=dateien.LESBAR)
+    images = bundles.compose_images(text) if version is not None else []
+    if any(not compose.has_image(ref) for ref in images):
+        # Die Merker sagen "geladen", Docker kennt das Image aber nicht (Speicher leer oder zurueckgesetzt): neu laden
+        logger.warning("Ein Image des Bundles fehlt im Docker-Speicher, alle Archive werden neu geladen")
+        for alter_merker in (root / "host" / "geladen").glob("*"):
+            alter_merker.unlink(missing_ok=True)
+    neue_merker = []
     for archive in archives:
         merker = root / "host" / "geladen" / archive.stem
         if merker.exists():
@@ -217,7 +227,15 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
         load(archive)
         sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
         dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
+        neue_merker.append(merker)
         logger.info("Image geladen: %s", archive.name)
+    fehlen = [ref for ref in images if not compose.has_image(ref)]
+    if fehlen:
+        # Ein Archiv traegt kein Image unter seinem Namen: die Merker dieses Laufs gelten erst, wenn die Images da sind
+        for merker in neue_merker:
+            merker.unlink(missing_ok=True)
+        logger.error("FEHLER: Container-Images fehlen nach dem Laden der Archive: %s", ", ".join(fehlen))
+        return 1
     _phase(root, boot, "geladen")
     if version is not None:
         # Der Updater (startet parallel, nicht hinter diesem Schritt) kann waehrend des Ladens einen Auftrag eroeffnet oder
