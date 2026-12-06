@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from smartheat_host import wlan_dienst
+from smartheat_host import firstboot, wlan_dienst
 
 SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 UNITS = sorted(p.name for p in SYSTEMD.glob("smartheat-*.service"))
@@ -17,8 +17,12 @@ MIT_ROOT = ("smartheat-ablage", "smartheat-werk", "smartheat-firstboot", "smarth
 
 def _eintraege(name: str) -> dict[str, list[str]]:
     """Schluessel -> alle Werte der Unit (Leerraum getrennt, ueber mehrere Zeilen), Kommentare ausgenommen."""
+    return _eintraege_aus(SYSTEMD / name)
+
+
+def _eintraege_aus(pfad: Path) -> dict[str, list[str]]:
     werte: dict[str, list[str]] = {}
-    for zeile in (SYSTEMD / name).read_text().splitlines():
+    for zeile in pfad.read_text().splitlines():
         treffer = re.fullmatch(r"([A-Za-z]+)=(.*)", zeile.strip())
         if treffer and not zeile.lstrip().startswith("#"):
             werte.setdefault(treffer.group(1), []).extend(treffer.group(2).split())
@@ -185,6 +189,48 @@ def test_der_wlan_dienst_hat_genau_die_noetigen_faehigkeiten():
 def test_es_gibt_keinen_dienst_der_die_taste_des_pi_liest():
     assert not (SYSTEMD / "smartheat-knopf.service").exists()
     assert not any("knopf" in name for name in UNITS)
+
+
+PAKET_DOCKER_UNIT = Path(__file__).resolve().parent / "fixtures" / "docker-ce-29.9.2.docker.service"
+
+
+def _ohne_gateway_aenderungen(pfad: Path) -> list[str]:
+    """Eine docker.service ohne Kommentare, Leerzeilen, OnFailure=, ExecStartPre= und network-online.target."""
+    zeilen = []
+    for zeile in pfad.read_text().splitlines():
+        if not zeile.strip() or zeile.lstrip().startswith("#") or zeile.startswith(("OnFailure=", "ExecStartPre=")):
+            continue
+        zeilen.append(zeile.replace("=network-online.target ", "=").replace(" network-online.target", ""))
+    return zeilen
+
+
+def test_docker_wartet_nicht_auf_das_netz_und_heilt_den_speicher_bei_scheitern():
+    docker = _eintraege("docker.service")
+    for art in ("After", "Wants", "Requires"):
+        assert "network-online.target" not in docker.get(art, []), art
+    assert docker["OnFailure"] == ["smartheat-dockerheilung.service"]
+    assert docker["ExecStartPre"] == ["/bin/rm", "-rf", "/var/lib/docker/buildkit"]  # ohne "-": ein Fehler fuehrt zur Heilung
+
+
+def test_docker_unterscheidet_sich_von_der_unit_des_pakets_nur_in_den_drei_aenderungen():
+    assert _ohne_gateway_aenderungen(SYSTEMD / "docker.service") == _ohne_gateway_aenderungen(PAKET_DOCKER_UNIT)
+    paket = _eintraege_aus(PAKET_DOCKER_UNIT)
+    assert _eintraege("docker.service")["ExecStart"] == paket["ExecStart"]
+
+
+def test_die_heilung_ist_eine_oneshot_unit_ohne_boot_start_die_den_speicher_beschreiben_darf():
+    heilung = _eintraege("smartheat-dockerheilung.service")
+    assert heilung["Type"] == ["oneshot"] and "Install" not in heilung and "WantedBy" not in heilung
+    assert heilung["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "heilen"]
+    assert heilung["TimeoutStartSec"] == ["infinity"]
+    assert {"/persistent", "/var/lib/docker", "/var/lib/containerd", "@ROOT@"} <= set(heilung["ReadWritePaths"])
+    assert heilung["ProtectSystem"] == ["strict"] and heilung["NoNewPrivileges"] == ["yes"]
+
+
+def test_nach_der_heilung_startet_jede_unit_die_docker_voraussetzt():
+    """Requires=docker.service: stoppt die Heilung Docker, stoppt systemd diese Units mit; ohne neuen Start blieben sie aus."""
+    abhaengig = sorted(name for name in UNITS if "docker.service" in _eintraege(name).get("Requires", []))
+    assert abhaengig and sorted(firstboot.DOCKER_ABHAENGIGE) == abhaengig
 
 
 def test_logind_ignoriert_den_einschaltknopf():

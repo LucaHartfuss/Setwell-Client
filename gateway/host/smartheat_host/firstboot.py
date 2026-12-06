@@ -11,14 +11,25 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   (`updater/state.json` "current") mit `compose.up`. Fehlt ein Geraet aus devices: (Zigbee-Stick), endet der Schritt mit
   EXIT_RETRY, bevor etwas geladen wird, und systemd versucht es nach 30 s erneut. Ein offener Updater-Auftrag
   (in_progress oder ein Systemwechsel `system`, auch erst waehrend des Ladens eroeffnet) oder ein Bundle-Wechsel gehoert
-  dem Updater: dann nur laden, nicht starten."""
+  dem Updater: dann nur laden, nicht starten.
+- `heilen` (smartheat-dockerheilung.service, nur wenn docker.service scheitert): setzt einen Docker-Speicher zurueck, den ein
+  Stromausfall mitten im Laden zerschossen hat (beschaedigte Datenbank von Docker oder containerd). Der Speicher wird nur
+  beiseite geschoben, wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen; je Start
+  hoechstens einmal. Nutzdaten (`data`, `zigbee2mqtt`, `bus`) bleiben unberuehrt.
+
+Je Start haelt `host/startphasen` fest, wie weit der Start kam (Kopfzeile `boot <Kennung>`, dann `<Phase> <Sekunden seit Boot>`)."""
 import contextlib
 import errno
+import json
 import logging
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
+import tarfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -50,6 +61,11 @@ ORDNER: tuple[tuple[str, int, int, int], ...] = (
     ("updater", 0o755, 0, 0),
 )
 _ARCHIV_NAME = re.compile(r"[0-9a-f]{64}\.tar")
+#: Docker- und containerd-Speicher; beide sind Bind-Mounts von /persistent/shared/... (Mountpunkte, nicht umbenennbar).
+DOCKER_SPEICHER = (Path("/var/lib/docker"), Path("/var/lib/containerd"))
+#: Units mit `Requires=docker.service` (ein Test gleicht die Liste mit den Units ab): sie stoppen mit Docker und muessen nach
+#: der Heilung wieder gestartet werden.
+DOCKER_ABHAENGIGE = ("smartheat-firstboot.service", "smartheat-updater.service")
 
 
 class AblageFehler(Exception):
@@ -152,8 +168,32 @@ def _archive(ordner: Path) -> list[Path]:
     return gefunden
 
 
+def _boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def _phase(root: Path, boot: str, name: str) -> None:
+    """Haelt die Phase mit der Zeit seit Boot fest; ein neuer Boot beginnt die Datei neu, dieselbe Phase wird ersetzt. Ein
+    Schreibfehler wird nur gemeldet: die Phasen sind Beobachtung, kein Bestandteil des Starts."""
+    datei = root / "host" / "startphasen"
+    try:
+        try:
+            zeilen = datei.read_text().splitlines()
+        except OSError:
+            zeilen = []
+        kopf = f"boot {boot}"
+        phasen = [z for z in zeilen[1:] if z.split()[:1] != [name]] if zeilen[:1] == [kopf] else []
+        phasen.append(f"{name} {time.monotonic():.1f}")
+        dateien.schreiben_text(datei, "\n".join([kopf, *phasen]) + "\n", modus=dateien.LESBAR)
+    except OSError as error:
+        logger.warning("Startphase %s nicht festgehalten: %s", name, error)
+
+
 def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Callable[[Path], None] = bundles.docker_load,
-        path_exists: Callable[[str], bool] = os.path.exists) -> int:
+        path_exists: Callable[[str], bool] = os.path.exists, sync: Callable[[], None] = os.sync,
+        boot_id: Callable[[], str] = _boot_id) -> int:
+    boot = boot_id()
+    _phase(root, boot, "docker")
     archives = _archive(werkseinstellung / "images")
     state = updater.State.load(root / "updater" / "state.json")
     version = None if state.in_progress or state.system else state.current
@@ -163,13 +203,20 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
         if missing:
             logger.warning("Start wartet: Geraet fehlt (%s), Zigbee-Stick einstecken", ", ".join(missing))
             return EXIT_RETRY
+    bereit = root / "host" / "dockerbereit"
+    if not bereit.exists():
+        # Docker hat seinen Speicher frisch angelegt: auf den Datentraeger, bevor ein Stromausfall ihn halb geschrieben laesst
+        sync()
+        dateien.schreiben_text(bereit, "bereit\n", modus=dateien.LESBAR)
     for archive in archives:
         merker = root / "host" / "geladen" / archive.stem
         if merker.exists():
             continue
         load(archive)
+        sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
         dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
         logger.info("Image geladen: %s", archive.name)
+    _phase(root, boot, "geladen")
     if version is not None:
         # Der Updater (startet parallel, nicht hinter diesem Schritt) kann waehrend des Ladens einen Auftrag eroeffnet oder
         # das Bundle gewechselt haben: dann gehoert ihm der Stack, dieser Schritt startet nichts mehr.
@@ -182,7 +229,107 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
             else:
                 compose.up(version)
                 logger.info("Bundle %s gestartet", version)
+    _phase(root, boot, "gestartet")
     return 0
+
+
+def _systemctl(*args: str) -> None:
+    ergebnis = subprocess.run(["systemctl", *args], check=False)
+    if ergebnis.returncode != 0:
+        logger.warning("systemctl %s endete mit %d", " ".join(args), ergebnis.returncode)
+
+
+def _stempel() -> str:
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def _archiv_digests(archiv: Path) -> set[str]:
+    """Die Manifest-Digests aus `index.json` eines OCI-Archivs; ein unlesbares Archiv gilt als leer."""
+    try:
+        with tarfile.open(archiv) as tar:
+            datei = tar.extractfile("index.json")
+            daten = json.loads(datei.read()) if datei is not None else {}
+        return {m["digest"] for m in daten.get("manifests", []) if isinstance(m, dict) and isinstance(m.get("digest"), str)}
+    except (OSError, tarfile.TarError, KeyError, ValueError, AttributeError):
+        return set()
+
+
+def _archive_decken_bundle(root: Path, werkseinstellung: Path) -> bool | None:
+    """None: kein laufendes Bundle mit Images (nichts zu heilen); sonst ob jedes Image der Compose-Datei als Manifest-Digest
+    in einem Archiv der Werkseinstellung steht."""
+    current = updater.State.load(root / "updater" / "state.json").current
+    if current is None:
+        return None
+    try:
+        text = (bundles.BundleStore(root).dir(current) / "docker-compose.yml").read_text()
+    except OSError:
+        return None
+    images = bundles.compose_images(text)
+    if not images:
+        return None
+    vorhanden: set[str] = set()
+    for archiv in _archive(werkseinstellung / "images"):
+        vorhanden |= _archiv_digests(archiv)
+    return all("@" in image and image.split("@", 1)[1] in vorhanden for image in images)
+
+
+def _beiseite(speicher: tuple[Path, ...], fs_wurzel: Path, ziel_wurzel: Path) -> bool:
+    """Verschiebt den INHALT der Speicher nach `ziel_wurzel/<Name>` (Mountpunkte lassen sich nicht umbenennen). Quelle ist
+    der Pfad auf dem Datentraeger (`fs_wurzel/shared/...`), sonst der Pfad selbst: rename ueber Mountpunkte scheitert."""
+    ok = True
+    for pfad in speicher:
+        echt = fs_wurzel / "shared" / pfad.relative_to("/")
+        quelle = echt if echt.is_dir() else pfad
+        ziel = ziel_wurzel / pfad.name
+        try:
+            ziel.mkdir(parents=True, exist_ok=True)
+            for eintrag in sorted(quelle.iterdir()):
+                os.rename(eintrag, ziel / eintrag.name)
+        except OSError as error:
+            logger.error("Heilung: %s nicht verschoben: %s", pfad, error)
+            ok = False
+    return ok
+
+
+def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: Callable[..., None] = _systemctl,
+           speicher: tuple[Path, ...] = DOCKER_SPEICHER, fs_wurzel: Path = Path("/persistent"),
+           boot_id: Callable[[], str] = _boot_id, stempel: Callable[[], str] = _stempel) -> int:
+    """Setzt den Docker-Speicher zurueck (Modul-Kopf). 0: nichts getan oder geheilt; 1: Verschieben gescheitert (Docker wird
+    trotzdem gestartet)."""
+    boot = boot_id()
+    merker = root / "host" / "heilung"
+    try:
+        if merker.read_text().strip() == boot:
+            logger.error("Heilversuch in diesem Start schon unternommen, keine zweite Heilung")
+            return 0
+    except OSError:
+        pass
+    deckt = _archive_decken_bundle(root, werkseinstellung)
+    if deckt is None:
+        logger.error("Keine Heilung: kein laufendes Bundle mit Images")
+        return 0
+    if not deckt:
+        logger.error("Keine Heilung: nicht alle Images des Bundles stehen als Archiv in der Werkseinstellung, der Speicher "
+                     "bliebe ohne Ersatz")
+        return 0
+    dateien.schreiben_text(merker, boot + "\n", modus=dateien.LESBAR)  # vor dem Verschieben: ein Abbruch heilt nicht zweimal
+    _phase(root, boot, "heilung")
+    defekt = fs_wurzel / "defekt"
+    name = stempel()
+    systemctl("stop", "docker.socket", "docker.service", "containerd.service")
+    ok = _beiseite(speicher, fs_wurzel, defekt / name)
+    if ok:
+        for aelter in defekt.iterdir():
+            if aelter.name != name:
+                shutil.rmtree(aelter, ignore_errors=True)
+        for archiv_merker in (root / "host" / "geladen").glob("*"):
+            archiv_merker.unlink(missing_ok=True)
+        (root / "host" / "dockerbereit").unlink(missing_ok=True)
+    systemctl("reset-failed", "docker.service", "containerd.service", *DOCKER_ABHAENGIGE)
+    systemctl("start", "containerd.service")
+    systemctl("start", "docker.service")
+    systemctl("--no-block", "start", *DOCKER_ABHAENGIGE)
+    return 0 if ok else 1
 
 
 def _ablage(root: Path) -> int:
@@ -201,8 +348,10 @@ def main(argv: list[str] | None = None) -> None:
     root = Path(os.environ.get("SHG_ROOT", "/var/lib/smartheat"))
     if args == ["ablage"]:
         sys.exit(_ablage(root))
+    if args == ["heilen"]:
+        sys.exit(heilen(root))
     if args != ["start"]:
-        print("Aufruf: python3 -m smartheat_host.firstboot ablage|start", file=sys.stderr)
+        print("Aufruf: python3 -m smartheat_host.firstboot ablage|start|heilen", file=sys.stderr)
         sys.exit(2)
     compose = bundles.ComposeRunner(root)
     try:

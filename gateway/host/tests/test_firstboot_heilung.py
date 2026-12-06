@@ -181,10 +181,10 @@ def heil(tmp_path, root):
 
 AUFRUFE = [
     ("stop", "docker.socket", "docker.service", "containerd.service"),
-    ("reset-failed", "docker.service", "containerd.service"),
+    ("reset-failed", "docker.service", "containerd.service", *firstboot.DOCKER_ABHAENGIGE),
     ("start", "containerd.service"),
     ("start", "docker.service"),
-    ("--no-block", "start", "smartheat-firstboot.service", "smartheat-updater.service"),
+    ("--no-block", "start", *firstboot.DOCKER_ABHAENGIGE),
 ]
 
 
