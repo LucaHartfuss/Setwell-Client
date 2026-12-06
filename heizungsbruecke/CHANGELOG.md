@@ -5,8 +5,9 @@ Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Re
 
 ## Unveröffentlicht
 
-- Gerätekern: Das Gerät liest jede Nachricht des Servers streng und verwirft sie ganz, wenn irgendwo `NaN`, `Infinity`
-  oder `-Infinity` darin steht (Warnung im Log ohne Wert); der gespeicherte Stand bleibt unverändert.
+- Gerätekern: Das Gerät liest jede MQTT-Nachricht des Servers (`down/*`) streng und verwirft sie ganz, wenn irgendwo
+  `NaN`, `Infinity` oder `-Infinity` darin steht, auch Zahlen, die als unendlich gelesen würden (`1e400`); Warnung im Log
+  ohne Wert, der gespeicherte Stand bleibt unverändert.
 
 - Eine Übersteuerung im Leerstand gilt höchstens 4 Stunden ab dem Setzen (bisher ab dem jeweiligen Tick, eine längere
   wurde zu früh von selbst aktiv); das Gerät merkt sich dafür den Setzzeitpunkt. Eine gespeicherte Übersteuerung ohne

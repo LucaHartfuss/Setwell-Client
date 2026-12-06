@@ -4,6 +4,7 @@ Jede `down/*`-Nachricht mit einem dieser Woerter an irgendeiner Stelle wird ganz
 `json_strikt.loads_strikt`): nichts gespeichert, nichts beantwortet (kein Ergebnis-Code), nichts an die Laufzeit, die
 Warnung im Log ohne Wert. Gueltige Nachrichten davor und danach laufen unveraendert.
 """
+import json
 import logging
 
 import pytest
@@ -178,6 +179,45 @@ def test_die_warnung_nennt_das_topic_aber_weder_wort_noch_andere_werte(tmp_path,
         assert "GEHEIM-4711" not in text
         assert all(w not in text for w in ("NaN", "Infinity"))
         assert datensatz.exc_info is None  # kein Traceback mit dem Wort der Ausnahme
+
+
+# --- Eingang: Ueberlauf-Zahl (1e400 liest json.loads als inf), roher Text je down/*-Topic ---
+
+DOWN_TOPICS = ["down/config", "down/operation", "down/display", "down/command", "down/setpoints"]
+
+
+@pytest.mark.parametrize("literal", ["1e400", "-1e400"])
+@pytest.mark.parametrize("topic", DOWN_TOPICS)
+def test_eine_ueberlauf_zahl_verwirft_die_nachricht_ohne_den_wert_im_log(tmp_path, caplog, topic, literal):
+    world = World(tmp_path)
+    world.verbinden()
+    roh = f'{{"kreis": 1, "geheim": "GEHEIM-4711", "x": [{{"y": {literal}}}]}}'.encode()
+    with caplog.at_level(logging.DEBUG):
+        world.link.ereignis("nachricht", topic, roh)
+        world.device.schritt()
+    warnungen = [r for r in caplog.records if r.levelno == logging.WARNING and topic in r.getMessage()]
+    assert len(warnungen) == 1
+    for datensatz in caplog.records:
+        text = datensatz.getMessage()
+        assert "GEHEIM-4711" not in text and "1e400" not in text
+        assert datensatz.exc_info is None
+    assert _ergebnisse(world) == []
+    for art in ("konfiguration", "bedienung", "anzeige"):
+        assert world.device.documents.version(art) == 0
+
+
+def test_eine_konfiguration_mit_ueberlauf_zahl_wird_nicht_gespeichert_und_die_naechste_gilt(tmp_path):
+    world = World(tmp_path)
+    world.verbinden()
+    roh = json.dumps(_push(0)).replace('"tageslimit": 0', '"tageslimit": 1e400').encode()
+    assert b"1e400" in roh
+    world.link.ereignis("nachricht", "down/config", roh)
+    world.device.schritt()
+    assert _ergebnisse(world) == []
+    assert world.device.documents.version("konfiguration") == 0
+    assert list(tmp_path.rglob(docs.DATEIEN["konfiguration"])) == []
+    world.empfangen("down/config", _konfiguration(version=3))
+    assert _ergebnisse(world)[-1]["ok"] is True and world.device.documents.version("konfiguration") == 3
 
 
 # --- Sicherheit: was die Laufzeit mit `levers` aus nicht endlichen Zahlen tut ---

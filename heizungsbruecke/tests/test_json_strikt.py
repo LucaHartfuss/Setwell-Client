@@ -18,6 +18,33 @@ def test_nicht_endliche_konstante_an_jeder_stelle_wirft_value_error(wort, vorlag
 def test_bytes_werden_gleich_streng_gelesen():
     with pytest.raises(ValueError):
         loads_strikt(b'{"a": NaN}')
+    with pytest.raises(ValueError):
+        loads_strikt(b'{"a": 1e400}')
+
+
+UEBERLAUF = ["1e400", "-1e400", "1e999", "-1e999", "1E400", "1.5e+400", "0.1e1000"]
+
+
+@pytest.mark.parametrize("zahl", UEBERLAUF)
+@pytest.mark.parametrize("vorlage", ["{zahl}", "[1, {zahl}]", '{{"a": {zahl}}}', '{{"a": [{{"b": [{zahl}]}}]}}'])
+def test_ueberlauf_zahl_an_jeder_stelle_wirft_value_error(zahl, vorlage):
+    """`json.loads` liest `1e400` als `inf`: auch diese Schreibweise ist keine endliche Zahl."""
+    with pytest.raises(ValueError):
+        loads_strikt(vorlage.format(zahl=zahl))
+
+
+def test_der_ueberlauf_fehlertext_nennt_weder_zahl_noch_andere_werte():
+    with pytest.raises(ValueError) as fehler:
+        loads_strikt('{"geheim": "abc123", "x": 1e400}')
+    text = str(fehler.value)
+    assert "abc123" not in text and "geheim" not in text and "1e400" not in text
+
+
+@pytest.mark.parametrize("zahl", ["1e308", "-1e308", "-0.0", "0.0", "1.5", "1e-400", "2.5E+3", "1.7976931348623157e308"])
+def test_gueltige_gleitkommazahlen_bleiben_unveraendert(zahl):
+    gelesen = loads_strikt(f'{{"x": [{zahl}]}}')
+    assert gelesen == json.loads(f'{{"x": [{zahl}]}}')
+    assert type(gelesen["x"][0]) is float
 
 
 def test_der_fehlertext_nennt_nie_andere_werte_der_nachricht():
