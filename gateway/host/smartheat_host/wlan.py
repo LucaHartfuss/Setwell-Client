@@ -23,8 +23,13 @@ Regeln:
 - Liegt eine Adresse des Geraets (Kabel oder WLAN) im Netz des Hotspots, oeffnet kein Fenster und ein offenes schliesst
   (`netz_kollision`, im Zweifel wahr); Ereignisse verfallen wie beim Probestart.
 
-Dazu `uebernommen_lesen`: das Feld `uebernommen` aus data/agent_state.json (im Zweifel uebernommen) und
-`uebernommen_ausdruecklich` (nur ein echtes `true` in frischer Datei, fuer das Zaehlen eines WLAN-Wechsels)."""
+- Ohne lebende Laufzeit (`laufzeit_lebt`: frische, lesbare agent_state.json) oeffnet nie ein Hotspot, auch nicht nach einem
+  Fehlschlag; die Wartezeit zaehlt ab dem ersten Takt mit lebender Laufzeit. Die Laufzeit schreibt den Stand je Takt auch ohne
+  Netz und ohne Registrierung, ein frisches Geraet ohne Netz oeffnet den Hotspot also weiter.
+
+Dazu `uebernommen_lesen`: das Feld `uebernommen` aus data/agent_state.json (im Zweifel uebernommen),
+`uebernommen_ausdruecklich` (nur ein echtes `true` in frischer Datei, fuer das Zaehlen eines WLAN-Wechsels) und
+`laufzeit_lebt` (frische Datei mit JSON-Objekt, im Zweifel nicht)."""
 import ipaddress
 import time
 from collections.abc import Callable
@@ -68,6 +73,7 @@ class Eingabe:
     profil_gespeichert: bool
     uebernommen: bool
     probestart: bool  # Systemwechsel in Phase probestart oder Netzprobe nach `bestaetigt` laeuft
+    laufzeit_lebt: bool  # agent_state.json ist frisch und lesbar (`laufzeit_lebt`); ohne Laufzeit kein Hotspot
     versuch: str | None = None  # None oder eines der VERSUCH_*
     netz_kollision: bool = False  # eine Adresse an eth0/wlan0 liegt im Netz des Hotspots (`netz_kollision`)
 
@@ -79,6 +85,7 @@ class Zustand:
     fehlschlag_bis: float | None = None
     fehlschlaege: int = 0  # Fehlschlaege in Folge im laufenden Fenster (`fehlschlag_bis`)
     fehler: str | None = None  # letzter Fehlschlag, bis zum naechsten Versuch
+    laufzeit_seit: float | None = None  # Sekunde des ersten Takts mit lebender Laufzeit; None = sie lebt gerade nicht
 
 
 @dataclass(frozen=True)
@@ -93,7 +100,8 @@ def _phase(zustand: Zustand, eingabe: Eingabe) -> str:
     """Der Zyklus bei fehlendem Netz: `warten`, `fenster` oder `suche`."""
     warten, fenster = ((PROFIL_WARTEN_S, PROFIL_FENSTER_S) if eingabe.profil_gespeichert
                        else (ERSTSTART_WARTEN_S, ERSTSTART_FENSTER_S))
-    vergangen = eingabe.sekunden - (zustand.ohne_netz_seit or 0.0) - warten
+    ab = max(zustand.ohne_netz_seit or 0.0, zustand.laufzeit_seit or 0.0)  # die Wartezeit zaehlt erst mit lebender Laufzeit
+    vergangen = eingabe.sekunden - ab - warten
     if vergangen < 0:
         return "warten"
     return "fenster" if vergangen % (fenster + SUCHE_S) < fenster else "suche"
@@ -122,6 +130,10 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         zustand = replace(zustand, ohne_netz_seit=None, netz_gesehen=True)
     elif eingabe.probestart or zustand.ohne_netz_seit is None:
         zustand = replace(zustand, ohne_netz_seit=t)
+    if not eingabe.laufzeit_lebt:
+        zustand = replace(zustand, laufzeit_seit=None)
+    elif zustand.laufzeit_seit is None:
+        zustand = replace(zustand, laufzeit_seit=t)
     zustand = _ereignisse(zustand, eingabe)
     phase = _phase(zustand, eingabe)
     fehler = zustand.fehler
@@ -144,6 +156,8 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return ohne_hotspot("Verbindung zum WLAN hergestellt")
     if eingabe.uebernommen and (t >= NACH_UEBERNAHME_S or zustand.netz_gesehen):
         return ohne_hotspot("Gateway uebernommen: Hotspot nur in den ersten 30 Minuten nach einem Start ohne Netz")
+    if not eingabe.laufzeit_lebt:
+        return ohne_hotspot("Laufzeit fehlt: kein Hotspot")
     if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis and not netz:  # mit Netz: nichts mehr zu oeffnen
         return hotspot(f"Verbindung fehlgeschlagen: {_FEHLSCHLAEGE[fehler]}; Hotspot offen" if fehler in _FEHLSCHLAEGE
                        else "Verbindung fehlgeschlagen; Hotspot offen")
@@ -192,5 +206,18 @@ def uebernommen_ausdruecklich(pfad: Path, jetzt: Callable[[], float] = time.time
         if jetzt() - info.st_mtime > STAND_ALTER_MAX_S:
             return False
         return lesen.parse_json(daten).get("uebernommen") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def laufzeit_lebt(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
+    """Lebt die Laufzeit? Nur eine frische (hoechstens 5 min nach `st_mtime`, Wanduhr `jetzt`), lesbare agent_state.json mit
+    einem JSON-Objekt gilt als lebend; jeder Zweifel (fehlende, kaputte, grosse, alte Datei, kein Objekt) ist `False`: ohne
+    Laufzeit bleibt der Hotspot zu."""
+    try:
+        daten, info = lesen.read_stat(pfad)
+        if jetzt() - info.st_mtime > STAND_ALTER_MAX_S:
+            return False
+        return isinstance(lesen.parse_json(daten), dict)
     except (OSError, ValueError, AttributeError):
         return False
