@@ -86,7 +86,7 @@ def tls():
     return ca_pem(ca), cert, key
 
 
-def _link(tls, *, port=8883, alpn=None):
+def _link(tls, *, port=8883, alpn=None, zustand_dir=None):
     ca, cert, key = tls
     events, clients = [], []
 
@@ -95,7 +95,8 @@ def _link(tls, *, port=8883, alpn=None):
         return clients[-1]
 
     link = link_module.Link(DEVICE, Zugang(cert, Endpoint("mosquitto", port, ca, alpn)), key,
-                            lambda *event: events.append(event), client_factory=factory)
+                            lambda *event: events.append(event), client_factory=factory,
+                            zustand_dir=zustand_dir)
     link.start()
     return link, clients, events
 
@@ -337,3 +338,140 @@ def test_a_failing_event_sink_does_not_escape_the_paho_callbacks(tls):
     client.message(f"smartheat/{DEVICE}/down/config")
     client.on_publish(client, None, 1, SimpleNamespace(is_failure=False), None)
     client.drop()
+
+
+ALPN = "x-amzn-mqtt-ca"
+
+
+def test_the_first_network_error_switches_the_port(tls):
+    assert link_module.PORT_FALLBACK_FAILURES == 1
+    link, clients, _ = _link(tls, alpn=ALPN)
+    clients[-1].fail(OSError("Netz"))
+    link.port_wechseln_falls_noetig()
+    assert link.port == 443 and clients[-1].connect_args["port"] == 443 and len(clients) == 2
+
+
+def test_a_tls_error_does_not_switch_the_port(tls):
+    link, clients, _ = _link(tls, alpn=ALPN)
+    clients[-1].fail(ssl.SSLError("bad certificate"))
+    link.port_wechseln_falls_noetig()
+    assert link.port == 8883 and len(clients) == 1
+
+
+def test_a_network_with_only_443_open_connects_and_remembers_the_port(tls, tmp_path):
+    link, clients, events = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    clients[-1].fail(OSError("8883 gesperrt"))
+    link.port_wechseln_falls_noetig()
+    clients[-1].connack()
+    assert events == [("verbunden",)] and link.port == 443
+    # Neustart der Laufzeit: ein neuer Link beginnt auf 443, ohne erst auf 8883 zu scheitern
+    neu, neue_clients, _ = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    assert neu.port == 443 and neue_clients[-1].connect_args["port"] == 443
+
+
+def test_without_a_stored_port_the_link_starts_on_the_bootstrap_port(tls, tmp_path):
+    link, clients, _ = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    assert link.port == 8883
+    clients[-1].connack()
+    assert not (tmp_path / link_module.PORT_DATEI).exists()  # der Standardport ist kein Merkwert
+
+
+@pytest.mark.parametrize("inhalt", ["{kaputt", '{"port": 1883}', '{"port": "443"}', "[443]", '{"port": true}'])
+def test_an_unusable_stored_port_is_dropped(tls, tmp_path, inhalt):
+    (tmp_path / link_module.PORT_DATEI).write_text(inhalt)
+    link, clients, _ = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    assert link.port == 8883 and clients[-1].connect_args["port"] == 8883
+
+
+def test_a_stored_443_is_dropped_when_the_broker_offers_no_alpn(tls, tmp_path):
+    (tmp_path / link_module.PORT_DATEI).write_text('{"port": 443}')
+    link, clients, _ = _link(tls, alpn=None, zustand_dir=tmp_path)
+    assert link.port == 8883 and clients[-1].connect_args["port"] == 8883
+
+
+def test_the_port_is_written_only_when_it_changes(tls, tmp_path, monkeypatch):
+    schreibungen = []
+    echt = link_module.dateien.schreiben_json
+    monkeypatch.setattr(link_module.dateien, "schreiben_json",
+                        lambda pfad, wert, *, modus: (schreibungen.append(wert), echt(pfad, wert, modus=modus)))
+    link, clients, _ = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    clients[-1].connack()
+    clients[-1].drop()
+    clients[-1].connack()
+    assert schreibungen == []  # Standardport, nie geaendert
+    clients[-1].fail(OSError("Netz"))
+    link.port_wechseln_falls_noetig()
+    for _ in range(3):  # Verbindungsabbrueche auf 443: jeder Reconnect meldet wieder "verbunden"
+        clients[-1].connack()
+        clients[-1].drop()
+    assert schreibungen == [{"port": 443}]
+    clients[-1].fail(OSError("Netz"))
+    link.port_wechseln_falls_noetig()
+    clients[-1].connack()
+    assert link.port == 8883 and schreibungen == [{"port": 443}, {"port": 8883}]
+    assert link_module.dateien.lesen_json(tmp_path / link_module.PORT_DATEI) == {"port": 8883}
+
+
+def test_a_failing_state_write_does_not_escape_the_paho_callback_and_is_retried(tls, tmp_path, monkeypatch):
+    echt = link_module.dateien.schreiben_json
+    zaehler = []
+
+    def schreiben(pfad, wert, *, modus):
+        zaehler.append(wert)
+        if len(zaehler) == 1:
+            raise OSError("Platte voll")
+        echt(pfad, wert, modus=modus)
+
+    monkeypatch.setattr(link_module.dateien, "schreiben_json", schreiben)
+    link, clients, events = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    clients[-1].fail(OSError("Netz"))
+    link.port_wechseln_falls_noetig()
+    clients[-1].connack()
+    assert events == [("verbunden",)] and not (tmp_path / link_module.PORT_DATEI).exists()
+    clients[-1].drop()
+    clients[-1].connack()
+    assert link_module.dateien.lesen_json(tmp_path / link_module.PORT_DATEI) == {"port": 443}
+
+
+def test_a_router_restart_does_not_leave_the_link_on_443(tls, tmp_path):
+    link, clients, events = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    clients[-1].connack()
+    clients[-1].drop()
+    clients[-1].fail(OSError("Router startet neu"))   # Aussetzer: Wechsel auf 443 ...
+    link.port_wechseln_falls_noetig()
+    clients[-1].fail(OSError("Router startet neu"))   # ... dort auch nichts, naechster Fehler: zurueck
+    link.port_wechseln_falls_noetig()
+    assert link.port == 8883
+    clients[-1].connack()
+    assert link.port == 8883 and not (tmp_path / link_module.PORT_DATEI).exists()
+    neu, _, _ = _link(tls, alpn=ALPN, zustand_dir=tmp_path)
+    assert neu.port == 8883
+
+
+def test_the_reconnect_delay_grows_over_port_switches_and_resets_on_connect(tls):
+    link, clients, _ = _link(tls, alpn=ALPN)
+    verzoegerungen = [clients[-1].delays[0]]
+    for _ in range(9):  # Kabel noch nicht da: beide Ports scheitern abwechselnd
+        clients[-1].fail(OSError("Netz"))
+        link.port_wechseln_falls_noetig()
+        verzoegerungen.append(clients[-1].delays[0])
+    assert verzoegerungen[:4] == [1, 2, 4, 8] and verzoegerungen == sorted(verzoegerungen)
+    assert verzoegerungen[-1] == link_module.RECONNECT_MAX_DELAY_SECONDS
+    assert all(client.delays[1] == link_module.RECONNECT_MAX_DELAY_SECONDS for client in clients)
+    clients[-1].connack()
+    clients[-1].fail(OSError("Netz"))
+    link.port_wechseln_falls_noetig()
+    assert clients[-1].delays[0] == 2  # erster Wechsel nach einer Verbindung: wieder von vorn
+
+
+def test_the_device_gives_its_real_link_the_device_folder_for_the_port(tls, tmp_path):
+    from device_helpers import FakeHost
+
+    from smartheat_device import device
+    ca, cert, key = tls
+    geraet = device.Device(FakeHost(), tmp_path, "https://accounts.example.test")
+    link = geraet._link_factory(DEVICE, Zugang(cert, Endpoint("mosquitto", 8883, ca, ALPN)), key, lambda *event: None)
+    assert isinstance(link, link_module.Link)
+    (tmp_path / device.DEVICE_DIR / link_module.PORT_DATEI).write_text('{"port": 443}')
+    assert geraet._link_factory(DEVICE, Zugang(cert, Endpoint("mosquitto", 8883, ca, ALPN)), key,
+                                lambda *event: None).port == 443

@@ -13,6 +13,7 @@ Drei Anmeldefehler in Folge am Broker -> Rettungsweg (bootstrap.Bootstrap); gesp
 6 h. up/status nur bei inhaltlicher Aenderung (ohne Zeitstempel), hoechstens alle STATUS_MIN_SECONDS;
 up/notifications gebuendelt hoechstens alle MELDUNGEN_MIN_SECONDS (Drossel des Dienstes: 20 Nachrichten/min, Plan
 S2)."""
+import functools
 import json
 import logging
 import queue
@@ -133,7 +134,7 @@ class Device:
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
                  bootstrap_client: Callable[[identity.Identity], bootstrap.BootstrapClient] | None = None,
-                 link_factory: Callable[..., Link] = Link,
+                 link_factory: Callable[..., Link] | None = None,
                  befehl_fehler: Callable[[Exception], commands.Failed | None] = lambda error: None) -> None:
         self.host = host
         self._dir = data_dir / DEVICE_DIR
@@ -141,7 +142,8 @@ class Device:
         # wall ist die fachliche Zeit der Nachrichten; die Signaturzeit des Bootstraps prueft der Server gegen die echte
         self._client_for = bootstrap_client or (
             lambda ident: bootstrap.BootstrapClient(bootstrap_url, ident, now=echt))
-        self._link_factory = link_factory
+        # der echte Link merkt seinen Port im Geraete-Ordner; eine eingesetzte Fabrik (Tests) bekommt nur die vier Argumente
+        self._link_factory = link_factory or functools.partial(Link, zustand_dir=self._dir)
         self._inbox: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         # Ein beim Neustart liegengebliebener Wechsel zaehlt nicht: es gilt das alte Paar, der Befehl endet als intern.
