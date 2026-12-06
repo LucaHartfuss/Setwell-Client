@@ -360,7 +360,7 @@ def test_das_token_einer_anderen_sitzung_gilt_nicht(starten):
     wlan = FakeWlan()
     port = starten(wlan)
     eigene = _sitzung(port)
-    fremd = _sitzung(port)  # ohne Cookie angefragt: eine zweite, andere Sitzung derselben Adresse
+    fremd = _sitzung(port, von=ZWEITER)  # die Sitzung eines zweiten Handys (eine je Adresse)
     assert fremd[1] != eigene[1]
     assert _post(port, sitzung=eigene, csrf=fremd[1])[0] == 403 and _veraendernd(wlan.aufrufe) == []
     assert _post(port, sitzung=eigene)[0] == 200  # das eigene Token gilt

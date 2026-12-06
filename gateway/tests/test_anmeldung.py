@@ -82,6 +82,29 @@ def test_gebundene_sitzung_gilt_nur_fuer_ihre_adresse(uhr):
         assert sitzungen.csrf_gueltig(token, csrf, fremd) is False
 
 
+def test_eine_neue_sitzung_ersetzt_die_der_gleichen_adresse(uhr):
+    sitzungen = Sitzungen(uhr)
+    alt_a, fremd_b = sitzungen.neu("192.168.4.20"), sitzungen.neu("192.168.4.21")
+    neu_a = sitzungen.neu("192.168.4.20")
+    assert not sitzungen.gueltig(alt_a, "192.168.4.20")
+    assert sitzungen.gueltig(neu_a, "192.168.4.20")
+    assert sitzungen.gueltig(fremd_b, "192.168.4.21")  # die Sitzung einer anderen Adresse bleibt
+
+
+def test_wiederholte_sitzungen_einer_adresse_verdraengen_keine_fremde(uhr):
+    sitzungen = Sitzungen(uhr, hoechstens=3)
+    fremd = sitzungen.neu("192.168.4.21")
+    for _ in range(20):
+        sitzungen.neu("192.168.4.20")
+    assert sitzungen.gueltig(fremd, "192.168.4.21")
+
+
+def test_ungebundene_sitzungen_ersetzen_einander_nicht(uhr):
+    sitzungen = Sitzungen(uhr)
+    erste, zweite = sitzungen.neu(), sitzungen.neu()
+    assert sitzungen.gueltig(erste) and sitzungen.gueltig(zweite)
+
+
 def test_ungebundene_sitzung_gilt_von_jeder_adresse(uhr):
     sitzungen = Sitzungen(uhr)
     token = sitzungen.neu()

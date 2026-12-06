@@ -22,6 +22,7 @@ from smartheat_device import wire
 from smartheat_device.host import Anzeige
 from smartheat_gateway import diagnose as diagnostics
 from smartheat_gateway import lokale_texte
+from smartheat_gateway.anmeldung import passwort_eintrag
 from smartheat_gateway.diagnose import (
     host_allowed,
     parse_hostnames,
@@ -212,13 +213,36 @@ def test_dns_rebinding_host_is_refused_on_the_health_server():
             assert _http(port, "GET", "/healthz", host=host)[0] == 200, host
 
 
-def test_dns_rebinding_host_is_refused_on_the_page_outside_the_hotspot_net(monkeypatch):
+_WERK_EINTRAG = None
+
+
+def _werk_mit_hostname(tmp_path: Path, hostname: str = "shg-lan") -> Path:
+    """Eine gueltige Kopie von werk.json: der Hostname der Seite kommt allein von dort."""
+    global _WERK_EINTRAG
+    if _WERK_EINTRAG is None:
+        _WERK_EINTRAG = passwort_eintrag("richtiges-Passwort", bytes(range(16)))
+    pfad = tmp_path / "werk.json"
+    pfad.write_text(json.dumps({
+        "format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": hostname, "passwort": _WERK_EINTRAG,
+        "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
+        "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"}), encoding="utf-8")
+    return pfad
+
+
+def test_die_seite_nimmt_keine_hostnamen_aus_der_umgebung_an(monkeypatch):
+    """`hostnames` (SHG_DIAG_HOSTNAMES) gilt nur fuer den Gesundheitsserver; auf der Seite waere es still wirkungslos."""
+    bereich_setzen(monkeypatch)
+    with pytest.raises(ValueError):
+        start_server(0, lambda: SNAPSHOT, ["shg.lan"], wlan=FakeWlan())
+
+
+def test_dns_rebinding_host_is_refused_on_the_page_outside_the_hotspot_net(monkeypatch, tmp_path):
     """Ausserhalb des Hotspot-Netzes gibt es keine Captive-Umleitung: ein fremder Host ist 403 ohne Inhalt."""
-    with _seite_server(monkeypatch, hostnames=parse_hostnames("shg.lan")) as server:
+    with _seite_server(monkeypatch, werk_pfad=_werk_mit_hostname(tmp_path)) as server:
         monkeypatch.setattr(diagnostics, "im_hotspot_netz", lambda adresse: False)
         status, body, headers = _http(server.port, "GET", "/", host=f"evil.example:{server.port}")
         assert status == 403 and body == b"" and headers["Cache-Control"] == "no-store"
-        for host in (f"192.168.2.40:{server.port}", f"[::1]:{server.port}", "localhost", f"SHG.lan:{server.port}"):
+        for host in (f"192.168.2.40:{server.port}", f"[::1]:{server.port}", "localhost", f"SHG-lan:{server.port}"):
             assert _http(server.port, "GET", "/", host=host)[0] == 200, host
 
 
@@ -243,9 +267,9 @@ PROBE_PFADE = ["/hotspot-detect.html", "/generate_204", "/connecttest.txt", "/ca
 
 
 @pytest.fixture
-def portal_server(monkeypatch):
-    """Die Seite fuer Handys im Hotspot-Netz (die Netzpruefung ist gesetzt) mit dem Hostnamen shg.lan."""
-    with _seite_server(monkeypatch, hostnames=parse_hostnames("shg.lan")) as server:
+def portal_server(monkeypatch, tmp_path):
+    """Die Seite fuer Handys im Hotspot-Netz (die Netzpruefung ist gesetzt) mit dem Hostnamen shg-lan aus werk.json."""
+    with _seite_server(monkeypatch, werk_pfad=_werk_mit_hostname(tmp_path)) as server:
         yield server
 
 
@@ -269,7 +293,7 @@ def test_a_session_does_not_change_the_redirect_and_leaks_nothing(portal_server)
     assert "Set-Cookie" not in headers
 
 
-@pytest.mark.parametrize("host", ["10.213.47.1", "10.213.47.1:80", "192.168.2.40", "localhost", "shg.lan"])
+@pytest.mark.parametrize("host", ["10.213.47.1", "10.213.47.1:80", "192.168.2.40", "localhost", "shg-lan"])
 def test_hotspot_client_with_an_own_host_gets_the_page_as_before(portal_server, host):
     status, body, headers = _http(portal_server.port, "GET", "/", host=host)
     assert status == 200 and "Location" not in headers and b"<table>" in body

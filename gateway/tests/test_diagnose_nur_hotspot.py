@@ -12,6 +12,7 @@ from hotspot_fakes import (
     BASIS,
     IM_BEREICH,
     LAN,
+    ZWEITER,
     anfrage,
     cookie,
     csrf,
@@ -148,6 +149,74 @@ def test_zweite_linie_gilt_auch_bei_geschlossenem_hotspot(aufbau, monkeypatch, z
     for methode, pfad in (("GET", "/"), ("GET", "/wlan"), ("POST", "/wlan")):
         felder = FELDER if methode == "POST" else None
         assert keine_antwort(port, methode, pfad, von=IM_BEREICH, felder=felder)
+    assert wlan.wirkungen() == []
+
+
+def test_wiederholte_aufrufe_ohne_cookie_verdraengen_die_sitzung_eines_anderen_handys_nicht(aufbau):
+    port, wlan, _ = aufbau
+    status, seite, kopf = anfrage(port, "GET", "/wlan", von=ZWEITER)
+    assert status == 200
+    sitzung_b, token_b = cookie(kopf), csrf(seite)
+    for _ in range(20):
+        assert anfrage(port, "GET", "/", von=IM_BEREICH)[0] == 200
+    assert wlan_wahl(port, sitzung_b, token_b, von=ZWEITER) == 200
+    assert ("speichern", "Haus") in wlan.aufrufe
+
+
+def test_ein_neuer_aufruf_ohne_cookie_ersetzt_die_eigene_alte_sitzung(aufbau):
+    port, wlan, _ = aufbau
+    status, seite, kopf = anfrage(port, "GET", "/wlan")
+    alt, token = cookie(kopf), csrf(seite)
+    assert anfrage(port, "GET", "/")[0] == 200  # derselbe Absender ohne Cookie: eine neue Sitzung, die alte entfaellt
+    assert wlan_wahl(port, alt, token) == 401
+    assert wlan.wirkungen() == []
+
+
+# --- die inneren Waechter einzeln: Tor und `_hotspot_pflicht` aus, der jeweilige Waechter allein haelt ---
+
+@pytest.fixture
+def ohne_aeussere_linien(monkeypatch, aufbau):
+    """Tor und `_hotspot_pflicht` sind ausgeschaltet, der Hotspot ist geschlossen. Was dann noch einen Absender im
+    DHCP-Bereich abweist, sind allein die Waechter in `_sitzung_treffer`, `_hotspot_beitritt` und `_wlan_abweisen`."""
+    port, wlan, server = aufbau
+    status, seite, kopf = anfrage(port, "GET", "/wlan")  # eine gueltige Sitzung des Handys, solange der Hotspot offen ist
+    assert status == 200
+    sitzung, token = cookie(kopf), csrf(seite)
+    monkeypatch.setattr(server.RequestHandlerClass, "_tor_offen", lambda self: True)
+    monkeypatch.setattr(server.RequestHandlerClass, "_hotspot_pflicht", lambda self: True)
+    wlan.aktiv = False
+    wlan.aufrufe.clear()
+    return port, wlan, sitzung, token
+
+
+@pytest.mark.parametrize("pfad", ["/", "/wlan"])
+def test_waechter_im_beitritt_gibt_keine_sitzung_ohne_offenen_hotspot(ohne_aeussere_linien, pfad):
+    port, wlan, _, _ = ohne_aeussere_linien
+    status, text, kopf = anfrage(port, "GET", pfad)
+    assert status == 403 and text == "" and "Set-Cookie" not in kopf
+    assert wlan.wirkungen() == []
+
+
+@pytest.mark.parametrize("pfad", ["/", "/wlan"])
+def test_waechter_in_der_sitzungspruefung_gilt_die_sitzung_nicht_ohne_offenen_hotspot(ohne_aeussere_linien, pfad):
+    port, wlan, sitzung, _ = ohne_aeussere_linien
+    status, text, kopf = anfrage(port, "GET", pfad, cookie=sitzung)
+    assert status == 403 and text == "" and "Set-Cookie" not in kopf
+    assert wlan.wirkungen() == []
+
+
+def test_waechter_in_der_sitzungspruefung_laesst_die_wlan_wahl_nicht_wirken(ohne_aeussere_linien):
+    port, wlan, sitzung, token = ohne_aeussere_linien
+    assert keine_antwort(port, "POST", "/wlan", von=IM_BEREICH, cookie=sitzung,
+                         felder={"csrf": token, "ssid": "Haus", "passwort": "geheim"})
+    assert wlan.wirkungen() == []
+
+
+def test_waechter_in_der_abweisung_antwortet_nicht_ohne_offenen_hotspot(ohne_aeussere_linien):
+    """Ohne Sitzung wird die Eingabe abgewiesen; ausserhalb des offenen Hotspots bleibt auch das ohne Antwort."""
+    port, wlan, _, token = ohne_aeussere_linien
+    assert keine_antwort(port, "POST", "/wlan", von=IM_BEREICH,
+                         felder={"csrf": token, "ssid": "Haus", "passwort": "geheim"})
     assert wlan.wirkungen() == []
 
 

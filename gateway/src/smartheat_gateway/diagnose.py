@@ -123,7 +123,7 @@ def host_allowed(header: str | None, hostnames: frozenset[str]) -> bool:
 
 def client_allowed(address: str) -> bool:
     """Nur Loopback, private Netze (inkl. IPv6-ULA) und Link-Local: der veroeffentlichte Docker-Port
-    umgeht die input-Kette der Firewall, die Seite zeigt vor der Uebernahme den Uebernahme-Code."""
+    umgeht die input-Kette der Firewall (die Seite antwortet zusaetzlich nur im offenen Hotspot)."""
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
@@ -180,7 +180,7 @@ def _hinweis_text(hinweis: dict, texte: dict[str, str]) -> str:
 
 
 def _csrf_feld(token: str) -> str:
-    """Das versteckte Feld jedes Formulars hinter der Anmeldung."""
+    """Das versteckte Feld jedes Formulars der Hotspot-Seite (das CSRF-Token der Sitzung)."""
     return f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
 
 
@@ -312,7 +312,7 @@ def render_wlan_abweisung(abweisung: str, sprache: str = lokale_texte.STANDARD) 
 
 class _BegrenzterLeser:
     """Der Lesestrom einer Verbindung mit festem Budget (ANFRAGE_MAX_BYTES). `http.server` sammelt Anfragezeile und Kopf
-    sonst bis zu 100 Zeilen zu je 64 KiB, bevor es Host, Sitzung oder Anmeldung prueft: 64 Verbindungen brachten den
+    sonst bis zu 100 Zeilen zu je 64 KiB, bevor es Host oder Sitzung prueft: 64 Verbindungen brachten den
     Prozess, der auch die Regelung traegt, ueber 3 GB (A-01, S-13). Ist das Budget aufgebraucht oder endet eine Zeile
     darin ohne Zeilenende, wirft der Leser ConnectionAbortedError (ein OSError: handle_error des Servers schliesst die
     Verbindung ohne Traceback)."""
@@ -402,11 +402,14 @@ def start_server(
     Grenzen).
     Die Seite (ohne `nur_health`) verlangt `wlan`: der Host bestaetigt den offenen Hotspot, ohne ihn gaebe es keinen
     Absender, dem sie antworten duerfte, und der Server wuerde nicht gestartet (nie offen). `werk_pfad` ist die Kopie von
-    werk.json (Seriennummer, Hostname). `hostnames` (SHG_DIAG_HOSTNAMES) gilt nur fuer den Gesundheitsserver. `jetzt` ist
-    die Uhr der Journal-Drossel und der Hotspot-Sitzungen (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im
-    Test gefaelscht)."""
+    werk.json (Seriennummer, Hostname). `hostnames` (SHG_DIAG_HOSTNAMES) gilt nur fuer den Gesundheitsserver; die Seite
+    lehnt sie mit ValueError ab (der Hostname der Seite kommt allein aus werk.json). `jetzt` ist die Uhr der
+    Journal-Drossel und der Hotspot-Sitzungen (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im Test
+    gefaelscht)."""
     if wlan is None and not nur_health:
         raise ValueError("Die Diagnoseseite braucht den WLAN-Anschluss (Hotspot-Pruefung)")
+    if not nur_health and frozenset(hostnames):
+        raise ValueError("hostnames gilt nur fuer den Gesundheitsserver (die Seite nimmt den Hostnamen aus werk.json)")
     allowed = frozenset(hostnames)
     sitzungen = Sitzungen(jetzt, HOTSPOT_SITZUNG_MAX)  # nur im Speicher, an die Adresse des Absenders gebunden
     frist = VERBINDUNG_FRIST_SECONDS
@@ -511,11 +514,11 @@ def start_server(
             return allowed
 
         def _fremder_ursprung(self) -> bool:
-            """Loest eine fremde Webseite im Browser eines Bewohners diese Anfrage aus? Dann wuerde sie die globale Sperre
-            der Anmeldung herbeifuehren (Aussperren des Kunden). Sec-Fetch-Site cross-site/same-site, ein Origin `null`,
-            ein Origin mit Host ausserhalb der erlaubten Namen (wie der Host-Header) oder mit einem anderen Host als der
-            Host-Header der Anfrage zaehlt dazu (ein IP-Literal einer fremden Seite besteht die Namensliste, aber nicht
-            den Vergleich); ohne Origin (curl, aeltere Clients) bleibt der POST erlaubt."""
+            """Loest eine fremde Webseite im Browser eines Handys im Hotspot diese Anfrage aus? Dann bekaeme sie keine
+            Sitzung und keine Wirkung. Sec-Fetch-Site cross-site/same-site, ein Origin `null`, ein Origin mit Host
+            ausserhalb der erlaubten Namen (wie der Host-Header) oder mit einem anderen Host als der Host-Header der
+            Anfrage zaehlt dazu (ein IP-Literal einer fremden Seite besteht die Namensliste, aber nicht den Vergleich).
+            Ohne Origin entscheidet das hier nicht: der POST verlangt genau einen Origin (`_geschuetzt`)."""
             if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() in CROSS_SITE:
                 return True
             namen = self._namen()
@@ -727,7 +730,7 @@ def start_server(
 
         def _geschuetzt(self, treffer: tuple[str, Sitzungen], max_felder: int, max_bytes: int = FORMULAR_MAX_BYTES,
                         als_seite: bool = False) -> dict[str, list[str]] | None:
-            """Der Koerper eines Formulars hinter der Anmeldung (Sitzung schon geprueft): Origin ist Pflicht (genau einer,
+            """Der Koerper eines Formulars mit Sitzung (Sitzung schon geprueft): Origin ist Pflicht (genau einer,
             kein fremder Ursprung), dann der Koerper, dann das CSRF-Token der Sitzung (genau ein Feld `csrf`). Bei jedem
             Verstoss ist die Antwort schon gesendet und das Ergebnis None: ohne Einzelheiten, bei `als_seite` (die
             WLAN-Wahl) als Formularseite mit dem Grund."""

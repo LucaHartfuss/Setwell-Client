@@ -78,15 +78,15 @@ def test_ohne_cookie_gibt_es_nie_eine_umleitung_auf_sich_selbst(aufbau, pfad):
 
 
 def test_fremde_seitenaufrufe_verdraengen_die_sitzung_erst_am_limit_des_topfs(aufbau):
-    """Der Topf haelt HOTSPOT_SITZUNG_MAX Sitzungen: Browser A bleibt gueltig, solange zwischen seinem GET und dem POST
-    hoechstens MAX - 1 Seitenaufrufe ohne Cookie liegen (jeder legt eine Sitzung an); der naechste verdraengt ihn."""
+    """Der Topf haelt HOTSPOT_SITZUNG_MAX Sitzungen, je Adresse eine: Browser A bleibt gueltig, solange hoechstens
+    MAX - 1 andere Adressen eine Sitzung anlegen; die naechste verdraengt ihn."""
     port, _, _ = aufbau
     a, token = _wlan_seite(port)
-    for _ in range(anmeldung.HOTSPOT_SITZUNG_MAX - 1):
-        assert anfrage(port, "GET", "/")[0] == 200
+    andere = [f"127.0.0.{21 + i}" for i in range(anmeldung.HOTSPOT_SITZUNG_MAX)]
+    for adresse in andere[:-1]:
+        assert anfrage(port, "GET", "/", von=adresse)[0] == 200
     assert wlan_wahl(port, a, token) == 200
-    for _ in range(anmeldung.HOTSPOT_SITZUNG_MAX):
-        anfrage(port, "GET", "/")
+    anfrage(port, "GET", "/", von=andere[-1])
     assert wlan_wahl(port, a, token) == 401
 
 
@@ -215,8 +215,8 @@ def test_host_nicht_erreichbar_macht_eine_sitzung_wirkungslos(aufbau):
 def test_hotspot_sitzungen_verdraengen_die_aelteste_erst_am_limit(aufbau):
     port, _, _ = aufbau
     erste, token = _wlan_seite(port)
-    for _ in range(anmeldung.HOTSPOT_SITZUNG_MAX):
-        sitzung_holen(port)
+    for i in range(anmeldung.HOTSPOT_SITZUNG_MAX):
+        sitzung_holen(port, von=f"127.0.0.{21 + i}")
     assert wlan_wahl(port, erste, token) == 401  # die aelteste Hotspot-Sitzung ist verdraengt
 
 

@@ -191,7 +191,9 @@ def werk_lesen(pfad: Path) -> dict | None:
 class Sitzungen:
     """Sitzungen der Hotspot-Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens `hoechstens` (die aelteste faellt).
     Jede Sitzung traegt ein eigenes CSRF-Token fuer die Formulare; es lebt und stirbt mit ihr. Eine an eine Client-Adresse
-    gebundene Sitzung (`neu(adresse)`) gilt nur fuer Anfragen von genau dieser Adresse; eine ungebundene gilt fuer jede."""
+    gebundene Sitzung (`neu(adresse)`) gilt nur fuer Anfragen von genau dieser Adresse und ersetzt die bisherige derselben
+    Adresse (hoechstens eine je Adresse: wiederholte Aufrufe eines Clients verdraengen keine Sitzung eines anderen);
+    eine ungebundene gilt fuer jede."""
 
     def __init__(self, jetzt: Callable[[], float] = time.monotonic, hoechstens: int = SITZUNG_MAX) -> None:
         self._jetzt = jetzt
@@ -203,6 +205,9 @@ class Sitzungen:
     def neu(self, adresse: str | None = None) -> str:
         token = secrets.token_urlsafe(32)
         with self._lock:
+            if adresse is not None:
+                for alt in [name for name, (_, _, gebunden) in self._ablauf.items() if gebunden == adresse]:
+                    del self._ablauf[alt]
             self._ablauf[token] = (self._jetzt() + SITZUNG_SEKUNDEN, secrets.token_urlsafe(32), adresse)
             while len(self._ablauf) > self._hoechstens:
                 self._ablauf.popitem(last=False)
