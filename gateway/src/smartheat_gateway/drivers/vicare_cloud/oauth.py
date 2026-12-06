@@ -177,7 +177,9 @@ class TokenStore:
         dem Schreiben; bei ForeignAccount bleibt die Datei unveraendert (ausser einem erneuerten alten Token).
         - Gebunden: das neue Konto muss die gebundene Anlage sehen; der Kandidat (die Konfiguration des Servers) zaehlt nie.
         - Ungebunden, aber mit altem Token: der Kandidat muss vom neuen UND vom alten Konto gesehen werden, dann wird
-          ersetzt und gebunden; ohne Kandidat oder bei fehlender Sicht ForeignAccount.
+          ersetzt und gebunden; bei fehlender Sicht ForeignAccount. Ohne Kandidat ist Ersetzen nur frei (ohne Bindung),
+          wenn das alte Konto keine einzige Anlage sieht (Einrichtung: falsches Konto angemeldet, nichts erkannt);
+          sieht es eine, ForeignAccount.
         - Ungebunden ohne alten Token oder mit nachweislich ungueltigem (invalid_grant, abgelehnt): Ersetzen ist frei,
           gebunden wird, wenn das neue Konto den Kandidaten sieht."""
         with self._locked():
@@ -204,7 +206,10 @@ class TokenStore:
                 alt_sieht = None  # None: kein verwertbares altes Konto
                 if alt is not None:
                     try:
-                        alt_sieht = kandidat is not None and self._sieht(sichten_alt(alt), kandidat)
+                        if kandidat is None:  # sieht das alte Konto gar keine Anlage, gibt es nichts zu schuetzen
+                            alt_sieht = False if sichten_alt(alt) else None
+                        else:
+                            alt_sieht = self._sieht(sichten_alt(alt), kandidat)
                     except NotLoggedIn:  # der alte Token ist nachweislich ungueltig
                         alt_sieht = None
                 neu_sieht = kandidat is not None and self._sieht(sichten(body["access_token"]), kandidat)

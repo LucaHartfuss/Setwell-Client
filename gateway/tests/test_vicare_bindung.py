@@ -187,6 +187,24 @@ def test_an_unbound_old_token_without_a_candidate_is_refused(tmp_path):
     assert pfad.read_bytes() == erwartet
 
 
+def test_an_unbound_old_token_without_a_candidate_is_replaced_when_the_old_account_sees_no_installation(tmp_path):
+    # erst das falsche Konto angemeldet, die Erkennung findet keine Anlage, der Kunde meldet sich mit dem richtigen neu an
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+    alt = _Konto(pfad)  # das bisherige Konto sieht keine Anlage: es gibt nichts zu schuetzen
+    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=alt)
+    assert tokens.access_token() == "zugang2" and alt.token == ["zugang1"]
+    assert "bindung" not in json.loads(pfad.read_text())  # ohne Kandidat entsteht keine Bindung
+
+
+def test_an_unbound_old_token_without_a_candidate_stays_when_the_old_account_cannot_be_read(tmp_path):
+    # nicht erreichbar heisst nicht "keine Anlage": nichts wird ersetzt
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    with pytest.raises(oauth.TokenUnavailable):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A),
+                                      sichten_alt=_Konto(pfad, fehler=oauth.TokenUnavailable()))
+    assert pfad.read_bytes() == erwartet and tokens.access_token() == "zugang1"
+
+
 def test_an_unbound_old_token_that_is_provably_dead_is_replaced_freely(tmp_path):
     # Zugang abgelaufen und das Erneuern lehnt der Hersteller ab (invalid_grant): wie ohne alten Token
     pfad, tokens, _ = _mit_altem_token(tmp_path)
