@@ -205,7 +205,7 @@ def test_handweg_zeigt_erzeugtes_passwort_das_zur_datei_passt(tmp_path, capsys):
     rc, passwort, ausgabe = _handweg(ziel, capsys)
     assert rc == 0
     assert passwort is not None
-    assert len(passwort) == werk_erzeugen.PASSWORT_LAENGE == 12
+    assert len(passwort) == werk_erzeugen.PASSWORT_LAENGE == 13
     assert set(passwort) <= set(werk_erzeugen.PASSWORT_ZEICHEN)
     daten = werk.lesen(ziel)
     assert anmeldung.pruefe(daten["passwort"], passwort)
@@ -276,6 +276,14 @@ def test_handweg_leser_lehnt_ab_kein_passwort(tmp_path, capsys, monkeypatch, cap
 def test_passwort_erzeugen_laenge_und_zeichen():
     for _ in range(50):
         passwort = werk_erzeugen.passwort_erzeugen()
-        assert len(passwort) == 12
+        assert len(passwort) == 13
         assert set(passwort) <= set(werk_erzeugen.PASSWORT_ZEICHEN)
-    assert not set("0O1lI") & set(werk_erzeugen.PASSWORT_ZEICHEN)
+    assert not set("0O1lIo") & set(werk_erzeugen.PASSWORT_ZEICHEN)
+
+
+def test_passwort_ohne_grossbuchstaben_mit_mindestens_60_bit():
+    # Etikett-Passwort am Handy abtippen: keine Umschalttaste, keine Verwechsler; 32 Zeichen = 5 Bit je Zeichen
+    zeichen = werk_erzeugen.PASSWORT_ZEICHEN
+    assert zeichen == zeichen.lower()
+    assert len(set(zeichen)) == len(zeichen) == 32
+    assert werk_erzeugen.PASSWORT_LAENGE * 5 >= 65
