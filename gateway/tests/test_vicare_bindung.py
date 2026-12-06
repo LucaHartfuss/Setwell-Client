@@ -180,11 +180,28 @@ def test_an_unbound_old_token_is_refused_when_only_the_old_account_sees_the_cand
     assert pfad.read_bytes() == erwartet
 
 
-def test_an_unbound_old_token_without_a_candidate_is_refused(tmp_path):
+def test_an_unbound_old_token_without_a_candidate_is_refused_for_an_account_that_sees_only_another_installation(tmp_path):
     pfad, tokens, erwartet = _mit_altem_token(tmp_path)
     with pytest.raises(oauth.ForeignAccount):
-        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_Konto(pfad, ANLAGE_A))
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_B), sichten_alt=_Konto(pfad, ANLAGE_A))
     assert pfad.read_bytes() == erwartet
+
+
+def test_an_unbound_old_token_without_a_candidate_is_refused_when_the_new_account_sees_only_part_of_the_old_ones(tmp_path):
+    pfad, tokens, erwartet = _mit_altem_token(tmp_path)
+    with pytest.raises(oauth.ForeignAccount):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=_Konto(pfad, ANLAGE_A, ANLAGE_B))
+    assert pfad.read_bytes() == erwartet
+
+
+def test_an_unbound_old_token_without_a_candidate_is_replaced_freely_by_an_account_seeing_all_the_old_installations(tmp_path):
+    # Einrichtung abgebrochen, der Kunde meldet sich mit demselben Konto neu an (das neue darf mehr sehen)
+    for neu in ((ANLAGE_A,), (ANLAGE_A, ANLAGE_B)):
+        pfad, tokens, _ = _mit_altem_token(tmp_path / str(len(neu)))
+        alt = _Konto(pfad, ANLAGE_A)
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, *neu), sichten_alt=alt)
+        assert tokens.access_token() == "zugang2" and alt.token == ["zugang1"]
+        assert "bindung" not in json.loads(pfad.read_text())  # ohne Kandidat entsteht keine Bindung
 
 
 def test_an_unbound_old_token_without_a_candidate_is_replaced_when_the_old_account_sees_no_installation(tmp_path):

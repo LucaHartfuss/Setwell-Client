@@ -178,9 +178,11 @@ class TokenStore:
         - Gebunden: das neue Konto muss die gebundene Anlage sehen; der Kandidat (Anlage der lokal gespeicherten
           Konfiguration, nie ein Wert der Nutzlast des Servers) zaehlt nie.
         - Ungebunden, aber mit altem Token: der Kandidat muss vom neuen UND vom alten Konto gesehen werden, dann wird
-          ersetzt und gebunden; bei fehlender Sicht ForeignAccount. Ohne Kandidat ist Ersetzen nur frei (ohne Bindung),
-          wenn das alte Konto keine einzige Anlage sieht (Einrichtung: falsches Konto angemeldet, nichts erkannt);
-          sieht es eine, ForeignAccount.
+          ersetzt und gebunden; bei fehlender Sicht ForeignAccount. Ohne Kandidat (Einrichtung nicht abgeschlossen) ist
+          Ersetzen frei (ohne Bindung), wenn das alte Konto keine Anlage sieht (falsches Konto angemeldet, nichts erkannt)
+          ODER das neue Konto jede Anlage sieht, die das alte sieht (gleiche Paare aus installation_id und gateway_serial:
+          der Kunde meldet sich mit demselben Konto neu an; ein fremdes Konto sieht die Anlagen des Kunden nicht);
+          sonst ForeignAccount.
         - Lehnt die API den alten Zugangstoken ab (401), wird er einmal erneuert und das Konto erneut gesichtet; tot
           ist es nur, wenn das Erneuern invalid_grant liefert. Ein zweites 401 nach frischem Token: TokenUnavailable.
         - Ungebunden ohne alten Token oder mit nachweislich ungueltigem (invalid_grant beim Erneuern): Ersetzen ist frei,
@@ -206,17 +208,10 @@ class TokenStore:
                 neu["bindung"] = data["bindung"]
             else:
                 alt, erneuert = self._alter_zugang(data)
-                alt_sieht = None  # None: kein verwertbares altes Konto
-
-                def alt_pruefen(token: str) -> bool | None:
-                    anlagen = sichten_alt(token)
-                    if kandidat is None:  # sieht das alte Konto gar keine Anlage, gibt es nichts zu schuetzen
-                        return False if anlagen else None
-                    return self._sieht(anlagen, kandidat)
-
+                alt_anlagen: list[dict] | None = None  # None: kein verwertbares altes Konto
                 if alt is not None:
                     try:
-                        alt_sieht = alt_pruefen(alt)
+                        alt_anlagen = sichten_alt(alt)
                     except NotLoggedIn:
                         # Ein 401 beweist nicht, dass das Konto tot ist (Uhr, Teilausfall der API): nur ein abgelehntes
                         # Erneuern (invalid_grant) tut das. Ein 401 auf ein eben erneuertes Token bleibt offen.
@@ -225,15 +220,23 @@ class TokenStore:
                         frisch, _ = self._alter_zugang(data, erneuern=True)
                         if frisch is not None:
                             try:
-                                alt_sieht = alt_pruefen(frisch)
+                                alt_anlagen = sichten_alt(frisch)
                             except NotLoggedIn:
                                 raise TokenUnavailable() from None
-                neu_sieht = kandidat is not None and self._sieht(sichten(body["access_token"]), kandidat)
-                if alt_sieht is not None and not (alt_sieht and neu_sieht):
-                    logger.warning("Anmeldung verworfen: bisheriges und neues Konto sehen nicht dieselbe Anlage der Konfiguration")
-                    raise ForeignAccount()
-                if neu_sieht and kandidat is not None:
-                    neu["bindung"] = {"installation_id": kandidat[0], "gateway_serial": kandidat[1]}
+                if kandidat is None:
+                    # Ohne Anlage der Konfiguration (Einrichtung noch nicht fertig) gibt es nichts zu binden: frei ist
+                    # nur ein Konto, das jede Anlage des alten Kontos sieht (ein fremdes Konto sieht die des Kunden nicht).
+                    alt_paare = self._paare(alt_anlagen or [])
+                    if alt_paare and not alt_paare <= self._paare(sichten(body["access_token"])):
+                        logger.warning("Anmeldung verworfen: das neue Konto sieht nicht alle Anlagen des bisherigen Kontos")
+                        raise ForeignAccount()
+                else:
+                    neu_sieht = self._sieht(sichten(body["access_token"]), kandidat)
+                    if alt_anlagen is not None and not (self._sieht(alt_anlagen, kandidat) and neu_sieht):
+                        logger.warning("Anmeldung verworfen: bisheriges und neues Konto sehen nicht dieselbe Anlage der Konfiguration")
+                        raise ForeignAccount()
+                    if neu_sieht:
+                        neu["bindung"] = {"installation_id": kandidat[0], "gateway_serial": kandidat[1]}
             self._save(neu)
 
     def _alter_zugang(self, data: dict, *, erneuern: bool = False) -> tuple[str | None, bool]:
@@ -262,6 +265,10 @@ class TokenStore:
     def _sieht(anlagen: list[dict], gesucht: tuple[int, str]) -> bool:
         """Beide Teile der Kennung muessen in demselben Eintrag stehen."""
         return any(a.get("installation_id") == gesucht[0] and a.get("gateway_serial") == gesucht[1] for a in anlagen)
+
+    @staticmethod
+    def _paare(anlagen: list[dict]) -> set[tuple]:
+        return {(a.get("installation_id"), a.get("gateway_serial")) for a in anlagen}
 
     def _offen(self, pending: object) -> TypeGuard[dict]:
         return (isinstance(pending, dict) and all(isinstance(pending.get(k), str)
