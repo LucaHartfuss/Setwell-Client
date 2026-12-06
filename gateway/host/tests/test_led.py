@@ -51,7 +51,7 @@ def test_all_patterns_are_pairwise_distinct():
     doppelt = [namen for namen in gleiche.values() if len(namen) > 1]
     assert doppelt == []
     # hotspot_offen ist das einzige Muster neben den Zustaenden und ueberschreibt keinen davon
-    assert set(led.MUSTER) == set(led.PATTERNS) | {"hotspot_offen"}
+    assert set(led.MUSTER) == set(led.PATTERNS) | {"hotspot_offen", "laufzeit_fehlt"}
 
 
 def _signatur(muster):
@@ -386,11 +386,94 @@ def test_main_liest_die_wlan_datei_unter_run_smartheat(tmp_path, monkeypatch):
     monkeypatch.setenv("SHG_ROOT", str(tmp_path))
     gesehen = []
 
-    def zustand(pfad, now=time.time, wlan_datei=None):
+    startphasen = []
+
+    def zustand(pfad, now=time.time, wlan_datei=None, startphasen=None, **_):
         gesehen.append(wlan_datei)
+        startphasen_gesehen.append(startphasen)
         return "regelt"
 
+    startphasen_gesehen = startphasen
     monkeypatch.setattr(led, "state_from_file", zustand)
     monkeypatch.setattr(led, "play", lambda device, read_state, *args, **kwargs: read_state())
     led.main()
     assert gesehen == [led.Path("/run/smartheat/led_wlan.json")]
+    assert startphasen_gesehen == [tmp_path / "host" / "startphasen"]  # die LED liest die Phasen des Starts
+
+
+# --- Sichtbar ohne Container: startet / laufzeit_fehlt ---------------------------------------------------------------
+
+def _startphasen(tmp_path, boot="boot-1", *phasen):
+    pfad = tmp_path / "startphasen"
+    pfad.write_text("\n".join([f"boot {boot}", *(f"{name} {sek}" for name, sek in phasen)]) + "\n")
+    return pfad
+
+
+def _ohne_laufzeit(tmp_path, monoton, phasen=None, datei=None, boot="boot-1"):
+    return led.state_from_file(datei if datei is not None else tmp_path / "fehlt.json", startphasen=phasen,
+                               boot_id=lambda: boot, monoton=lambda: monoton)
+
+
+def test_laufzeit_fehlt_hat_eine_eigene_signatur():
+    """Lang, kurz, kurz: kein anderes Muster hat diese Folge der Pulsklassen."""
+    assert _signatur(led.MUSTER["laufzeit_fehlt"]) == "lkk"
+    andere = {n for n, m in led.MUSTER.items() if n != "laufzeit_fehlt" and _signatur(m) == "lkk"}
+    assert andere == set()
+
+
+def test_ohne_frischen_stand_zeigt_die_led_startet_solange_der_start_laedt_bis_15_min(tmp_path):
+    phasen = _startphasen(tmp_path, "boot-1", ("docker", 20.0))  # firstboot laedt: "gestartet" fehlt
+    assert _ohne_laufzeit(tmp_path, 5.0, phasen) == "startet"
+    assert _ohne_laufzeit(tmp_path, 899.0, phasen) == "startet"
+    assert _ohne_laufzeit(tmp_path, 900.0, phasen) == "laufzeit_fehlt"
+    assert _ohne_laufzeit(tmp_path, 4000.0, phasen) == "laufzeit_fehlt"
+
+
+def test_ohne_startphasen_und_ohne_docker_gilt_dasselbe(tmp_path):
+    """Fall c: docker.service startet nicht, firstboot laeuft nie, es gibt keine Startphasen dieses Boots."""
+    assert _ohne_laufzeit(tmp_path, 60.0, tmp_path / "startphasen") == "startet"
+    assert _ohne_laufzeit(tmp_path, 901.0, tmp_path / "startphasen") == "laufzeit_fehlt"
+    alt = _startphasen(tmp_path, "boot-0", ("docker", 20.0), ("gestartet", 90.0))  # Stand eines frueheren Boots
+    assert _ohne_laufzeit(tmp_path, 60.0, alt) == "startet"
+    assert _ohne_laufzeit(tmp_path, 901.0, alt) == "laufzeit_fehlt"
+
+
+def test_ein_alter_stand_zaehlt_wie_ein_fehlender(tmp_path):
+    phasen = _startphasen(tmp_path, "boot-1", ("docker", 20.0))
+    alt = _state(tmp_path, "regelt", age=301)
+    assert _ohne_laufzeit(tmp_path, 100.0, phasen, alt) == "startet"
+    assert _ohne_laufzeit(tmp_path, 1000.0, phasen, alt) == "laufzeit_fehlt"
+
+
+def test_ein_frischer_stand_zeigt_seine_normalen_muster_auch_waehrend_des_ladens(tmp_path):
+    phasen = _startphasen(tmp_path, "boot-1", ("docker", 20.0))
+    for zustand in ("regelt", "nicht_uebernommen", "stoerung"):
+        assert _ohne_laufzeit(tmp_path, 100.0, phasen, _state(tmp_path, zustand)) == zustand
+        assert _ohne_laufzeit(tmp_path, 5000.0, phasen, _state(tmp_path, zustand)) == zustand
+
+
+def test_nach_dem_start_dieses_boots_ohne_frischen_stand_bleibt_es_stoerung(tmp_path):
+    """Der Start ist durch (`gestartet`), die Laufzeit schreibt trotzdem nichts: wie bisher stoerung, kein startet."""
+    fertig = _startphasen(tmp_path, "boot-1", ("docker", 20.0), ("geladen", 80.0), ("gestartet", 90.0))
+    assert _ohne_laufzeit(tmp_path, 100.0, fertig) == "stoerung"
+    assert _ohne_laufzeit(tmp_path, 5000.0, fertig) == "stoerung"
+
+
+def test_ein_kaputter_frischer_stand_bleibt_stoerung_auch_waehrend_des_ladens(tmp_path):
+    phasen = _startphasen(tmp_path, "boot-1", ("docker", 20.0))
+    kaputt = tmp_path / "agent_state.json"
+    kaputt.write_text("kaputt{")
+    assert _ohne_laufzeit(tmp_path, 100.0, phasen, kaputt) == "stoerung"
+
+
+def test_der_hotspot_hat_vorrang_vor_startet_und_laufzeit_fehlt(tmp_path):
+    wlan = tmp_path / "led_wlan.json"
+    wlan.write_text('{"hotspot_offen": true}')
+    phasen = _startphasen(tmp_path, "boot-1", ("docker", 20.0))
+    for monoton in (100.0, 2000.0):
+        assert led.state_from_file(tmp_path / "fehlt.json", wlan_datei=wlan, startphasen=phasen, boot_id=lambda: "boot-1",
+                                   monoton=lambda m=monoton: m) == "hotspot_offen"
+
+
+def test_ohne_angabe_der_startphasen_bleibt_ein_fehlender_stand_stoerung(tmp_path):
+    assert led.state_from_file(tmp_path / "fehlt.json") == "stoerung"
