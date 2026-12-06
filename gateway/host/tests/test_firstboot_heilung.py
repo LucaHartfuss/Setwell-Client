@@ -264,11 +264,50 @@ def test_je_start_hoechstens_ein_heilversuch(heil, caplog):
 def test_nur_der_juengste_beiseite_ordner_bleibt(heil):
     (heil.persistent / "defekt" / "20200101T000000Z" / "docker").mkdir(parents=True)
     assert heil.heilen() == 0
-    assert heil.beiseite() == ["20261201T100000Z"]
+    assert heil.beiseite() == ["20261201T100000Z-boot-1"]
     heil.boot = "boot-2"
     (heil.speicher[0] / "x").mkdir()
     assert heil.heilen() == 0
-    assert heil.beiseite() == ["20261202T100000Z"]
+    assert heil.beiseite() == ["20261202T100000Z-boot-2"]
+
+
+def test_der_beiseite_ordner_ist_je_start_eindeutig_auch_bei_gleichem_stempel(heil):
+    """Ohne RTC/NTP kann der Sekundenstempel in einem neuen Start wiederkehren: die Boot-Kennung trennt die Ordner."""
+    heil.stempel = iter(["20260101T000000Z"] * 3)
+    heil.boot = "0123456789abcdef"
+    assert heil.heilen() == 0
+    heil.boot = "fedcba9876543210"
+    (heil.speicher[0] / "x").mkdir()
+    assert heil.heilen() == 0
+    assert heil.beiseite() == ["20260101T000000Z-fedcba98"]  # der neue Ordner entstand ohne ENOTEMPTY, der alte ist weg
+
+
+def test_aeltere_ordner_werden_erst_nach_dem_start_von_docker_geloescht(heil):
+    alt = heil.persistent / "defekt" / "20200101T000000Z-aaaaaaaa" / "docker"
+    alt.mkdir(parents=True)
+    zustand = []
+    grund = heil.systemctl
+
+    def systemctl(*args):
+        grund(*args)
+        zustand.append((args, heil.beiseite()))
+
+    heil.systemctl = systemctl
+    assert heil.heilen() == 0
+    bei = dict(zustand)
+    assert "20200101T000000Z-aaaaaaaa" in bei[("start", "docker.service")]
+    assert heil.beiseite() == ["20261201T100000Z-boot-1"]
+
+
+def test_ein_gescheitertes_verschieben_loescht_aeltere_ordner_nicht(heil, monkeypatch):
+    (heil.persistent / "defekt" / "20200101T000000Z-aaaaaaaa").mkdir(parents=True)
+
+    def kaputt(quelle, ziel, **kw):
+        raise OSError(errno.EIO, "x")
+
+    monkeypatch.setattr(firstboot.os, "rename", kaputt)
+    assert heil.heilen() == 1
+    assert "20200101T000000Z-aaaaaaaa" in heil.beiseite()
 
 
 def test_ein_gescheitertes_verschieben_startet_trotzdem_und_meldet_fehler(heil, monkeypatch):
@@ -278,6 +317,76 @@ def test_ein_gescheitertes_verschieben_startet_trotzdem_und_meldet_fehler(heil, 
     monkeypatch.setattr(firstboot.os, "rename", kaputt)
     assert heil.heilen() == 1
     assert heil.systemctl.aufrufe == AUFRUFE
+
+
+def test_ein_teilfehler_laesst_die_merker_nicht_stehen(heil, monkeypatch):
+    """Docker startet auf halb geleertem Speicher: die Archive gelten dann als nicht geladen und werden neu geladen."""
+    aufrufe = []
+    echt = os.rename
+
+    def zweiter_scheitert(quelle, ziel, **kw):
+        aufrufe.append(quelle)
+        if len(aufrufe) == 2:
+            raise OSError(errno.EIO, "x")
+        echt(quelle, ziel, **kw)
+
+    monkeypatch.setattr(firstboot.os, "rename", zweiter_scheitert)
+    assert heil.heilen() == 1
+    assert _merker(heil.root) == [] and not (heil.root / "host" / "dockerbereit").exists()
+
+
+def test_die_merker_sind_vor_dem_ersten_verschieben_geloescht(heil, monkeypatch):
+    """Bricht der Lauf mit einem anderen Fehler als OSError mitten im Verschieben ab, bleibt kein Merker stehen."""
+    zustand = []
+    echt = os.rename
+
+    def zweiter_bricht_ab(quelle, ziel, **kw):
+        zustand.append((_merker(heil.root), (heil.root / "host" / "dockerbereit").exists()))
+        if len(zustand) == 2:
+            raise RuntimeError("Abbruch")
+        echt(quelle, ziel, **kw)
+
+    monkeypatch.setattr(firstboot.os, "rename", zweiter_bricht_ab)
+    with pytest.raises(RuntimeError):
+        heil.heilen()
+    assert zustand == [([], False), ([], False)]
+    assert _merker(heil.root) == [] and not (heil.root / "host" / "dockerbereit").exists()
+
+
+# Form der echten Werks-Archive von P-0003 (gateway-v1.1.0), Stand 2026-12-06
+GATEWAY_DIGEST = "sha256:f8b54ba6f85a52f21ae039fc8da7a15922aad5d4e47ea976ed7f9c86caf33e4b"
+MOSQUITTO_DIGEST = "sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98"
+INDEX_EIGENES_IMAGE = {
+    "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+    "manifests": [{"mediaType": "application/vnd.oci.image.index.v1+json", "digest": GATEWAY_DIGEST, "size": 857,
+                   "annotations": {"org.opencontainers.image.created": "2026-12-03T14:19:38Z",
+                                   "io.containerd.image.name": f"docker.io/library/smartheat-gateway@{GATEWAY_DIGEST}"}}]}
+INDEX_FREMD_IMAGE = {
+    "schemaVersion": 2,
+    "manifests": [{"mediaType": "application/vnd.oci.image.index.v1+json", "digest": MOSQUITTO_DIGEST, "size": 7818,
+                   "annotations": {"org.opencontainers.image.ref.name": f"eclipse-mosquitto:2@{MOSQUITTO_DIGEST}"}}]}
+
+
+def _archiv_mit_index(pfad, index):
+    daten = json.dumps(index).encode()
+    with tarfile.open(pfad, "w") as tar:
+        info = tarfile.TarInfo("index.json")
+        info.size = len(daten)
+        tar.addfile(info, io.BytesIO(daten))
+
+
+@pytest.mark.parametrize("fehlend", [None, "gateway", "mosquitto"])
+def test_archive_in_der_form_der_echten_werksarchive_decken_das_bundle(root, tmp_path, fehlend):
+    text = ("services:\n  gateway:\n    image: smartheat-gateway@" + GATEWAY_DIGEST +
+            "\n  mosquitto:\n    image: eclipse-mosquitto:2@" + MOSQUITTO_DIGEST + "\n")
+    (bundles.BundleStore(root).dir("0.3.0") / "docker-compose.yml").write_text(text)
+    werk = tmp_path / "echt"
+    (werk / "images").mkdir(parents=True)
+    if fehlend != "gateway":
+        _archiv_mit_index(werk / "images" / ("1" * 64 + ".tar"), INDEX_EIGENES_IMAGE)
+    if fehlend != "mosquitto":
+        _archiv_mit_index(werk / "images" / ("2" * 64 + ".tar"), INDEX_FREMD_IMAGE)
+    assert firstboot._archive_decken_bundle(root, werk) is (fehlend is None)
 
 
 def test_der_merker_steht_vor_dem_verschieben(heil, monkeypatch):

@@ -15,7 +15,9 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
 - `heilen` (smartheat-dockerheilung.service, nur wenn docker.service scheitert): setzt einen Docker-Speicher zurueck, den ein
   Stromausfall mitten im Laden zerschossen hat (beschaedigte Datenbank von Docker oder containerd). Der Speicher wird nur
   beiseite geschoben, wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen; je Start
-  hoechstens einmal. Nutzdaten (`data`, `zigbee2mqtt`, `bus`) bleiben unberuehrt.
+  hoechstens einmal. Reihenfolge: Heilmerker, Docker stoppen, Lade-Merker (`host/geladen/*`, `host/dockerbereit`) loeschen,
+  verschieben (Ordner `defekt/<Stempel>-<Boot-Kennung>`), Docker und Abhaengige starten, erst danach aeltere
+  `defekt/`-Ordner loeschen (nur bei Erfolg). Nutzdaten (`data`, `zigbee2mqtt`, `bus`) bleiben unberuehrt.
 
 Je Start haelt `host/startphasen` fest, wie weit der Start kam (Kopfzeile `boot <Kennung>`, dann `<Phase> <Sekunden seit Boot>`)."""
 import contextlib
@@ -315,20 +317,22 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
     dateien.schreiben_text(merker, boot + "\n", modus=dateien.LESBAR)  # vor dem Verschieben: ein Abbruch heilt nicht zweimal
     _phase(root, boot, "heilung")
     defekt = fs_wurzel / "defekt"
-    name = stempel()
+    name = f"{stempel()}-{boot[:8]}"  # ohne RTC/NTP kann der Stempel wiederkehren: die Boot-Kennung macht ihn je Start eindeutig
     systemctl("stop", "docker.socket", "docker.service", "containerd.service")
+    # Merker vor dem Verschieben weg, gleich ob es gelingt: bei Teilfehler oder Abbruch startet Docker auf halb geleertem
+    # Speicher, und der naechste Start muss die Archive neu laden statt sie fuer geladen zu halten
+    for archiv_merker in (root / "host" / "geladen").glob("*"):
+        archiv_merker.unlink(missing_ok=True)
+    (root / "host" / "dockerbereit").unlink(missing_ok=True)
     ok = _beiseite(speicher, fs_wurzel, defekt / name)
-    if ok:
-        for aelter in defekt.iterdir():
-            if aelter.name != name:
-                shutil.rmtree(aelter, ignore_errors=True)
-        for archiv_merker in (root / "host" / "geladen").glob("*"):
-            archiv_merker.unlink(missing_ok=True)
-        (root / "host" / "dockerbereit").unlink(missing_ok=True)
     systemctl("reset-failed", "docker.service", "containerd.service", *DOCKER_ABHAENGIGE)
     systemctl("start", "containerd.service")
     systemctl("start", "docker.service")
     systemctl("--no-block", "start", *DOCKER_ABHAENGIGE)
+    if ok:  # erst nach dem Start: die Wiederherstellung wartet nicht auf das Loeschen von Gigabytes
+        for aelter in defekt.iterdir():
+            if aelter.name != name:
+                shutil.rmtree(aelter, ignore_errors=True)
     return 0 if ok else 1
 
 

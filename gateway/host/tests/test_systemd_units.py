@@ -228,8 +228,10 @@ def test_die_heilung_ist_eine_oneshot_unit_ohne_boot_start_die_den_speicher_besc
 
 
 def test_nach_der_heilung_startet_jede_unit_die_docker_voraussetzt():
-    """Requires=docker.service: stoppt die Heilung Docker, stoppt systemd diese Units mit; ohne neuen Start blieben sie aus."""
-    abhaengig = sorted(name for name in UNITS if "docker.service" in _eintraege(name).get("Requires", []))
+    """Requires=/BindsTo=/PartOf=docker.service: stoppt die Heilung Docker, stoppt systemd diese Units mit; ohne neuen Start
+    blieben sie aus."""
+    abhaengig = sorted(name for name in UNITS if any(
+        "docker.service" in _eintraege(name).get(art, []) for art in ("Requires", "BindsTo", "PartOf")))
     assert abhaengig and sorted(firstboot.DOCKER_ABHAENGIGE) == abhaengig
 
 
