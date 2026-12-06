@@ -1,25 +1,18 @@
-"""Anmeldung an der LAN-Seite mit dem Etikett-Passwort (SG-05, S-13, GW 8): Pruefung gegen den scrypt-Hash aus
-`werk.json`, globale Drossel fuer das Geraet und Sitzungen nur im Speicher.
+"""Werk-Daten und Hotspot-Sitzungen der Geraeteseite (SG-05, S-13, GW 8): die geprueften Werte von `werk.json`
+(Seriennummer, Hostname) und Sitzungen nur im Speicher. Eine Anmeldung mit dem Etikett-Passwort gibt es am Geraet nicht
+mehr; der Beitritt zum Hotspot verlangt es (WPA2).
 
 `werk.json` liegt auf der Partition `werk`; der Container sieht sie nicht. `smartheat-werk.service` kopiert die vom Host
 geprueften Werte nach SHG_ROOT/host/werk.json (im Container `SHG_HOST_DIR/werk.json`, nur lesend). `werk_lesen` prueft
 sie mit eigenem Code noch einmal (die Paketgrenze des Host-Pakets verbietet den gemeinsamen Import) nach denselben
 Regeln wie `smartheat_host.werk`; ein gemeinsamer Fallliste-Test (host/tests/test_werk.py) haelt beide gleich. Ungueltig
-oder fehlend: keine Anmeldung moeglich.
-
-Drossel: ab dem 5. Fehlversuch in Folge Sperre von 60 s, jede weitere Sperre doppelt, hoechstens 3600 s; ein Erfolg
-setzt zurueck; waehrend der Sperre wird nicht geprueft. Ein einziger Lock umfasst Sperrpruefung, scrypt und Zaehlung und
-wird nur mit `acquire(blocking=False)` genommen: gleichzeitige Versuche werden abgewiesen (`belegt`), ohne zu pruefen
-und ohne zu zaehlen. So rechnet nie mehr als ein scrypt (128 MiB, rund 0,3 bis 1 s auf dem Pi) zugleich; viele
-parallele Anmeldungen aus dem LAN koennen weder den Speicher fuellen noch die Regelung im selben Prozess aushungern
-(Gefaehrdungsanalyse, Regelung faellt aus, Ursache aus dem LAN)."""
+oder fehlend: keine Werte. `passwort_eintrag` und `pruefe` bleiben fuer die Bespiel-Station und die Tests des Werk-Formats."""
 import base64
 import binascii
 import hashlib
 import hmac
 import json
 import logging
-import math
 import os
 import re
 import secrets
@@ -40,12 +33,9 @@ SCRYPT_MAXMEM = 268435456  # 256 MiB; scrypt braucht bei n=131072, r=8 rund 128 
 SALZ_BYTES = 16
 HASH_BYTES = 32
 
-FREI_FEHLVERSUCHE = 5  # ab dem 5. Fehlversuch in Folge Sperre
-SPERRE_ERSTE = 60.0
-SPERRE_MAX = 3600.0
 SITZUNG_SEKUNDEN = 3600.0
 SITZUNG_MAX = 16
-HOTSPOT_SITZUNG_MAX = 8  # eigener Topf der Hotspot-Sitzungen (ohne Passwort): sie verdraengen keine Passwort-Sitzung
+HOTSPOT_SITZUNG_MAX = 8  # Hoechstzahl der Hotspot-Sitzungen der Seite (die aelteste faellt)
 
 WERK_DATEI = "werk.json"
 WERK_MAX_BYTES = 4096
@@ -195,56 +185,13 @@ def werk_lesen(pfad: Path) -> dict | None:
     return daten
 
 
-# --- Drossel und Sitzungen -------------------------------------------------------------------------------------------
-
-
-class Pruefstelle:
-    """Die Passwortpruefung des Geraets mit globaler Drossel. `eintrag_lesen` liefert das Feld `passwort` von werk.json
-    oder None (kein gueltiges Werk), `jetzt` die monotone Uhr in Sekunden."""
-
-    def __init__(self, eintrag_lesen: Callable[[], dict | None], jetzt: Callable[[], float] = time.monotonic) -> None:
-        self._eintrag_lesen = eintrag_lesen
-        self._jetzt = jetzt
-        self._lock = threading.Lock()
-        self._fehler = 0
-        self._sperre = 0.0  # Dauer der letzten Sperre
-        self._gesperrt_bis = 0.0
-
-    def anmelden(self, passwort: str) -> str:
-        """`ok`, `falsch`, `gesperrt` (Sperre laeuft, nicht geprueft), `belegt` (eine andere Pruefung laeuft, nicht
-        geprueft, nicht gezaehlt) oder `kein_werk`."""
-        eintrag = self._eintrag_lesen()
-        if eintrag is None:
-            return "kein_werk"
-        if not self._lock.acquire(blocking=False):
-            return "belegt"
-        try:
-            jetzt = self._jetzt()
-            if jetzt < self._gesperrt_bis:
-                return "gesperrt"
-            if pruefe(eintrag, passwort):
-                self._fehler = 0
-                self._sperre = 0.0
-                return "ok"
-            self._fehler += 1
-            if self._fehler >= FREI_FEHLVERSUCHE:
-                self._sperre = SPERRE_ERSTE if self._sperre == 0.0 else min(self._sperre * 2, SPERRE_MAX)
-                self._gesperrt_bis = jetzt + self._sperre
-                logger.warning("Anmeldung gesperrt fuer %d s nach %d Fehlversuchen", self._sperre, self._fehler)
-            return "falsch"
-        finally:
-            self._lock.release()
-
-    def sperre_rest(self) -> int:
-        """Ganze Sekunden bis zum Ende der Sperre, mindestens 1 (fuer Retry-After; auch bei `belegt`)."""
-        return max(1, math.ceil(self._gesperrt_bis - self._jetzt()))
+# --- Sitzungen -------------------------------------------------------------------------------------------------------
 
 
 class Sitzungen:
-    """Angemeldete Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens `hoechstens` (die aelteste faellt). Jede
-    Sitzung traegt ein eigenes CSRF-Token fuer die Formulare hinter der Anmeldung; es lebt und stirbt mit ihr. Eine an
-    eine Client-Adresse gebundene Sitzung (`neu(adresse)`) gilt nur fuer Anfragen von genau dieser Adresse; eine
-    ungebundene gilt fuer jede."""
+    """Sitzungen der Hotspot-Browser: Tokens nur im Speicher, 1 h gueltig, hoechstens `hoechstens` (die aelteste faellt).
+    Jede Sitzung traegt ein eigenes CSRF-Token fuer die Formulare; es lebt und stirbt mit ihr. Eine an eine Client-Adresse
+    gebundene Sitzung (`neu(adresse)`) gilt nur fuer Anfragen von genau dieser Adresse; eine ungebundene gilt fuer jede."""
 
     def __init__(self, jetzt: Callable[[], float] = time.monotonic, hoechstens: int = SITZUNG_MAX) -> None:
         self._jetzt = jetzt
@@ -283,20 +230,3 @@ class Sitzungen:
         """Gehoert `eingabe` zum CSRF-Token der gueltigen Sitzung `token` (fuer `adresse`)? Vergleich in konstanter Zeit."""
         erwartet = self.csrf(token, adresse)
         return erwartet is not None and eingabe is not None and hmac.compare_digest(erwartet.encode(), eingabe.encode())
-
-
-class Zugang:
-    """Was die LAN-Seite braucht: das Werk (Seriennummer, Hostname), die Pruefstelle und die Sitzungen."""
-
-    def __init__(self, werk_pfad: Path, jetzt: Callable[[], float] = time.monotonic) -> None:
-        self._werk_pfad = werk_pfad
-        self.pruefstelle = Pruefstelle(self._eintrag, jetzt)
-        self.sitzungen = Sitzungen(jetzt)
-        self.hotspot_sitzungen = Sitzungen(jetzt, HOTSPOT_SITZUNG_MAX)  # ohne Passwort, an die Adresse gebunden
-
-    def werk(self) -> dict | None:
-        return werk_lesen(self._werk_pfad)
-
-    def _eintrag(self) -> dict | None:
-        werk = self.werk()
-        return werk["passwort"] if werk is not None else None

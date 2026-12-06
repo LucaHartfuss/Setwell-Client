@@ -2,6 +2,11 @@
 
 ## Unveröffentlicht
 
+- Die Geräteseite antwortet nur noch im eigenen Hotspot: ein Absender im Heimnetz bekommt keine Antwort (die Verbindung
+  wird ohne Antwort geschlossen). Die Passwort-Anmeldung (`/anmelden`), die Startseite mit Link und QR-Code zur Anmeldung
+  beim Hersteller, `/healthz` auf Port 80 und der Seitenanteil von `SHG_DIAG_HOSTNAMES` entfallen (der Gesundheitsserver
+  auf 8081 behält ihn); Status, Übernahmemaske und WLAN-Wahl bleiben im Hotspot.
+
 - WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
   mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist

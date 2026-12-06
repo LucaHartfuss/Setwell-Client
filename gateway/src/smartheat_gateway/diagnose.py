@@ -1,32 +1,29 @@
-"""Diagnoseseite hinter dem Etikett-Passwort (SG-05, S-13, GW 8): statisches HTML ohne JavaScript, Selbstaktualisierung
-alle 10 s. Alles ausser /anmelden verlangt eine Sitzung (anmeldung.py), auch /healthz
-auf diesem Port; der Gesundheitsserver (nur_health, nur Loopback des Hosts) bleibt ohne Sitzung. Kein Server-Banner,
-keine Version. Zeigt den Zustand des Geraetekerns (wie die LED), die Seriennummer, Hinweise des Dienstes
+"""Diagnoseseite des Geraets im eigenen Hotspot (SG-05, S-13, GW 8): statisches HTML ohne JavaScript, Selbstaktualisierung
+alle 10 s. Die Seite antwortet nur Absendern im offenen Hotspot (Adresse im DHCP-Bereich, der Host bestaetigt den offenen
+Hotspot: `_hotspot_ohne_passwort`); jeder andere Absender (Heimnetz, Docker) bekommt keine Antwort, die Verbindung wird
+ohne Antwort geschlossen, auch bei fehlerhafter Anfrage. Der Beitritt zum Hotspot verlangt das Passwort vom Etikett (WPA2),
+eine eigene Anmeldung gibt es nicht. Der Gesundheitsserver (nur_health, nur Loopback des Hosts) kennt nur /healthz. Kein
+Server-Banner, keine Version. Zeigt den Zustand des Geraetekerns (wie die LED), die Seriennummer, Hinweise des Dienstes
 (Befehl hinweis), eigene Meldungen (Wunsch begrenzt, Soll-Quelle aus) und eine abgelehnte Konfiguration. Einen
 Uebernahme-Code gibt es am Gateway nicht: die Uebernahme laeuft ueber den Etikett-Code im Portal. Die Tabelle zeigt im Stand
 uebernommen die Zeile "uebernommen" und die Maske der Adresse des Kontos (`a***@e***.com`, nie die volle Adresse), solange
 das Geraet eine hat.
-Bei offener Anmeldung beim Hersteller (`anmeldung`) zeigt die Seite hinter der Sitzung den Abschnitt "Anmelden beim Hersteller"
-mit der Adresse als Link und als QR-Code (Inline-SVG; geheimer state; nur in dieser Antwort, nie im Zustand, in
-diagnostics oder im Log).
 Die festen Texte stehen in lokale_texte.json (de, en); Accept-Language waehlt nur zwischen den beiden (sonst en) und wird nie ausgegeben.
-Formulare hinter der Anmeldung (die WLAN-Wahl; jeder andere POST-Pfad ist unbekannt, 404): Sitzung, CSRF-Token der Sitzung (verstecktes Feld) und ein passender Origin sind
-Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit form-action und frame-ancestors.
-Die WLAN-Wahl (GET und POST /wlan, Text je Grund des Hosts) gibt es nur hinter der Anmeldung und nur fuer einen Client im
-Hotspot-Netz des Geraets (sonst 404, auch der Link auf der Startseite fehlt); das Passwort geht nur an den Host und
-steht nie in Antwort, Log oder Formular.
-Im offenen Hotspot (Client im DHCP-Bereich, Host meldet den offenen Hotspot) bekommt ein GET auf / oder /wlan ohne gueltige
-Sitzung diese mit der Seite selbst (200 mit Set-Cookie), nie per Umleitung auf sich selbst: eine cross-site Kette (die
-Captive-Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis und legte je Runde eine Sitzung an.
-GET /anmelden leitet dort ohne Sitzung auf /. Die Umleitungen der Erkennungsabfragen zaehlt das Journal (eine Zeile je
-Minute, ohne Adresse, Host-Header und Pfad).
-Den Uebernahmestand meldet der Server (claim_state); bis dahin gilt der Stand des Bootstraps. /healthz
-fuer den Updater.
+Formulare (die WLAN-Wahl; jeder andere POST-Pfad ist unbekannt, 404): Hotspot-Sitzung, CSRF-Token der Sitzung (verstecktes
+Feld) und ein passender Origin sind Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit form-action
+und frame-ancestors. Die WLAN-Wahl (GET und POST /wlan, Text je Grund des Hosts) steht nur Hotspot-Absendern offen (zweite
+Linie neben dem Tor: jede Sitzung und jeder Weg prueft den Absender erneut); das Passwort geht nur an den Host und steht
+nie in Antwort, Log oder Formular.
+Ein GET auf / oder /wlan ohne gueltige Sitzung bekommt diese mit der Seite selbst (200 mit Set-Cookie), nie per Umleitung auf
+sich selbst: eine cross-site Kette (die Captive-Umleitung) schickt SameSite=Strict nicht, eine Selbstumleitung liefe im Kreis
+und legte je Runde eine Sitzung an; ein GET mit fremdem Ursprung ohne Sitzung bekommt 403. Die Umleitungen der
+Erkennungsabfragen zaehlt das Journal (eine Zeile je Minute, ohne Adresse, Host-Header und Pfad). Den Uebernahmestand meldet
+der Server (claim_state); bis dahin gilt der Stand des Bootstraps.
 
-Schutz gegen DNS-Rebinding: jede Route antwortet nur, wenn der Host-Header eine IP-Adresse, `localhost`, der Hostname
-aus werk.json oder ein Name aus SHG_DIAG_HOSTNAMES (kommagetrennt) ist; sonst 403 ohne Inhalt, auch mit gueltiger Sitzung. Sonst koennte eine fremde Webseite ueber einen auf
-die LAN-Adresse umgebogenen Namen den Zustand des Geraets im Browser eines Besuchers lesen. Der Befehl `diagnostics`
-liefert geraet_host.snapshot()."""
+Schutz gegen DNS-Rebinding: jede Route antwortet nur, wenn der Host-Header eine IP-Adresse, `localhost` oder der Hostname
+aus werk.json ist (der Gesundheitsserver zusaetzlich ein Name aus SHG_DIAG_HOSTNAMES, kommagetrennt); sonst 403 ohne
+Inhalt, im Hotspot bei GET die Umleitung auf die Adresse des Geraets. Der Befehl `diagnostics` liefert
+geraet_host.snapshot()."""
 import contextlib
 import html
 import ipaddress
@@ -39,12 +36,11 @@ import time
 import urllib.parse
 from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Protocol
 
-import segno
-
 from smartheat_gateway import lokale_texte
-from smartheat_gateway.anmeldung import Sitzungen, Zugang
+from smartheat_gateway.anmeldung import HOTSPOT_SITZUNG_MAX, Sitzungen, werk_lesen
 from smartheat_gateway.wlan_uebergabe import LEERER_ZUSTAND, Ergebnis
 
 logger = logging.getLogger(__name__)
@@ -55,8 +51,8 @@ WLAN_ARBEIT_FRIST_SECONDS = 40.0  # Lebensdauer einer WLAN-Anfrage nach dem Lese
 UMLEITUNG_LOG_SEKUNDEN = 60.0  # hoechstens eine Journalzeile je Minute ueber die Captive-Umleitungen
 SITZUNG_COOKIE ="shg_sitzung"
 SITZUNG_ATTRIBUTE = "HttpOnly; SameSite=Strict; Path=/; Max-Age=3600"
-ANMELDUNG_MAX_BYTES = 256  # Koerper des Anmeldeformulars; groesser wird nicht gelesen
-LAENGE_STELLEN_MAX = len(str(ANMELDUNG_MAX_BYTES))  # mehr Ziffern ergeben ohnehin mehr als 256 (und kein int() ueber 4300 Stellen)
+FORMULAR_MAX_BYTES = 256  # Koerper eines Formulars ohne eigene Grenze; groesser wird nicht gelesen
+LAENGE_STELLEN_MAX = len(str(FORMULAR_MAX_BYTES))  # mehr Ziffern ergeben ohnehin mehr als 256 (und kein int() ueber 4300 Stellen)
 CROSS_SITE = ("cross-site", "same-site")  # Sec-Fetch-Site: eine fremde Seite loest die Anfrage aus
 FORMULAR_TYP = "application/x-www-form-urlencoded"
 MAX_VERBINDUNGEN = 64  # gleichzeitig bediente Verbindungen; weitere werden sofort geschlossen
@@ -183,14 +179,6 @@ def _hinweis_text(hinweis: dict, texte: dict[str, str]) -> str:
     return str(code)
 
 
-def _qr_svg(url: str) -> str:
-    """Die Adresse als Inline-SVG, offline erzeugt (kein Bild per URL, kein Titel, kein Skript, kein Stil-Element: die
-    Seite braucht keine Lockerung). Fehlerkorrektur `l`: der Code steht auf einem Bildschirm, nicht auf Papier; die
-    Adresse mit state, Challenge und redirect_uri ist rund 300 Zeichen lang, und `l` haelt sie bei Version 11 (69
-    Modulen) statt 13 (77) bei `m`, also mit groesseren Modulen und besser lesbar aus dem Abstand."""
-    return segno.make(url, error="l").svg_inline(scale=4, border=4, dark="#000", light="#fff")
-
-
 def _csrf_feld(token: str) -> str:
     """Das versteckte Feld jedes Formulars hinter der Anmeldung."""
     return f'<input type="hidden" name="csrf" value="{html.escape(token)}">'
@@ -227,15 +215,8 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         grund = (abgelehnt.get("params") or {}).get("grund")
         satz = hinweis_texte["konfiguration_abgelehnt"] + (f" ({t['label.ablehnung_code']}: {grund})" if grund else "")
         ablehnung = f"<h2>{html.escape(t['abschnitt.abgelehnt'])}</h2><p>{html.escape(satz)}</p>"
-    hersteller = ""
-    if isinstance(data.get("anmelde_url"), str) and data["anmelde_url"]:
-        hersteller = (f"<h2>{html.escape(t['abschnitt.anmelden'])}</h2><p>{html.escape(t['text.anmelden'])}</p>"
-                      f'<p><a href="{html.escape(data["anmelde_url"])}" rel="noreferrer noopener">'
-                      f"{html.escape(t['link.anmelden'])}</a></p>"
-                      f'<div role="img" aria-label="{html.escape(t["alt.anmelden_qr"])}">'
-                      f"{_qr_svg(data['anmelde_url'])}</div>")
-    wlan = f'<p><a href="/wlan">{html.escape(t["wlan.link"])}</a></p>' if data.get("wlan_link") else ""
-    if wlan and isinstance(data.get("wlan_verbindungsfehler"), str):
+    wlan = f'<p><a href="/wlan">{html.escape(t["wlan.link"])}</a></p>'
+    if isinstance(data.get("wlan_verbindungsfehler"), str):
         fehler_texte = lokale_texte.gruppe(sprache, "wlan.verbindungsfehler")
         grund = fehler_texte.get(data["wlan_verbindungsfehler"], fehler_texte["unbekannt"])
         wlan = f"<p>{html.escape(t['wlan.label.letzter_versuch'])}: {html.escape(grund)}</p>{wlan}"
@@ -245,7 +226,7 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}"><title>{titel}</title>'
         "<style>body{font-family:sans-serif;margin:16px;max-width:640px}th{text-align:left;padding-right:12px}</style>"
-        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{hersteller}{wlan}"
+        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{wlan}"
         "</body></html>"
     )
 
@@ -327,24 +308,6 @@ def render_wlan_abweisung(abweisung: str, sprache: str = lokale_texte.STANDARD) 
     return (f'{_wlan_kopf(sprache, titel)}<body><h1>{titel}</h1>'
             f'<p role="alert"><strong>{html.escape(t[f"wlan.abweisung.{abweisung}"])}</strong></p>'
             f'<p><a href="/wlan">{html.escape(t["wlan.neu_laden"])}</a></p></body></html>')
-
-
-def render_anmeldung(ergebnis: str | None = None, sprache: str = lokale_texte.STANDARD) -> str:
-    """Das Anmeldeformular: nur das Passwort, keine Daten des Geraets, keine Version."""
-    sprache = sprache if sprache in lokale_texte.SPRACHEN else lokale_texte.STANDARD
-    t = lokale_texte.alle(sprache)
-    meldungen = lokale_texte.gruppe(sprache, "anmeldung")
-    meldung = f"<p>{html.escape(meldungen[ergebnis])}</p>" if ergebnis in meldungen else ""
-    titel = html.escape(t["titel"])
-    return (
-        f'<!doctype html><html lang="{sprache}"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{titel}</title>'
-        "<style>body{font-family:sans-serif;margin:16px;max-width:640px}</style></head><body>"
-        f"<h1>{titel}</h1>{meldung}"
-        f'<form method="post" action="/anmelden"><p><label>{html.escape(t["formular.passwort"])} '
-        '<input type="password" name="passwort" maxlength="128" autocomplete="current-password" autofocus></label></p>'
-        f'<p><button type="submit">{html.escape(t["formular.knopf"])}</button></p></form></body></html>'
-    )
 
 
 class _BegrenzterLeser:
@@ -429,22 +392,23 @@ class WlanAnschluss(Protocol):
 
 def start_server(
     port: int, snapshot_fn: Callable[[], dict], hostnames: Iterable[str] = (),
-    *, nur_health: bool = False, zugang: Zugang | None = None, anmeldung: Callable[[], str | None] | None = None,
-    wlan: WlanAnschluss | None = None, jetzt: Callable[[], float] = time.monotonic,
+    *, nur_health: bool = False, werk_pfad: Path | None = None, wlan: WlanAnschluss | None = None,
+    jetzt: Callable[[], float] = time.monotonic,
 ) -> ThreadingHTTPServer:
     """`nur_health`: der Gesundheitsserver fuer Compose-Healthcheck und Updater antwortet nur auf /healthz (kein HTML,
     kein Uebernahme-Code, keine Sitzung). Er hat eigene Plaetze und Fristen; die Compose-Datei veroeffentlicht ihn nur
     auf dem Loopback des Hosts: die Plaetze der Diagnoseseite zu fuellen nimmt ihm keine (S-10). Ob ein Gast im selben
     Netz ihn mit Docker vor Version 28 ueber direktes Routing trotzdem erreicht, ist offen (gateway-host.md, Bekannte
     Grenzen).
-    Die Seite (ohne `nur_health`) verlangt `zugang`: ohne ihn gaebe es keine Anmeldung, und der Server wuerde nicht
-    gestartet (nie offen). `anmeldung` liefert die Adresse einer offenen Anmeldung beim Hersteller oder None; sie kommt
-    nur in die Antwort der Seite hinter der Sitzung. `wlan` bedient die WLAN-Wahl (`/wlan`, nur
-    fuer Clients im Hotspot-Netz); ohne ihn gibt es weder Seite noch Link. `jetzt` ist die Uhr der Journal-Drossel
-    (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im Test gefaelscht)."""
-    if zugang is None and not nur_health:
-        raise ValueError("Die Diagnoseseite braucht einen Zugang (Anmeldung)")
+    Die Seite (ohne `nur_health`) verlangt `wlan`: der Host bestaetigt den offenen Hotspot, ohne ihn gaebe es keinen
+    Absender, dem sie antworten duerfte, und der Server wuerde nicht gestartet (nie offen). `werk_pfad` ist die Kopie von
+    werk.json (Seriennummer, Hostname). `hostnames` (SHG_DIAG_HOSTNAMES) gilt nur fuer den Gesundheitsserver. `jetzt` ist
+    die Uhr der Journal-Drossel und der Hotspot-Sitzungen (Captive-Umleitungen, abgewiesene WLAN-Eingaben; monotonic, im
+    Test gefaelscht)."""
+    if wlan is None and not nur_health:
+        raise ValueError("Die Diagnoseseite braucht den WLAN-Anschluss (Hotspot-Pruefung)")
     allowed = frozenset(hostnames)
+    sitzungen = Sitzungen(jetzt, HOTSPOT_SITZUNG_MAX)  # nur im Speicher, an die Adresse des Absenders gebunden
     frist = VERBINDUNG_FRIST_SECONDS
     arbeit_frist = WLAN_ARBEIT_FRIST_SECONDS
     wlan_sperre = threading.Lock()  # ein Kandidat je Zeit: speichern und verbinden zweier Anfragen mischen sich nicht
@@ -541,8 +505,8 @@ def start_server(
             self._answer(code, text.encode(), "text/html; charset=utf-8", extra)
 
         def _namen(self) -> frozenset[str]:
-            """Erlaubte Host-Namen: SHG_DIAG_HOSTNAMES und der Hostname aus werk.json."""
-            if zugang is not None and (werk := zugang.werk()) is not None:
+            """Erlaubte Host-Namen: SHG_DIAG_HOSTNAMES (nur Gesundheitsserver) und der Hostname aus werk.json."""
+            if werk_pfad is not None and (werk := werk_lesen(werk_pfad)) is not None:
                 return allowed | {werk["hostname"]}
             return allowed
 
@@ -570,17 +534,6 @@ def start_server(
             """de oder en nach Accept-Language (sonst en); der Kopf selbst wird nie ausgegeben."""
             return lokale_texte.sprache_waehlen(self.headers.get("Accept-Language"))
 
-        def _anmelde_url(self) -> str | None:
-            """Die offene Anmeldung beim Hersteller, nur fuer eine angemeldete Anfrage an die Seite (der Aufrufer prueft
-            die Sitzung); die Adresse traegt den geheimen state und steht nur in dieser Antwort, nie im Zustand, nie im Log."""
-            if anmeldung is None or nur_health:
-                return None
-            try:
-                return anmeldung()
-            except (OSError, ValueError, KeyError):
-                logger.warning("Offene Anmeldung beim Hersteller nicht lesbar")
-                return None
-
         def _zugelassen(self) -> bool:
             """Client im privaten Netz und erlaubter Host-Header (auch der Hostname aus werk.json); sonst 403."""
             if not client_allowed(self.client_address[0]):
@@ -602,7 +555,27 @@ def start_server(
             self._hotspot_frei = None  # die Antwort des Hosts gilt fuer eine Anfrage, nie fuer die naechste derselben Verbindung
             self._host_ergebnis = None
             self._neue_sitzung = None  # ebenso die Sitzung, die eine Anfrage selbst angelegt hat
+            if not nur_health and not self._tor_offen():
+                self.close_connection = True  # Tor: kein Absender ausserhalb des offenen Hotspots bekommt eine Antwort
+                return
             super().handle_one_request()
+
+        def _tor_offen(self) -> bool:
+            """Das Tor vor jeder Verarbeitung (auch vor dem Lesen der Anfrage, also auch bei Fehlformat und unbekannter
+            Methode): nur ein Absender im offenen Hotspot. Eigene Methode, damit die zweite Linie (`_hotspot_pflicht`,
+            `_sitzung_treffer`, `_hotspot_beitritt`) einzeln pruefbar bleibt."""
+            return self._hotspot_ohne_passwort()
+
+        def _hotspot_pflicht(self) -> bool:
+            """Zweite Linie hinter dem Tor, fail-closed: kein Absender ausserhalb des offenen Hotspots bekommt eine Sitzung
+            oder eine Antwort der Seite, auch wenn das Tor je umgangen wird. Sonst ist die Verbindung ohne Antwort
+            geschlossen (False)."""
+            if nur_health:
+                return True
+            if self._hotspot_ohne_passwort():
+                return True
+            self.close_connection = True
+            return False
 
         def _hotspot_ohne_passwort(self) -> bool:
             """Ist diese Anfrage aus dem offenen Hotspot, in dem der Beitritt das Passwort vom Etikett schon verlangt hat?
@@ -610,11 +583,10 @@ def start_server(
             an den Host aus) und der Host bei dieser Anfrage den Hotspot-Funk meldet und den Hotspot als wirklich offen
             bestaetigt (`hotspot_aktiv`: das Soll allein genuegt nicht, denn ohne offenen Hotspot samt Absender-Sperre
             koennte ein Client im Hausnetz die Adresse faelschen); sonst (Host nicht erreichbar, nicht ok, anderer Funk,
-            Ist falsch oder fehlend, Ausnahme) braucht es das Passwort. Je Anfrage einmal gefragt."""
+            Ist falsch oder fehlend, Ausnahme) keine Antwort. Je Anfrage einmal gefragt."""
             if self._hotspot_frei is None:
                 self._hotspot_frei = False
-                if zugang is not None and wlan is not None and not nur_health \
-                        and im_hotspot_dhcp_bereich(self.client_address[0]):
+                if wlan is not None and not nur_health and im_hotspot_dhcp_bereich(self.client_address[0]):
                     ergebnis = self._host_zustand()
                     self._hotspot_frei = (ergebnis is not None and ergebnis.ok and ergebnis.zustand.funk == "hotspot"
                                           and ergebnis.zustand.hotspot_aktiv)
@@ -646,7 +618,7 @@ def start_server(
             """Token und Topf der gueltigen Hotspot-Sitzung aus dem Cookie, sonst None (die Sitzung gilt nur fuer die Adresse,
             an die sie gebunden wurde). Die Sitzung, die diese Anfrage selbst angelegt hat (`_neue_sitzung`), gilt fuer
             diese Anfrage; ihr Cookie traegt die Antwort."""
-            if nur_health:
+            if nur_health or not self._hotspot_ohne_passwort():
                 return None
             if self._neue_sitzung is not None:
                 return self._neue_sitzung
@@ -668,13 +640,14 @@ def start_server(
             return treffer[1].csrf(treffer[0], self._adresse()) if treffer is not None else None
 
         def _hotspot_beitritt(self) -> bool:
-            """Darf diese Anfrage ohne Sitzung eine bekommen (kein Gesundheitsserver, kein fremder Ursprung)? Dass der
-            Absender im offenen Hotspot ist, hat `parse_request` schon geprueft. Gefragt bei GET auf Seiten und bei der
-            Antwort auf eine abgewiesene WLAN-Eingabe (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
-            return not nur_health and self._sitzung() is None and not self._fremder_ursprung()
+            """Darf diese Anfrage ohne Sitzung eine bekommen? Nur ein Absender im offenen Hotspot (auch hier, nicht nur am
+            Tor), kein Gesundheitsserver, kein fremder Ursprung. Gefragt bei GET auf Seiten und bei der Antwort auf eine
+            abgewiesene WLAN-Eingabe (`_wlan_abweisen`), damit deren Formular ein gueltiges Token traegt."""
+            return (not nur_health and self._hotspot_ohne_passwort() and self._sitzung() is None
+                    and not self._fremder_ursprung())
 
         def do_GET(self):
-            if not self._zugelassen():
+            if not self._hotspot_pflicht() or not self._zugelassen():
                 return
             if nur_health:
                 if self.path != "/healthz":
@@ -704,7 +677,7 @@ def start_server(
             self._seite(200, render_html(data, self._sprache()))
 
         def do_POST(self):
-            if not self._zugelassen():
+            if not self._hotspot_pflicht() or not self._zugelassen():
                 return
             if nur_health:
                 self.send_error(501)
@@ -810,6 +783,8 @@ def start_server(
             dem Link zum Neuladen. Die Netzliste kommt aus dem Zustand des Hosts (kein Scan), bei nicht erreichbarem Host
             bleibt sie leer. Eingaben des Besuchers, Adressen und Kopfzeilen kommen weder in die Seite noch ins Journal."""
             self.close_connection = True  # der Koerper ist ungelesen oder nicht mehr gebraucht
+            if not self._hotspot_ohne_passwort():
+                return  # zweite Linie: ausserhalb des offenen Hotspots keine Antwort, keine Sitzung
             abweisung_zaehlen(grund)
             if self._hotspot_beitritt():
                 self._neue_sitzung = (sitzungen.neu(self._adresse()), sitzungen)
