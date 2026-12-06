@@ -971,8 +971,58 @@ def test_layer_installs_iwd_hostapd_iw_and_the_wlan_firmware():
 def test_overlay_lets_iwd_configure_the_network_and_ships_no_profile():
     overlay = IMAGE / "layer" / "smartheat-gateway.d" / "customize.overlay"
     conf = [ln for ln in (overlay / "etc/iwd/main.conf").read_text().splitlines() if ln and not ln.startswith("#")]
-    assert conf == ["[General]", "EnableNetworkConfiguration=true"]
+    assert conf[:2] == ["[General]", "EnableNetworkConfiguration=true"]
     assert not (overlay / "var/lib/iwd").exists()  # Profile legt der Betrieb auf der Datenpartition an
+
+
+def _ini(path: Path) -> dict[str, dict[str, str]]:
+    """Abschnitte und Schluessel einer systemd- bzw. iwd-Datei (ohne Kommentare)."""
+    out: dict[str, dict[str, str]] = {}
+    section = ""
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            section = line
+            out.setdefault(section, {})
+        else:
+            key, _, value = line.partition("=")
+            out[section][key.strip()] = value.strip()
+    return out
+
+
+OVERLAY = IMAGE / "layer" / "smartheat-gateway.d" / "customize.overlay"
+
+
+def test_eth_dhcp_gives_the_cable_a_smaller_route_metric_than_iwd(tmp_path):
+    """Sind Kabel und WLAN zugleich verbunden, nimmt der Kernel die Standardroute mit der kleineren Metrik. iwd setzt
+    sie auf RoutePriorityOffset (Standard 300, iwd.config, [Network]), networkd auf DHCPv4-Routen 1024 (systemd.network,
+    [DHCPv4] RouteMetric=): ohne Eingriff gewaenne das WLAN. Das Kabel braucht eine Metrik unter dem Wert von iwd."""
+    root = _wlan_root(tmp_path)
+    assert _eth_dhcp(root).returncode == 0
+    dropin = root / "etc/systemd/network/01-eth0.network.d/20-smartheat-route-metric.conf"
+    metric = int(_ini(dropin)["[DHCPv4]"]["RouteMetric"])
+    iwd_offset = int(_ini(OVERLAY / "etc/iwd/main.conf").get("[Network]", {}).get("RoutePriorityOffset", "300"))
+    assert 0 < metric < iwd_offset
+    text = dropin.read_text()
+    assert _eth_dhcp(root).returncode == 0 and dropin.read_text() == text  # ein zweiter Lauf aendert nichts
+
+
+def test_iwd_leaves_the_wlan_chip_without_power_save():
+    """Der Stromsparmodus des WLAN-Chips (brcmfmac) laesst das Gateway im Heimnetz sporadisch Pakete verlieren; iwd
+    schaltet ihn je Treiber ab (iwd.config, [DriverQuirks] PowerSaveDisable)."""
+    quirks = _ini(OVERLAY / "etc/iwd/main.conf")["[DriverQuirks]"]
+    assert quirks["PowerSaveDisable"] in ("*", "brcmfmac")
+
+
+def test_timesyncd_has_several_time_servers_and_a_fallback():
+    """systemd-timesyncd (Paket systemd-timesyncd, im Image aktiviert) fragt NTP= zusammen mit den Servern des Routers
+    der Reihe nach, bis einer antwortet (timesyncd.conf); FallbackNTP= gilt nur ohne andere Server."""
+    conf = _ini(OVERLAY / "etc/systemd/timesyncd.conf.d/10-smartheat.conf")["[Time]"]
+    ntp, fallback = conf["NTP"].split(), conf["FallbackNTP"].split()
+    assert len(ntp) >= 3 and len(fallback) >= 2
+    assert not set(ntp) & set(fallback)
 
 
 def _roots_pem(path: Path, *namen: str) -> Path:
