@@ -261,7 +261,7 @@ def test_main_starts_the_bundle_in_the_project_smartheat_whatever_the_environmen
 def test_main_knows_only_ablage_and_start(argv, capsys):
     with pytest.raises(SystemExit) as stop:
         firstboot.main(argv)
-    assert stop.value.code == 2 and "ablage|start" in capsys.readouterr().err
+    assert stop.value.code == 2 and "ablage|start|heilen" in capsys.readouterr().err
 
 
 def test_main_ablage_gleicht_die_ordner_an_und_legt_die_werkseinstellung_an(root, monkeypatch):
