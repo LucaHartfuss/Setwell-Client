@@ -1,5 +1,7 @@
-"""WLAN-Wahl auf der Geraeteseite: nur ueber den Hotspot des Geraets, hinter der Anmeldung, mit CSRF und Origin. Das
-Passwort verlaesst die Seite nur zum Host; es steht nie in der Antwort, nie im Log, nie im Formular."""
+"""WLAN-Wahl auf der Geraeteseite: nur fuer Absender im offenen Hotspot, mit der Hotspot-Sitzung, CSRF und Origin. Das
+Passwort verlaesst die Seite nur zum Host; es steht nie in der Antwort, nie im Log, nie im Formular. Wer nicht im offenen
+Hotspot ist (Hausnetz, Host nicht erreichbar, kein Funk-Client), bekommt keine Antwort (Tor: `test_diagnose_nur_hotspot.py`).
+Die Clients binden ihre Quelladresse an Loopback-Adressen (Hilfen und Bereich: `hotspot_fakes.py`)."""
 import html
 import http.client
 import ipaddress
@@ -7,28 +9,28 @@ import logging
 import socket
 import time
 import urllib.parse
-from pathlib import Path
+from contextlib import ExitStack
 
 import pytest
+from hotspot_fakes import (
+    BASIS,
+    HOST,
+    IM_BEREICH,
+    ZWEITER,
+    bereich_setzen,
+    hotspot_server,
+)
+from hotspot_fakes import cookie as cookie_der_antwort
+from hotspot_fakes import csrf as csrf_der_seite
 
 from smartheat_gateway import diagnose, lokale_texte, wlan_uebergabe
-from smartheat_gateway.anmeldung import Zugang
 from smartheat_gateway.diagnose import im_hotspot_netz, start_server
 from smartheat_gateway.wlan_uebergabe import LEERER_ZUSTAND, Ergebnis, HostZustand
 
-ZUGANG = Zugang(Path("/gibt/es/nicht/werk.json"))
-TOKEN = ZUGANG.sitzungen.neu()
-COOKIE = f"shg_sitzung={TOKEN}"
-CSRF = ZUGANG.sitzungen.csrf(TOKEN)
-HOST = "127.0.0.1"
 GEHEIM = "Geheim-Passwort-4711"
-BASIS = {
-    "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
-    "device_state": "nicht_uebernommen", "versionen": {"gateway": "0.6.0"}, "server_ok": True, "laufzeit": None,
-    "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
-}
 GRUENDE_DES_HOSTS = ("anfrage_ungueltig", "zu_gross", "art_unbekannt", "kein_fenster", "ssid_ungueltig",
                      "passwort_ungueltig", "zu_viele_anfragen", "kein_kandidat", "grund_ungueltig", "funk_fehler")
+_AUS = object()  # Vorgabe "aus der Sitzung nehmen" (None heisst: weglassen)
 
 
 def _text(sprache: str, schluessel: str) -> str:
@@ -37,17 +39,20 @@ def _text(sprache: str, schluessel: str) -> str:
 
 
 def _zustand(netze=("Haus", "Gast"), funk="hotspot", fehler=None) -> HostZustand:
-    return HostZustand(tuple(netze), funk, fehler, False)
+    """Der Zustand eines offenen Hotspots (Soll und Ist), den das Tor der Seite verlangt."""
+    return HostZustand(tuple(netze), funk, fehler, False, True)
 
 
 class FakeWlan:
-    """Die Gegenstelle zum Host: zeichnet die Aufrufe auf und liefert vorgegebene Ergebnisse."""
+    """Die Gegenstelle zum Host: zeichnet die Aufrufe auf und liefert vorgegebene Ergebnisse. `zustand` ist, was das Tor und
+    die Uebersicht je Anfrage lesen (vorgegeben: der Hotspot ist offen), `scan` die Antwort auf die Netzsuche."""
 
-    def __init__(self, scan=None, speichern=None, verbinden=None) -> None:
+    def __init__(self, scan=None, speichern=None, verbinden=None, zustand=None) -> None:
         self.aufrufe: list[tuple] = []
         self._scan = scan or Ergebnis(True, None, _zustand())
         self._speichern = speichern or Ergebnis(True, None, _zustand())
         self._verbinden = verbinden or Ergebnis(True, None, _zustand())
+        self._zustand = zustand or Ergebnis(True, None, _zustand())
 
     def scan(self):
         self.aufrufe.append(("scan",))
@@ -63,27 +68,37 @@ class FakeWlan:
 
     def zustand(self):
         self.aufrufe.append(("zustand",))
-        return self._scan
+        return self._zustand
+
+
+class ZweiteFrageScheitert(FakeWlan):
+    """Das Tor liest den offenen Hotspot, jede weitere Frage (die Netzliste der Abweisung) scheitert wie `zweite` vorgibt."""
+
+    def __init__(self, zweite) -> None:
+        super().__init__()
+        self._zweite = zweite
+
+    def zustand(self):
+        if ("zustand",) not in self.aufrufe:
+            return super().zustand()
+        self.aufrufe.append(("zustand",))
+        if isinstance(self._zweite, Exception):
+            raise self._zweite
+        return self._zweite
 
 
 @pytest.fixture
 def starten(monkeypatch):
-    gestartet = []
-
-    def _start(wlan, *, hotspot=True):
-        monkeypatch.setattr(diagnose, "im_hotspot_netz", lambda adresse: hotspot)
-        server = start_server(0, lambda: BASIS, zugang=ZUGANG, wlan=wlan)
-        gestartet.append(server)
-        return server.server_address[1]
-
-    yield _start
-    for server in gestartet:
-        server.shutdown()
-        server.server_close()
+    """`starten(wlan)` liefert den Port der Seite im Hotspot-Bereich 127.0.0.10 bis .50; Ende des Tests beendet die Server."""
+    with ExitStack() as stapel:
+        def _start(wlan, **kwargs):
+            return stapel.enter_context(hotspot_server(monkeypatch, wlan, **kwargs)).port
+        yield _start
 
 
-def _anfrage(port, methode, pfad, *, felder=None, cookie=COOKIE, origin=f"http://{HOST}", kopf=None, sprache="en"):
-    verbindung = http.client.HTTPConnection(HOST, port, timeout=5)
+def _anfrage(port, methode, pfad, *, felder=None, cookie=None, origin=f"http://{HOST}", kopf=None, sprache="en",
+             von=IM_BEREICH):
+    verbindung = http.client.HTTPConnection(HOST, port, timeout=5, source_address=(von, 0))
     try:
         kopfzeilen = {"Host": HOST, "Accept-Language": sprache, **({"Cookie": cookie} if cookie else {}),
                       **({"Origin": origin} if origin else {})}
@@ -98,16 +113,28 @@ def _anfrage(port, methode, pfad, *, felder=None, cookie=COOKIE, origin=f"http:/
         verbindung.close()
 
 
+def _sitzung(port, von=IM_BEREICH) -> tuple[str, str]:
+    """(Cookie, CSRF-Token) einer neuen Hotspot-Sitzung: die Seite bringt sie mit der Antwort."""
+    status, text, kopf = _anfrage(port, "GET", "/wlan", von=von)
+    assert status == 200
+    return cookie_der_antwort(kopf), csrf_der_seite(text)
+
+
 def _veraendernd(aufrufe) -> list[tuple]:
-    """Die Aufrufe an den Host ohne das reine Lesen des Zustands (das auch eine Abweisung fuer die Netzliste braucht)."""
-    return [aufruf for aufruf in aufrufe if aufruf[0] != "zustand"]
+    """Die Aufrufe an den Host, die etwas verändern oder das Passwort tragen (ohne Lesen von Zustand und Netzliste)."""
+    return [aufruf for aufruf in aufrufe if aufruf[0] not in ("zustand", "scan")]
 
 
-def _post(port, *, ssid="Haus", passwort=GEHEIM, csrf=CSRF, **kwargs):
+def _post(port, *, ssid="Haus", passwort=GEHEIM, sitzung=None, csrf=_AUS, cookie=_AUS, **kwargs):
+    """POST /wlan mit der Sitzung (neu geholt, wenn nicht gegeben); `cookie`/`csrf` ersetzen ihren Teil, None laesst ihn weg."""
+    if sitzung is None and (cookie is _AUS or csrf is _AUS):
+        sitzung = _sitzung(port)
+    cookie_ = sitzung[0] if cookie is _AUS else cookie
+    token = sitzung[1] if csrf is _AUS else csrf
     felder = {"ssid": ssid, "passwort": passwort}
-    if csrf is not None:
-        felder["csrf"] = csrf
-    return _anfrage(port, "POST", "/wlan", felder=felder, **kwargs)
+    if token is not None:
+        felder["csrf"] = token
+    return _anfrage(port, "POST", "/wlan", felder=felder, cookie=cookie_, **kwargs)
 
 
 # --- das Hotspot-Netz ---
@@ -127,26 +154,10 @@ def test_das_hotspot_netz_ist_das_24er_netz_der_adresse_der_seite():
 
 # --- GET /wlan ---
 
-def test_aus_dem_hausnetz_gibt_es_die_seite_nicht_und_keinen_link(starten):
-    wlan = FakeWlan()
-    port = starten(wlan, hotspot=False)
-    assert _anfrage(port, "GET", "/wlan")[0] == 404
-    assert "/wlan" not in _anfrage(port, "GET", "/")[1]
-    assert wlan.aufrufe == []
-
-
-def test_ohne_anschluss_des_wlan_clients_gibt_es_die_seite_nicht(starten):
-    port = starten(None)
-    assert _anfrage(port, "GET", "/wlan")[0] == 404
-    assert "/wlan" not in _anfrage(port, "GET", "/")[1]
-    assert _post(port)[0] == 404
-
-
-def test_ohne_sitzung_leitet_die_seite_auf_die_anmeldung(starten):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    status, _, kopf = _anfrage(port, "GET", "/wlan", cookie=None)
-    assert (status, kopf["Location"]) == (303, "/anmelden") and wlan.aufrufe == []
+def test_ohne_anschluss_des_wlan_clients_startet_die_seite_nicht(monkeypatch):
+    bereich_setzen(monkeypatch)
+    with pytest.raises(ValueError, match="WLAN-Anschluss"):
+        start_server(0, lambda: BASIS)
 
 
 def test_im_hotspot_fuehrt_die_startseite_auf_die_wlan_seite(starten):
@@ -157,7 +168,7 @@ def test_im_hotspot_fuehrt_die_startseite_auf_die_wlan_seite(starten):
 @pytest.mark.parametrize("sprache", ["de", "en"])
 def test_die_uebersicht_zeigt_den_grund_des_letzten_wlan_versuchs_ueber_dem_link(starten, sprache):
     # Das Captive-Fenster des Handys oeffnet die Uebersicht, nicht /wlan: der Grund muss dort stehen.
-    port = starten(FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="passwort_falsch"))))
+    port = starten(FakeWlan(zustand=Ergebnis(True, None, _zustand(fehler="passwort_falsch"))))
     text = _anfrage(port, "GET", "/", sprache=sprache)[1]
     zeile = (f"<p>{_text(sprache, 'wlan.label.letzter_versuch')}: "
              f"{_text(sprache, 'wlan.verbindungsfehler.passwort_falsch')}</p>")
@@ -166,68 +177,38 @@ def test_die_uebersicht_zeigt_den_grund_des_letzten_wlan_versuchs_ueber_dem_link
 
 
 def test_die_uebersicht_maskiert_und_kennt_nur_feste_gruende(starten):
-    port = starten(FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="<b>x</b>"))))
+    port = starten(FakeWlan(zustand=Ergebnis(True, None, _zustand(fehler="<b>x</b>"))))
     text = _anfrage(port, "GET", "/")[1]
     assert "<b>x</b>" not in text
     assert _text("en", "wlan.verbindungsfehler.unbekannt") in text
 
 
-@pytest.mark.parametrize("scan", [
-    Ergebnis(True, None, _zustand(fehler=None)),
-    Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND),
-])
-def test_die_uebersicht_zeigt_ohne_grund_oder_bei_ausfall_keine_zeile_und_bleibt_erreichbar(starten, scan):
-    port = starten(FakeWlan(scan=scan))
+def test_die_uebersicht_zeigt_ohne_grund_keine_zeile_und_bleibt_erreichbar(starten):
+    port = starten(FakeWlan(zustand=Ergebnis(True, None, _zustand(fehler=None))))
     status, text, _ = _anfrage(port, "GET", "/")
     assert status == 200 and 'href="/wlan"' in text
     assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] not in text
 
 
-def test_die_uebersicht_ueberlebt_eine_ausnahme_des_hosts(starten):
-    class Kaputt(FakeWlan):
-        def zustand(self):
-            raise OSError("weg")
-
-    status, text, _ = _anfrage(starten(Kaputt()), "GET", "/")
-    assert status == 200 and 'href="/wlan"' in text
-    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] not in text
-
-
-def test_die_uebersicht_fragt_den_host_hoechstens_einmal(starten, monkeypatch):
-    monkeypatch.setattr(diagnose, "im_hotspot_dhcp_bereich", lambda adresse: True)
-    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="netz_fehlt")))
+@pytest.mark.parametrize("mit_sitzung", [False, True])
+def test_die_uebersicht_fragt_den_host_hoechstens_einmal_fuer_tor_und_grund(starten, mit_sitzung):
+    # Tor (Hotspot offen?), Sitzung und die Zeile "Letzter WLAN-Versuch" teilen sich dieselbe Hostabfrage der Anfrage.
+    wlan = FakeWlan(zustand=Ergebnis(True, None, _zustand(fehler="netz_fehlt")))
     port = starten(wlan)
-    text = _anfrage(port, "GET", "/")[1]
-    assert _text("en", "wlan.verbindungsfehler.netz_fehlt") in text
-    assert wlan.aufrufe.count(("zustand",)) == 1
-
-
-def test_die_uebersicht_im_hotspot_ohne_sitzung_teilt_eine_hostabfrage_fuer_zugang_und_grund(starten, monkeypatch):
-    # Ohne Cookie fragt der Zugang (Hotspot offen?) und die Zeile "Letzter WLAN-Versuch" denselben Host: nur einmal.
-    monkeypatch.setattr(diagnose, "im_hotspot_dhcp_bereich", lambda adresse: True)
-    wlan = FakeWlan(scan=Ergebnis(True, None, HostZustand(("Haus",), "hotspot", "passwort_falsch", False, True)))
-    port = starten(wlan)
-    status, text, _ = _anfrage(port, "GET", "/", cookie=None)
-    assert status == 200
-    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] in text
-    assert _text("en", "wlan.verbindungsfehler.passwort_falsch") in text
-    assert wlan.aufrufe.count(("zustand",)) == 1
-
-
-def test_ohne_wlan_link_keine_zeile_und_keine_abfrage(starten):
-    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(fehler="passwort_falsch")))
-    port = starten(wlan, hotspot=False)
-    assert lokale_texte.alle("en")["wlan.label.letzter_versuch"] not in _anfrage(port, "GET", "/")[1]
-    assert wlan.aufrufe == []
+    sitzung = _sitzung(port)[0] if mit_sitzung else None
+    wlan.aufrufe.clear()
+    status, text, _ = _anfrage(port, "GET", "/", cookie=sitzung)
+    assert status == 200 and _text("en", "wlan.verbindungsfehler.netz_fehlt") in text
+    assert wlan.aufrufe == [("zustand",)]
 
 
 def test_die_seite_zeigt_netze_formular_und_zustand_ohne_selbstaktualisierung(starten):
     wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(("Haus", "Gast"), "hotspot", "passwort_falsch")))
     port = starten(wlan)
     status, text, kopf = _anfrage(port, "GET", "/wlan")
-    assert status == 200 and wlan.aufrufe == [("scan",)]
+    assert status == 200 and wlan.aufrufe == [("zustand",), ("scan",)]
     assert "http-equiv" not in text and kopf["Cache-Control"] == "no-store"
-    assert 'method="post" action="/wlan"' in text and f'name="csrf" value="{CSRF}"' in text
+    assert 'method="post" action="/wlan"' in text and csrf_der_seite(text)
     assert '<option value="Haus">' in text and '<option value="Gast">' in text
     assert 'type="password"' in text and 'name="passwort"' in text and 'name="ssid"' in text
     t = lokale_texte.alle("en")
@@ -262,7 +243,7 @@ def test_ssids_werden_maskiert_und_unbrauchbare_nicht_gezeigt(starten):
     assert '<option value="Gut">' in text
 
 
-def test_ein_unerreichbarer_host_zeigt_den_grund_und_eine_leere_liste(starten):
+def test_ein_unerreichbarer_host_beim_scan_zeigt_den_grund_und_eine_leere_liste(starten):
     wlan = FakeWlan(scan=Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND))
     port = starten(wlan)
     status, text, _ = _anfrage(port, "GET", "/wlan")
@@ -300,7 +281,7 @@ def test_ein_tropfender_client_wird_weiter_nach_der_verbindungsfrist_gekappt(sta
     monkeypatch.setattr(diagnose, "VERBINDUNG_FRIST_SECONDS", 0.4)
     monkeypatch.setattr(diagnose, "WLAN_ARBEIT_FRIST_SECONDS", 3.0)
     port = starten(FakeWlan())
-    with socket.create_connection((HOST, port), timeout=3) as verbindung:
+    with socket.create_connection((HOST, port), timeout=3, source_address=(IM_BEREICH, 0)) as verbindung:
         verbindung.sendall(b"GET /wlan HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # Kopf nie beendet
         start = time.monotonic()
         assert verbindung.recv(100) == b""
@@ -314,7 +295,7 @@ def test_speichern_dann_verbinden_und_die_antwort_nennt_den_hotspot_hinweis(star
     wlan = FakeWlan()
     port = starten(wlan)
     status, text, kopf = _post(port, ssid="Mein Haus")
-    assert status == 200 and wlan.aufrufe == [("speichern", "Mein Haus", GEHEIM), ("verbinden",)]
+    assert status == 200 and _veraendernd(wlan.aufrufe) == [("speichern", "Mein Haus", GEHEIM), ("verbinden",)]
     assert lokale_texte.alle("en")["wlan.ergebnis.ok"] in text and kopf["Cache-Control"] == "no-store"
     assert GEHEIM not in text and GEHEIM not in caplog.text and urllib.parse.quote(GEHEIM) not in text
 
@@ -324,7 +305,7 @@ def test_ein_abgelehntes_speichern_zeigt_den_grund_und_verbindet_nicht(starten, 
     wlan = FakeWlan(speichern=Ergebnis(False, "passwort_ungueltig", _zustand()))
     port = starten(wlan)
     status, text, _ = _post(port)
-    assert status == 200 and wlan.aufrufe == [("speichern", "Haus", GEHEIM)]
+    assert status == 200 and _veraendernd(wlan.aufrufe) == [("speichern", "Haus", GEHEIM)]
     assert lokale_texte.alle("en")["wlan.grund.passwort_ungueltig"] in text
     assert GEHEIM not in text and GEHEIM not in caplog.text
 
@@ -358,8 +339,7 @@ def test_das_ergebnis_zeigt_den_hinweis_dass_der_hotspot_kurz_zugeht(starten):
 
 def test_nach_angenommenem_verbinden_steht_der_wechsel_ins_heim_wlan_und_der_rueckweg_im_text(starten):
     port = starten(FakeWlan())
-    text = html.unescape(_anfrage(port, "POST", "/wlan", felder={"ssid": "Haus", "passwort": GEHEIM, "csrf": CSRF},
-                                  sprache="de")[1])
+    text = html.unescape(_post(port, sprache="de")[1])
     assert "schließt" in text and "gewohntes Netz" in text and "öffnet sich" in text and "Grund" in text
 
 
@@ -379,8 +359,11 @@ def test_ohne_oder_mit_falschem_token_403(starten, csrf):
 def test_das_token_einer_anderen_sitzung_gilt_nicht(starten):
     wlan = FakeWlan()
     port = starten(wlan)
-    fremd = ZUGANG.sitzungen.csrf(ZUGANG.sitzungen.neu())
-    assert _post(port, csrf=fremd)[0] == 403 and _veraendernd(wlan.aufrufe) == []
+    eigene = _sitzung(port)
+    fremd = _sitzung(port)  # ohne Cookie angefragt: eine zweite, andere Sitzung derselben Adresse
+    assert fremd[1] != eigene[1]
+    assert _post(port, sitzung=eigene, csrf=fremd[1])[0] == 403 and _veraendernd(wlan.aufrufe) == []
+    assert _post(port, sitzung=eigene)[0] == 200  # das eigene Token gilt
 
 
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null", "http://10.0.0.9"])
@@ -399,32 +382,18 @@ def test_fremde_seite_im_browser_403(starten):
 def test_ohne_sitzung_401(starten):
     wlan = FakeWlan()
     port = starten(wlan)
-    assert _post(port, cookie=None)[0] == 401 and _veraendernd(wlan.aufrufe) == []
-
-
-def test_aus_dem_hausnetz_404_und_kein_aufruf(starten, caplog):
-    wlan = FakeWlan()
-    port = starten(wlan, hotspot=False)
-    for kwargs in ({}, {"csrf": "falsch"}, {"origin": None}):
-        assert _post(port, **kwargs)[:2] == (404, "")  # leer, keine Formularseite
-    assert _post(port, cookie=None)[:2] == (401, "")  # wie bisher: ohne Sitzung zuerst 401, leer
-    assert wlan.aufrufe == [] and "abgewiesen" not in caplog.text
+    assert _post(port, cookie=None, csrf="x")[0] == 401 and _veraendernd(wlan.aufrufe) == []
 
 
 def test_falscher_typ_zu_viel_und_doppelte_felder_werden_abgewiesen(starten):
     wlan = FakeWlan()
     port = starten(wlan)
-    assert _anfrage(port, "POST", "/wlan", kopf={"Content-Type": "application/json", "Content-Length": "2"})[0] == 415
-    assert _post(port, passwort="x" * 600)[0] == 413
-    doppelt = http.client.HTTPConnection(HOST, port, timeout=5)
-    try:
-        koerper = f"csrf={CSRF}&ssid=a&ssid=b&passwort=12345678".encode()
-        doppelt.request("POST", "/wlan", body=koerper, headers={
-            "Host": HOST, "Cookie": COOKIE, "Origin": f"http://{HOST}",
-            "Content-Type": "application/x-www-form-urlencoded"})
-        assert doppelt.getresponse().status == 400
-    finally:
-        doppelt.close()
+    sitzung = _sitzung(port)
+    assert _anfrage(port, "POST", "/wlan", cookie=sitzung[0],
+                    kopf={"Content-Type": "application/json", "Content-Length": "2"})[0] == 415
+    assert _post(port, sitzung=sitzung, passwort="x" * 600)[0] == 413
+    doppelt = [("csrf", sitzung[1]), ("ssid", "a"), ("ssid", "b"), ("passwort", "12345678")]
+    assert _anfrage(port, "POST", "/wlan", cookie=sitzung[0], felder=doppelt)[0] == 400
     assert _veraendernd(wlan.aufrufe) == []
 
 
@@ -434,19 +403,22 @@ def test_die_groesste_zulaessige_eingabe_passt_in_die_grenze(starten):
     port = starten(wlan)
     ssid, passwort = "ä" * 16, "&" * 63
     assert _post(port, ssid=ssid, passwort=passwort)[0] == 200
-    assert wlan.aufrufe[0] == ("speichern", ssid, passwort)
+    assert _veraendernd(wlan.aufrufe)[0] == ("speichern", ssid, passwort)
 
 
 def test_ein_fehlendes_feld_ist_ein_fehler_ohne_aufruf(starten):
     wlan = FakeWlan()
     port = starten(wlan)
-    assert _anfrage(port, "POST", "/wlan", felder={"csrf": CSRF, "ssid": "Haus"})[0] == 400
+    sitzung = _sitzung(port)
+    assert _anfrage(port, "POST", "/wlan", cookie=sitzung[0], felder={"csrf": sitzung[1], "ssid": "Haus"})[0] == 400
     assert _veraendernd(wlan.aufrufe) == []
 
 
 def test_jede_antwort_traegt_form_action_und_frame_ancestors(starten):
     port = starten(FakeWlan())
-    for status, _, kopf in (_anfrage(port, "GET", "/wlan"), _post(port), _post(port, csrf="x")):
+    sitzung = _sitzung(port)
+    for status, _, kopf in (_anfrage(port, "GET", "/wlan"), _post(port, sitzung=sitzung),
+                            _post(port, sitzung=sitzung, csrf="x")):
         assert "form-action 'self'" in kopf["Content-Security-Policy"], status
 
 
@@ -461,12 +433,14 @@ def test_die_antwort_laeuft_ohne_selbstaktualisierung_und_ohne_formularwert_des_
 EIGENE_SSID = "Eingabe-Netz-77"
 
 
-def _formular_fehler(port, art, sprache="en"):
+def _formular_fehler(port, art, sitzung, sprache="en"):
     """Eine abgewiesene WLAN-Eingabe je Art: (Status, Text, Kopf, Grundschluessel)."""
-    felder = {"ssid": EIGENE_SSID, "passwort": GEHEIM, "csrf": CSRF}
-    kopf = {"Host": HOST, "Accept-Language": sprache}
-    if art == "sitzung":
-        return (*_post(port, ssid=EIGENE_SSID, cookie=None, sprache=sprache), "sitzung")
+    felder = {"ssid": EIGENE_SSID, "passwort": GEHEIM, "csrf": sitzung[1]}
+    if art == "sitzung":  # ohne Cookie, aus dem Hotspot: die Antwort bringt eine neue Sitzung mit
+        return (*_post(port, ssid=EIGENE_SSID, cookie=None, csrf="x", sprache=sprache), "sitzung")
+    if art == "sitzung_fremd":  # ohne Cookie, mit fremdem Ursprung: keine Sitzung, nur Meldung und Link
+        return (*_post(port, ssid=EIGENE_SSID, cookie=None, csrf="x", origin="http://evil.example", sprache=sprache),
+                "sitzung")
     if art in ("origin", "origin_fremd", "csrf", "csrf_fehlt", "cross_site"):
         kwargs = {"origin": {"origin": None, "origin_fremd": "http://evil.example"}.get(art, f"http://{HOST}")}
         if art == "csrf":
@@ -475,10 +449,11 @@ def _formular_fehler(port, art, sprache="en"):
             kwargs["csrf"] = None
         if art == "cross_site":
             kwargs["kopf"] = {"Sec-Fetch-Site": "cross-site"}
-        return (*_post(port, ssid=EIGENE_SSID, sprache=sprache, **kwargs), "herkunft")
-    verbindung = http.client.HTTPConnection(HOST, port, timeout=5)
+        return (*_post(port, ssid=EIGENE_SSID, sitzung=sitzung, sprache=sprache, **kwargs), "herkunft")
+    verbindung = http.client.HTTPConnection(HOST, port, timeout=5, source_address=(IM_BEREICH, 0))
     try:
-        kopf = {**kopf, "Cookie": COOKIE, "Origin": f"http://{HOST}", "Content-Type": "application/x-www-form-urlencoded"}
+        kopf = {"Host": HOST, "Accept-Language": sprache, "Cookie": sitzung[0], "Origin": f"http://{HOST}",
+                "Content-Type": "application/x-www-form-urlencoded"}
         if art == "typ":
             kopf["Content-Type"] = "application/json"
             koerper = b"{}"
@@ -488,11 +463,11 @@ def _formular_fehler(port, art, sprache="en"):
         elif art == "gross":
             koerper = urllib.parse.urlencode({**felder, "passwort": "x" * 600}).encode()
         elif art == "doppelt":
-            koerper = f"csrf={CSRF}&ssid=a&ssid={EIGENE_SSID}&passwort={GEHEIM}".encode()
+            koerper = f"csrf={sitzung[1]}&ssid=a&ssid={EIGENE_SSID}&passwort={GEHEIM}".encode()
         elif art == "format":
             koerper = b"kein-formular"
         else:  # fehlendes Feld
-            koerper = urllib.parse.urlencode({"ssid": EIGENE_SSID, "csrf": CSRF}).encode()
+            koerper = urllib.parse.urlencode({"ssid": EIGENE_SSID, "csrf": sitzung[1]}).encode()
         verbindung.request("POST", "/wlan", body=koerper, headers=kopf)
         antwort = verbindung.getresponse()
         return antwort.status, antwort.read().decode(), antwort.headers, "formular"
@@ -500,9 +475,9 @@ def _formular_fehler(port, art, sprache="en"):
         verbindung.close()
 
 
-ABWEISUNGEN = [("sitzung", 401), ("origin", 403), ("origin_fremd", 403), ("csrf", 403), ("csrf_fehlt", 403),
-               ("cross_site", 403), ("typ", 415), ("laenge", 411), ("gross", 413), ("doppelt", 400), ("format", 400),
-               ("feld_fehlt", 400)]
+ABWEISUNGEN = [("sitzung", 401), ("sitzung_fremd", 401), ("origin", 403), ("origin_fremd", 403), ("csrf", 403),
+               ("csrf_fehlt", 403), ("cross_site", 403), ("typ", 415), ("laenge", 411), ("gross", 413),
+               ("doppelt", 400), ("format", 400), ("feld_fehlt", 400)]
 
 
 @pytest.mark.parametrize(("art", "status"), ABWEISUNGEN)
@@ -511,43 +486,57 @@ def test_jede_abweisung_ist_eine_formularseite_mit_grund_und_journalzeile(starte
     caplog.set_level(logging.DEBUG)
     wlan = FakeWlan()
     port = starten(wlan)
-    code, text, kopf, grund = _formular_fehler(port, art, sprache)  # "sitzung": ohne Beitritt, Seite ohne Formular
+    sitzung = _sitzung(port)
+    code, text, kopf, grund = _formular_fehler(port, art, sitzung, sprache)
     assert code == status and kopf["Content-Type"].startswith("text/html")
     assert _text(sprache, f"wlan.abweisung.{grund}") in text
     assert EIGENE_SSID not in text and GEHEIM not in text and urllib.parse.quote(GEHEIM) not in text
     assert "http-equiv" not in text and "form-action 'self'" in kopf["Content-Security-Policy"]
-    if art != "sitzung":
-        assert f'name="csrf" value="{CSRF}"' in text and 'name="passwort"' in text and "<option" in text
+    if art == "sitzung_fremd":  # kein Beitritt: weder Sitzung noch Formular
+        assert "<form" not in text and 'name="csrf"' not in text and "Set-Cookie" not in kopf
+        assert 'href="/wlan"' in text and _text(sprache, "wlan.neu_laden") in text
+    else:
+        neu = cookie_der_antwort(kopf) if art == "sitzung" else sitzung[0]  # "sitzung": die Antwort bringt eine mit
+        assert ("Set-Cookie" in kopf) == (art == "sitzung")
+        assert 'name="passwort"' in text and "<option" in text
         assert _text(sprache, f"wlan.abweisung.{grund}") in text.split("<form")[0]  # oben, vor dem Formular
+        assert csrf_der_seite(text) and (art == "sitzung" or csrf_der_seite(text) == sitzung[1])
+        assert neu.split("=", 1)[1] not in caplog.text
     zeilen = [satz for satz in caplog.messages if "abgewiesen" in satz]
     assert zeilen == [f"Geraeteseite: WLAN-Eingabe abgewiesen ({grund}, 1x)"]
-    assert HOST not in zeilen[0] and TOKEN not in caplog.text and GEHEIM not in caplog.text
-    assert EIGENE_SSID not in caplog.text and CSRF not in caplog.text
+    assert HOST not in zeilen[0] and sitzung[0].split("=", 1)[1] not in caplog.text and GEHEIM not in caplog.text
+    assert EIGENE_SSID not in caplog.text and sitzung[1] not in caplog.text
     assert _veraendernd(wlan.aufrufe) == []
 
 
-def test_ohne_sitzung_und_ohne_beitritt_gibt_es_die_seite_ohne_formular_mit_link_zum_neu_laden(starten):
-    port = starten(FakeWlan())
-    status, text, kopf = _post(port, cookie=None)
-    assert status == 401 and "<form" not in text and 'name="csrf"' not in text and "Set-Cookie" not in kopf
-    assert 'href="/wlan"' in text and _text("en", "wlan.neu_laden") in text
+def test_die_abweisung_einer_anderen_adresse_bekommt_ihre_eigene_sitzung(starten):
+    # Die Sitzung gilt nur fuer die Adresse, an die sie gebunden wurde: das Cookie des einen Handys ist beim anderen "ohne Sitzung".
+    wlan = FakeWlan()
+    port = starten(wlan)
+    sitzung = _sitzung(port)
+    status, text, kopf = _post(port, sitzung=sitzung, von=ZWEITER)
+    assert status == 401 and _text("en", "wlan.abweisung.sitzung") in text
+    assert csrf_der_seite(text) and cookie_der_antwort(kopf) != sitzung[0] and _veraendernd(wlan.aufrufe) == []
 
 
 def test_die_netzliste_der_abweisung_kommt_ohne_neuen_scan_aus_dem_zustand(starten):
-    wlan = FakeWlan(scan=Ergebnis(True, None, _zustand(("Haus", "Gast"))))
+    wlan = FakeWlan(zustand=Ergebnis(True, None, _zustand(("Haus", "Gast"))))
     port = starten(wlan)
-    text = _post(port, csrf="falsch")[1]
-    assert '<option value="Haus">' in text and ("scan",) not in wlan.aufrufe and ("zustand",) in wlan.aufrufe
+    sitzung = _sitzung(port)
+    wlan.aufrufe.clear()
+    text = _post(port, sitzung=sitzung, csrf="falsch")[1]
+    assert '<option value="Haus">' in text and ("scan",) not in wlan.aufrufe
+    assert wlan.aufrufe == [("zustand",), ("zustand",)]  # das Tor, dann die Netzliste
 
 
-def test_ist_der_host_nicht_erreichbar_bleibt_die_liste_der_abweisung_leer(starten):
-    class Wirft(FakeWlan):
-        def zustand(self):
-            raise OSError("Host weg")
-
-    for wlan in (Wirft(), FakeWlan(scan=Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND))):
-        status, text, _ = _post(starten(wlan), csrf="falsch")
-        assert status == 403 and "<option" not in text and _text("en", "wlan.abweisung.herkunft") in text
+@pytest.mark.parametrize("zweite", [OSError("Host weg"), Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND)])
+def test_ist_der_host_nicht_erreichbar_bleibt_die_liste_der_abweisung_leer(starten, zweite):
+    wlan = ZweiteFrageScheitert(zweite)
+    port = starten(wlan)
+    sitzung = _sitzung(port)
+    wlan.aufrufe.clear()
+    status, text, _ = _post(port, sitzung=sitzung, csrf="falsch")
+    assert status == 403 and "<option" not in text and _text("en", "wlan.abweisung.herkunft") in text
 
 
 def test_die_abweisung_nennt_nie_die_meldung_zu_anderen_gruenden(starten):
@@ -566,18 +555,21 @@ def test_der_fruehere_code_pfad_ist_ein_unbekannter_pfad_ohne_antworttext(starte
 def test_ein_vom_host_abgelehntes_speichern_zeigt_die_formularseite_mit_grund_und_frischem_token(starten, caplog):
     caplog.set_level(logging.DEBUG)
     wlan = FakeWlan(speichern=Ergebnis(False, "passwort_ungueltig", _zustand()))
-    status, text, kopf = _post(starten(wlan), ssid=EIGENE_SSID)
+    port = starten(wlan)
+    sitzung = _sitzung(port)
+    status, text, kopf = _post(port, sitzung=sitzung, ssid=EIGENE_SSID)
     grund = _text("en", "wlan.grund.passwort_ungueltig")
     assert status == 200 and kopf["Content-Type"].startswith("text/html")
-    assert grund in text.split("<form")[0] and f'name="csrf" value="{CSRF}"' in text
+    assert grund in text.split("<form")[0] and csrf_der_seite(text) == sitzung[1]  # das Token der laufenden Sitzung
     assert _text("en", "wlan.ergebnis.ok") not in text and EIGENE_SSID not in text and GEHEIM not in text
     assert "abgewiesen" not in caplog.text
 
 
 def test_die_erfolgsseite_erklaert_den_ablauf_mit_der_frist_in_beiden_sprachen(starten):
     port = starten(FakeWlan())
+    sitzung = _sitzung(port)
     for sprache in lokale_texte.SPRACHEN:
-        status, text, _ = _post(port, ssid=EIGENE_SSID, sprache=sprache)
+        status, text, _ = _post(port, sitzung=sitzung, ssid=EIGENE_SSID, sprache=sprache)
         t = lokale_texte.alle(sprache)
         assert status == 200 and "<form" not in text
         assert _text(sprache, "wlan.ergebnis.ok") in text and _text(sprache, "wlan.ergebnis.hotspot") in text
