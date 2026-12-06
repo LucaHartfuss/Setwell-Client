@@ -61,6 +61,7 @@ mmdebstrap:
     - firmware-brcm80211
     - wireless-regdb
     - dnsmasq-base
+    - systemd-timesyncd
   customize-hooks:
     # Vor customize.sh (dessen rootfs_checks-Lauf prueft die Regel) und vor update-initramfs (runner customize).
     - bash "$SRCROOT/locale_default.sh" "$1"
