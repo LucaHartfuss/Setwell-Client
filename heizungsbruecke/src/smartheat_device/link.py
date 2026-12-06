@@ -136,7 +136,8 @@ class Link:
         "anmeldung_scheitert" (Rettungsweg), sonst bliebe er ohne Client und ohne jeden Rueckruf stehen."""
         if not self._wechsel:
             return
-        if self._erster_fehler is not None and self._clock() - self._erster_fehler < self._verzoegerung:
+        erster = self._erster_fehler  # einmal lesen: der paho-Thread setzt es bei CONNACK auf None
+        if erster is not None and self._clock() - erster < self._verzoegerung:
             return
         self.stop()
         self._wechsel = False

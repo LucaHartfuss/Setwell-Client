@@ -497,7 +497,7 @@ def test_the_port_switch_waits_for_the_growing_delay_since_the_first_failure(tls
     assert len(clients) == 4  # nach einer Verbindung wieder von 1 s an
 
 
-def test_a_permanent_outage_switches_ports_rarely_and_logs_once_per_switch(tls, caplog):
+def test_a_permanent_outage_switches_ports_rarely_with_one_switch_line_each(tls, caplog):
     """Das Geraet ruft den Wechsel jede Sekunde; Kabel oder DNS fehlen eine Stunde lang."""
     uhr = Uhr()
     link, clients, _ = _link(tls, alpn=ALPN, uhr=uhr)
