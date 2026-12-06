@@ -11,10 +11,14 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   (`updater/state.json` "current") mit `compose.up`. Vor dem Laden gilt: kennt Docker ein Image der Compose-Datei nicht
   (Merker stehen, Speicher ist leer oder zurueckgesetzt), werden die Merker verworfen und alle Archive neu geladen; nach
   dem Laden muss jedes Image da sein, sonst loescht der Lauf seine neuen Merker, meldet im Journal "FEHLER:
-  Container-Images fehlen nach dem Laden der Archive" und endet mit Exit 1 (systemd wiederholt nach 30 s), ohne `up`. Fehlt ein Geraet aus devices: (Zigbee-Stick), endet der Schritt mit
-  EXIT_RETRY, bevor etwas geladen wird, und systemd versucht es nach 30 s erneut. Ein offener Updater-Auftrag
-  (in_progress oder ein Systemwechsel `system`, auch erst waehrend des Ladens eroeffnet) oder ein Bundle-Wechsel gehoert
-  dem Updater: dann nur laden, nicht starten.
+  Container-Images fehlen nach dem Laden der Archive" und endet mit Exit 1 (systemd wiederholt nach 30 s), ohne `up`. Fehlt ein Geraet aus devices: (Zigbee-Stick),
+  startet der Schritt alle Dienste ausser zigbee2mqtt und endet mit Exit 0 (ein fehlender Stick ist eine Meldung, kein
+  Fehler); mit Geraet schreibt er vorher `host/zigbee_adapter` (Eigenschaft der udev-Regel) und startet alles. Ein offener
+  Updater-Auftrag (in_progress oder ein Systemwechsel `system`, auch erst waehrend des Ladens eroeffnet) oder ein
+  Bundle-Wechsel gehoert dem Updater: dann nur laden, nicht starten.
+- `zigbee` (smartheat-zigbee.service, von der udev-Regel beim Einstecken des Sticks gezogen, auch beim Kaltstart): unter
+  der Compose-Sperre startet es `init` und `zigbee2mqtt` des laufenden Bundles, nachdem es `host/zigbee_adapter`
+  geschrieben hat; fehlen Bundle oder Images oder gehoert der Stack dem Updater, tut es nichts (Exit 0).
 - `heilen` (smartheat-dockerheilung.service, nur wenn docker.service scheitert): setzt einen Docker-Speicher zurueck, den ein
   Stromausfall mitten im Laden zerschossen hat (beschaedigte Datenbank von Docker oder containerd). Der Speicher wird nur
   beiseite geschoben, wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen; je Start
@@ -70,7 +74,10 @@ _ARCHIV_NAME = re.compile(r"[0-9a-f]{64}\.tar")
 DOCKER_SPEICHER = (Path("/var/lib/docker"), Path("/var/lib/containerd"))
 #: Units mit `Requires=docker.service` (ein Test gleicht die Liste mit den Units ab): sie stoppen mit Docker und muessen nach
 #: der Heilung wieder gestartet werden.
-DOCKER_ABHAENGIGE = ("smartheat-firstboot.service", "smartheat-updater.service")
+DOCKER_ABHAENGIGE = ("smartheat-firstboot.service", "smartheat-updater.service", "smartheat-zigbee.service")
+ZIGBEE_GERAET = "/dev/zigbee"
+ZIGBEE_DIENST = "zigbee2mqtt"
+_ADAPTER_NAME = re.compile(r"[a-z0-9_]+")  # wie im Init-Schritt: kein anderer Text gelangt in die Datei
 
 
 class AblageFehler(Exception):
@@ -196,18 +203,14 @@ def _phase(root: Path, boot: str, name: str) -> None:
 
 def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Callable[[Path], None] = bundles.docker_load,
         path_exists: Callable[[str], bool] = os.path.exists, sync: Callable[[], None] = os.sync,
-        boot_id: Callable[[], str] = _boot_id) -> int:
+        boot_id: Callable[[], str] = _boot_id, adapter: Callable[[], str | None] | None = None) -> int:
+    adapter = zigbee_adapter if adapter is None else adapter
     boot = boot_id()
     _phase(root, boot, "docker")
     archives = _archive(werkseinstellung / "images")
     state = updater.State.load(root / "updater" / "state.json")
     version = None if state.in_progress or state.system else state.current
-    if version is not None:
-        text = (bundles.BundleStore(root).dir(version) / "docker-compose.yml").read_text()
-        missing = [path for path in bundles.compose_devices(text) if not path_exists(path)]
-        if missing:
-            logger.warning("Start wartet: Geraet fehlt (%s), Zigbee-Stick einstecken", ", ".join(missing))
-            return EXIT_RETRY
+    text = (bundles.BundleStore(root).dir(version) / "docker-compose.yml").read_text() if version is not None else ""
     bereit = root / "host" / "dockerbereit"
     if not bereit.exists():
         # Docker hat seinen Speicher frisch angelegt: auf den Datentraeger, bevor ein Stromausfall ihn halb geschrieben laesst
@@ -238,6 +241,14 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
         return 1
     _phase(root, boot, "geladen")
     if version is not None:
+        # Ein fehlendes Geraet (Zigbee-Stick) haelt den Start nicht auf: alles ausser den Diensten, die es brauchen, startet,
+        # der Rest folgt, sobald udev das Geraet meldet (`zigbee`). Exit 0, kein Wiederholen im 30-s-Takt.
+        fehlt = [path for path in bundles.compose_devices(text) if not path_exists(path)]
+        if fehlt:
+            logger.warning("Zigbee-Stick fehlt (%s): das Gateway startet ohne %s", ", ".join(fehlt), ZIGBEE_DIENST)
+            dienste = tuple(name for name in bundles.compose_services(text) if name != ZIGBEE_DIENST)
+        else:
+            dienste = None
         # Der Updater (startet parallel, nicht hinter diesem Schritt) kann waehrend des Ladens einen Auftrag eroeffnet oder
         # das Bundle gewechselt haben: dann gehoert ihm der Stack, dieser Schritt startet nichts mehr.
         # Unter der Compose-Sperre, die auch der Updater um "Auftrag schreiben + up" haelt: entweder sieht dieser Schritt den
@@ -247,9 +258,58 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
             if latest.in_progress or latest.system or latest.current != version:
                 logger.info("Updater hat uebernommen (Auftrag oder Bundle-Wechsel), Start startet nichts")
             else:
-                compose.up(version)
+                if dienste is None:
+                    _adapter_schreiben(root, adapter())  # vor `init`, das die Adapterart angleicht
+                    compose.up(version)
+                else:
+                    compose.up(version, dienste)
                 logger.info("Bundle %s gestartet", version)
     _phase(root, boot, "gestartet")
+    return 0
+
+
+def zigbee_adapter(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """Adapterart des eingesteckten Sticks: die Eigenschaft SMARTHEAT_ZIGBEE_ADAPTER, die die udev-Regel am Geraet setzt
+    (`udevadm info`). None ohne Geraet, ohne Eigenschaft oder bei einem Wert, der kein Adaptername ist."""
+    try:
+        ergebnis = run(["udevadm", "info", "-q", "property", "-n", ZIGBEE_GERAET], capture_output=True, text=True,
+                       check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if ergebnis.returncode != 0:
+        return None
+    for zeile in (ergebnis.stdout or "").splitlines():
+        name, _, wert = zeile.partition("=")
+        if name == "SMARTHEAT_ZIGBEE_ADAPTER":
+            return wert if _ADAPTER_NAME.fullmatch(wert) else None
+    return None
+
+
+def _adapter_schreiben(root: Path, adapter: str | None) -> None:
+    """Haelt die Adapterart fuer den Init-Schritt fest (`host/zigbee_adapter`); ohne Wert bleibt die Datei, wie sie ist."""
+    if adapter is not None:
+        dateien.schreiben_text(root / "host" / "zigbee_adapter", adapter + "\n", modus=dateien.LESBAR)
+
+
+def zigbee(root: Path, compose, adapter: Callable[[], str | None] = zigbee_adapter) -> int:
+    """Nachstart nach dem Einstecken des Sticks (smartheat-zigbee.service, von udev gezogen): `init` und `zigbee2mqtt` des
+    laufenden Bundles. Fehlen Bundle oder Images oder gehoert der Stack dem Updater, geschieht nichts (Exit 0): der volle
+    Start (`run`) startet dann alles selbst."""
+    with compose.sperre():
+        state = updater.State.load(root / "updater" / "state.json")
+        if state.in_progress or state.system or state.current is None:
+            logger.info("Zigbee-Nachstart: Updater-Auftrag oder kein Bundle, nichts zu tun")
+            return 0
+        datei = bundles.BundleStore(root).dir(state.current) / "docker-compose.yml"
+        if not datei.is_file():
+            logger.info("Zigbee-Nachstart: Bundle %s fehlt, der volle Start uebernimmt", state.current)
+            return 0
+        if any(not compose.has_image(ref) for ref in bundles.compose_images(datei.read_text())):
+            logger.info("Zigbee-Nachstart: Images fehlen noch, der volle Start uebernimmt")
+            return 0
+        _adapter_schreiben(root, adapter())
+        compose.up(state.current, ("init", ZIGBEE_DIENST))
+    logger.info("Zigbee-Stick erkannt, init und %s gestartet", ZIGBEE_DIENST)
     return 0
 
 
@@ -372,12 +432,12 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(_ablage(root))
     if args == ["heilen"]:
         sys.exit(heilen(root))
-    if args != ["start"]:
-        print("Aufruf: python3 -m smartheat_host.firstboot ablage|start|heilen", file=sys.stderr)
+    if args not in (["start"], ["zigbee"]):
+        print("Aufruf: python3 -m smartheat_host.firstboot ablage|start|zigbee|heilen", file=sys.stderr)
         sys.exit(2)
     compose = bundles.ComposeRunner(root)
     try:
-        code = run(root, compose)
+        code = run(root, compose) if args == ["start"] else zigbee(root, compose)
     except (bundles.LoadError, bundles.ComposeError, OSError) as error:
         logger.error("Start gescheitert: %s", error)
         code = 1

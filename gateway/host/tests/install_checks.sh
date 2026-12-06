@@ -115,7 +115,9 @@ nft_syntax_check "nftables-hotspot-Regeln ungueltig" /etc/smartheat/nftables-hot
 grep -q 'nftables-hotspot' /etc/systemd/system/smartheat-firewall.service && fail "Firewall-Unit laedt die Hotspot-Tabelle beim Start"
 grep -q "tcp dport 22 accept" /etc/smartheat/nftables.conf || fail "Pilot-SSH fehlt in der Firewall"
 if udevadm --help 2>&1 | grep -q verify; then udevadm verify /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "udev-Regel ungueltig"; fi
-grep -q "/var/lib/smartheat/host/zigbee_adapter" /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "@ROOT@ nicht ersetzt"
+grep -q "SYSTEMD_WANTS}+=\"smartheat-zigbee.service\"" /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "udev-Regel zieht smartheat-zigbee.service nicht"
+grep -q "@ROOT@\|RUN+=" /etc/udev/rules.d/99-smartheat-zigbee.rules && fail "udev-Regel schreibt wieder eine Datei"
+grep -q "/var/lib/smartheat" /etc/systemd/system/smartheat-zigbee.service || fail "@ROOT@ in smartheat-zigbee.service nicht ersetzt"
 [ "$(stat -c '%u:%g %a' /var/lib/smartheat/bus/credentials/runtime)" = "1000:1000 700" ] || fail "bus/credentials/runtime"
 [ "$(stat -c '%u:%g' /var/lib/smartheat/data)" = "1000:1000" ] || fail "data gehoert nicht uid 1000"
 grep -q '^SHG_DEVICE_API_URL=https://api.example.test$' /opt/smartheat/gateway.env || fail "gateway.env"

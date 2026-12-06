@@ -12,7 +12,7 @@ SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 UNITS = sorted(p.name for p in SYSTEMD.glob("smartheat-*.service"))
 GATEWAY_ENV = "EnvironmentFile=/opt/smartheat/gateway.env"
 MIT_ROOT = ("smartheat-ablage", "smartheat-werk", "smartheat-firstboot", "smartheat-updater", "smartheat-hoststatus",
-            "smartheat-led", "smartheat-waechter", "smartheat-wlan")
+            "smartheat-led", "smartheat-waechter", "smartheat-wlan", "smartheat-zigbee")
 
 
 def _eintraege(name: str) -> dict[str, list[str]]:
@@ -65,8 +65,24 @@ def test_nichts_wartet_auf_den_start_der_archive():
     """smartheat-firstboot hat kein Before= und keine Unit ordnet sich dahinter (After=): sonst wartete sie auf docker load."""
     assert "Before" not in _eintraege("smartheat-firstboot.service")
     for name in UNITS:
+        if name == "smartheat-zigbee.service":  # der Nachstart per udev hat mit dem Updater-Weg nichts zu tun, siehe unten
+            continue
         assert "smartheat-firstboot.service" not in _eintraege(name).get("After", []), name
         assert "smartheat-firstboot.service" not in _eintraege(name).get("Requires", []), name
+
+
+def test_der_zigbee_nachstart_ist_eine_oneshot_unit_hinter_docker_und_erststart_ohne_eigenen_boot_start():
+    """Die udev-Regel zieht sie per SYSTEMD_WANTS; hinter dem Erststart, damit sie nicht gegen das Laden der Archive arbeitet.
+    Kein [Install]: sie startet nur durch das Geraet. Nichts anderes wartet auf sie."""
+    unit = _eintraege("smartheat-zigbee.service")
+    assert unit["Type"] == ["oneshot"] and unit["Requires"] == ["docker.service"]
+    assert set(unit["After"]) == {"docker.service", "smartheat-firstboot.service"}
+    assert unit["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "zigbee"]
+    assert "WantedBy" not in unit and "Restart" not in unit
+    assert unit["NoNewPrivileges"] == ["yes"] and unit["ProtectSystem"] == ["strict"] and unit["ProtectHome"] == ["yes"]
+    assert unit["ReadWritePaths"] == ["@ROOT@", "/run/docker.sock"]
+    for name in UNITS:
+        assert "smartheat-zigbee.service" not in _eintraege(name).get("After", []), name
 
 
 def test_die_ablage_ist_schnell_und_laeuft_vor_den_anderen_in_der_kette():

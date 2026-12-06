@@ -29,7 +29,7 @@ class FakeCompose:
     def sperre(self):
         yield
 
-    def up(self, version):
+    def up(self, version, dienste=None):
         self.ups.append(version)
 
 
@@ -54,6 +54,7 @@ def _lauf(root, compose, werkein, **kwargs):
     kwargs.setdefault("path_exists", lambda p: True)
     kwargs.setdefault("load", lambda p: None)
     kwargs.setdefault("sync", lambda: None)
+    kwargs.setdefault("adapter", lambda: None)
     return firstboot.run(root, compose, werkein, **kwargs)
 
 
@@ -83,9 +84,9 @@ def test_der_start_haelt_die_phasen_je_boot_fest(root, werkein):
     assert _phasen(root) == ("boot boot-2", ["docker", "geladen", "gestartet"])
 
 
-def test_ein_wartender_start_haelt_nur_die_phase_docker_fest(root, werkein):
-    assert _lauf(root, FakeCompose(), werkein, path_exists=lambda p: False) == firstboot.EXIT_RETRY
-    assert _phasen(root)[1] == ["docker"]
+def test_ein_start_ohne_stick_haelt_alle_phasen_fest_und_endet_mit_exit_0(root, werkein):
+    assert _lauf(root, FakeCompose(), werkein, path_exists=lambda p: False) == 0
+    assert _phasen(root)[1] == ["docker", "geladen", "gestartet"]
 
 
 def test_nach_jedem_geladenen_archiv_wird_synchronisiert_bevor_der_merker_steht(root, werkein):

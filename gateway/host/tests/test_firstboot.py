@@ -23,6 +23,7 @@ class FakeCompose:
     def __init__(self, fail=False):
         self.ups, self.fail, self.gehalten = [], fail, False
         self.up_unter_sperre = []
+        self.dienste = []  # je `up` die Dienstliste (None = alle)
         self.fehlende_images = set()  # Images, die der Docker des Geraets nicht kennt
         self.geprueft = []
 
@@ -38,8 +39,9 @@ class FakeCompose:
         finally:
             self.gehalten = False
 
-    def up(self, version):
+    def up(self, version, dienste=None):
         self.ups.append(version)
+        self.dienste.append(dienste)
         self.up_unter_sperre.append(self.gehalten)
         if self.fail:
             raise bundles.ComposeError("boom")
@@ -66,6 +68,7 @@ def werkein(tmp_path):
 def _lauf(root, compose, werkein, **kwargs):
     kwargs.setdefault("path_exists", lambda p: True)
     kwargs.setdefault("load", lambda p: None)
+    kwargs.setdefault("adapter", lambda: None)
     return firstboot.run(root, compose, werkein, **kwargs)
 
 
@@ -182,11 +185,56 @@ def test_without_an_archive_folder_the_bundle_is_still_started(root, tmp_path):
     assert _lauf(root, compose, tmp_path / "gibt-es-nicht") == 0 and compose.ups == ["0.3.0"]
 
 
-def test_missing_stick_waits_without_loading(root, werkein):
+COMPOSE_VOLL = (
+    "services:\n  init:\n    image: gateway@sha256:" + "b" * 64 + "\n  runtime:\n    image: gateway@sha256:" + "b" * 64 +
+    "\n  mosquitto:\n    image: eclipse-mosquitto@sha256:" + "c" * 64 + "\n  zigbee2mqtt:\n    image: koenkk/zigbee2mqtt@sha256:" +
+    "a" * 64 + '\n    devices: ["/dev/zigbee:/dev/zigbee"]\n')
+OHNE_Z2M = ("init", "runtime", "mosquitto")
+
+
+@pytest.fixture
+def root_voll(tmp_path):
+    """Bundle mit allen Diensten des Gateways; zigbee2mqtt traegt das Geraet /dev/zigbee."""
+    wurzel = tmp_path / "voll"
+    bundles.BundleStore(wurzel).install("0.3.0", {"docker-compose.yml": COMPOSE_VOLL.encode(), "mosquitto.conf": b""})
+    updater.State(current="0.3.0").save(wurzel / "updater" / "state.json")
+    return wurzel
+
+
+def test_ohne_stick_wird_geladen_alles_ausser_zigbee2mqtt_gestartet_und_mit_exit_0_beendet(root_voll, werkein):
     loaded, compose = [], FakeCompose()
-    code = _lauf(root, compose, werkein, load=lambda p: loaded.append(p), path_exists=lambda p: False)
-    assert code == firstboot.EXIT_RETRY
-    assert loaded == [] and compose.ups == [] and _merker(root) == []
+    code = _lauf(root_voll, compose, werkein, load=lambda p: loaded.append(p.stem), path_exists=lambda p: False)
+    assert code == 0 and code != firstboot.EXIT_RETRY
+    assert loaded == [ARCHIV_A, ARCHIV_B] and len(_merker(root_voll)) == 2
+    assert compose.ups == ["0.3.0"] and compose.dienste == [OHNE_Z2M] and compose.up_unter_sperre == [True]
+    assert not (root_voll / "host" / "zigbee_adapter").exists()
+
+
+def test_ohne_stick_prueft_das_geraet_erst_nach_dem_laden_und_der_imagepruefung(root_voll, werkein):
+    compose = FakeCompose()
+    compose.fehlende_images = {"koenkk/zigbee2mqtt@sha256:" + "a" * 64}
+    assert _lauf(root_voll, compose, werkein, path_exists=lambda p: False) == 1  # Images fehlen: wie mit Stick, ohne up
+    assert compose.ups == [] and _merker(root_voll) == []
+
+
+def test_mit_stick_startet_das_ganze_bundle_und_schreibt_den_adapter_vor_dem_start(root_voll, werkein):
+    gesehen = []
+
+    class Pruefend(FakeCompose):
+        def up(self, version, dienste=None):
+            gesehen.append((root_voll / "host" / "zigbee_adapter").read_text())
+            super().up(version, dienste)
+
+    compose = Pruefend()
+    assert _lauf(root_voll, compose, werkein, adapter=lambda: "zstack") == 0
+    assert compose.ups == ["0.3.0"] and compose.dienste == [None] and gesehen == ["zstack\n"]
+
+
+def test_ohne_lesbaren_adapter_bleibt_die_adapterdatei_unberuehrt(root_voll, werkein):
+    (root_voll / "host").mkdir(exist_ok=True)
+    (root_voll / "host" / "zigbee_adapter").write_text("ember\n")
+    assert _lauf(root_voll, FakeCompose(), werkein, adapter=lambda: None) == 0
+    assert (root_voll / "host" / "zigbee_adapter").read_text() == "ember\n"
 
 
 def test_open_updater_job_only_loads(root, werkein):
@@ -278,6 +326,91 @@ def test_run_defaults_to_the_werkseinstellung_of_the_image():
     assert str(firstboot.WERKSEINSTELLUNG) == "/opt/smartheat/werkseinstellung"
 
 
+# --- zigbee (Nachstart per udev) ----------------------------------------------------------------------------------
+
+
+def _zigbee(root, compose, adapter="ember"):
+    return firstboot.zigbee(root, compose, adapter=lambda: adapter)
+
+
+def test_zigbee_startet_mit_images_init_und_zigbee2mqtt_unter_der_sperre_und_schreibt_den_adapter(root_voll):
+    compose = FakeCompose()
+    assert _zigbee(root_voll, compose, "zstack") == 0
+    assert compose.ups == ["0.3.0"] and compose.dienste == [("init", "zigbee2mqtt")] and compose.up_unter_sperre == [True]
+    assert (root_voll / "host" / "zigbee_adapter").read_text() == "zstack\n"
+
+
+def test_zigbee_ohne_images_tut_nichts_und_endet_mit_exit_0(root_voll):
+    compose = FakeCompose()
+    compose.fehlende_images = {"gateway@sha256:" + "b" * 64}
+    assert _zigbee(root_voll, compose) == 0
+    assert compose.ups == [] and not (root_voll / "host" / "zigbee_adapter").exists()
+
+
+def test_zigbee_ohne_bundle_tut_nichts_und_endet_mit_exit_0(root_voll):
+    compose = FakeCompose()
+    updater.State(current=None).save(root_voll / "updater" / "state.json")
+    assert _zigbee(root_voll, compose) == 0 and compose.ups == []
+    updater.State(current="9.9.9").save(root_voll / "updater" / "state.json")  # Bundle nicht abgelegt
+    assert _zigbee(root_voll, compose) == 0 and compose.ups == []
+
+
+def test_zigbee_mit_offenem_updater_auftrag_tut_nichts_und_endet_mit_exit_0(root_voll):
+    compose = FakeCompose()
+    updater.State(current="0.3.0", in_progress={"version": "0.3.1", "previous": "0.3.0", "since": 1.0}).save(
+        root_voll / "updater" / "state.json")
+    assert _zigbee(root_voll, compose) == 0 and compose.ups == []
+    updater.State(current="0.3.0", system=SYSTEM_AUFTRAG).save(root_voll / "updater" / "state.json")
+    assert _zigbee(root_voll, compose) == 0 and compose.ups == []
+    assert not (root_voll / "host" / "zigbee_adapter").exists()
+
+
+def test_zigbee_ohne_lesbaren_adapter_startet_trotzdem_und_laesst_die_datei_stehen(root_voll):
+    compose = FakeCompose()
+    assert firstboot.zigbee(root_voll, compose, adapter=lambda: None) == 0
+    assert compose.dienste == [("init", "zigbee2mqtt")] and not (root_voll / "host" / "zigbee_adapter").exists()
+
+
+@pytest.mark.parametrize("ausgabe, erwartet", [
+    ("DEVNAME=/dev/ttyUSB0\nSMARTHEAT_ZIGBEE_ADAPTER=ember\nID_MODEL=x\n", "ember"),
+    ("SMARTHEAT_ZIGBEE_ADAPTER=zstack\n", "zstack"),
+    ("DEVNAME=/dev/ttyUSB0\n", None),
+    ("SMARTHEAT_ZIGBEE_ADAPTER=ember; rm -rf /\n", None),
+    ("SMARTHEAT_ZIGBEE_ADAPTER=\n", None),
+])
+def test_der_adapter_kommt_aus_den_udev_eigenschaften_des_geraets(ausgabe, erwartet):
+    aufrufe = []
+
+    def lauf(cmd, **kw):
+        aufrufe.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, ausgabe, "")
+    assert firstboot.zigbee_adapter(run=lauf) == erwartet
+    assert aufrufe == [["udevadm", "info", "-q", "property", "-n", "/dev/zigbee"]]
+
+
+def test_ein_scheiternder_udevadm_liefert_keinen_adapter():
+    assert firstboot.zigbee_adapter(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "x")) is None
+
+    def fehlt(cmd, **kw):
+        raise FileNotFoundError("udevadm")
+    assert firstboot.zigbee_adapter(run=fehlt) is None
+
+
+def test_main_zigbee_ruft_den_nachstart_und_bildet_fehler_auf_exit_1_ab(root, monkeypatch):
+    monkeypatch.setenv("SHG_ROOT", str(root))
+    monkeypatch.setattr(firstboot, "zigbee", lambda wurzel, compose: 0)
+    with pytest.raises(SystemExit) as stop:
+        firstboot.main(["zigbee"])
+    assert stop.value.code == 0
+
+    def kaputt(wurzel, compose):
+        raise bundles.ComposeError("boom")
+    monkeypatch.setattr(firstboot, "zigbee", kaputt)
+    with pytest.raises(SystemExit) as stop:
+        firstboot.main(["zigbee"])
+    assert stop.value.code == 1
+
+
 # --- main ---------------------------------------------------------------------------------------------------------
 
 
@@ -310,7 +443,7 @@ def test_main_starts_the_bundle_in_the_project_smartheat_whatever_the_environmen
 def test_main_knows_only_ablage_and_start(argv, capsys):
     with pytest.raises(SystemExit) as stop:
         firstboot.main(argv)
-    assert stop.value.code == 2 and "ablage|start|heilen" in capsys.readouterr().err
+    assert stop.value.code == 2 and "ablage|start|zigbee|heilen" in capsys.readouterr().err
 
 
 def test_main_ablage_gleicht_die_ordner_an_und_legt_die_werkseinstellung_an(root, monkeypatch):
@@ -660,6 +793,14 @@ def test_up_wartet_auf_die_sperre_eines_anderen_prozesses(root):
         assert not fertig.wait(0.4) and aufrufe == []  # blockiert, ruft docker nicht auf
     assert fertig.wait(5) and aufrufe == [["up", "-d", "--remove-orphans"]]
     faden.join(5)
+
+
+def test_up_ohne_dienstliste_startet_alle_dienste_und_mit_liste_nur_diese(root):
+    aufrufe = []
+    runner = _runner(root, aufrufe)
+    runner.up("0.3.0")
+    runner.up("0.3.0", ("init", "zigbee2mqtt"))
+    assert aufrufe == [["up", "-d", "--remove-orphans"], ["up", "-d", "--remove-orphans", "init", "zigbee2mqtt"]]
 
 
 def test_up_unter_der_eigenen_sperre_wartet_nicht_auf_sich_selbst(root):
