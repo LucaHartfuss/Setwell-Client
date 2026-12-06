@@ -113,6 +113,25 @@ def _driver(ctx: Kontext, driver_id, parameter: dict | None = None) -> Driver:
     return registry.create(driver_id, parameter or {}, ctx.paths, clock=ctx.clock, writer=False)
 
 
+def _anlagenkennung(ctx: Kontext, driver_id) -> dict:
+    """Nur die Anlagenkennung (installation_id, gateway_serial) der lokal gespeicherten Konfiguration, wenn deren Treiber
+    der angefragte ist: der Abschluss einer Anmeldung bindet das Konto daran. Ohne eingerichtete Konfiguration
+    (Ersteinrichtung) oder bei anderem Treiber leer; nie ein Wert aus der Nutzlast des Servers."""
+    konfiguration = ctx.konfiguration()
+    if not dokument_config.eingerichtet(konfiguration):
+        return {}
+    try:
+        spec = gateway_config.bindung(konfiguration).driver_spec()
+    except ConfigError:
+        return {}
+    if spec["id"] != driver_id:
+        return {}
+    installation, serial = spec["parameter"].get("installation_id"), spec["parameter"].get("gateway_serial")
+    if type(installation) is int and installation >= 0 and isinstance(serial, str) and serial:
+        return {"installation_id": installation, "gateway_serial": serial}
+    return {}
+
+
 def _im_hintergrund(ctx: Kontext, kind: str, call: Callable[[], Done | Failed],
                     frist_s: float | None = None) -> Outcome:
     """Blockierender Aufruf im Hintergrund; check() im Geraete-Thread liest nur das Future. Eine Ausnahme des Aufrufs
@@ -270,7 +289,9 @@ def driver_login(ctx: Kontext, payload: dict) -> Outcome:
     for feld in erlaubt:
         if feld not in payload:
             raise InvalidPayload(feld, "fehlt")
-    driver = _driver(ctx, payload.get("driver_id"))
+    driver_id = payload.get("driver_id")
+    kennung = _anlagenkennung(ctx, driver_id) if phase == "finish" else {}
+    driver = _driver(ctx, driver_id, kennung)
     if type(driver).login_kind is None:
         raise DriverError("login_nicht_noetig")
 

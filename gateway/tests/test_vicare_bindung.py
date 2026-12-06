@@ -217,14 +217,62 @@ def test_an_unbound_old_token_that_is_provably_dead_is_replaced_freely(tmp_path)
     assert tokens.access_token() == "neu" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
 
 
-def test_an_unbound_old_token_rejected_by_the_api_is_replaced_freely(tmp_path):
+def test_an_unbound_old_token_rejected_once_is_renewed_and_checked_again(tmp_path):
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+    gesehen = []
+
+    def abgelehnt_dann_ok(access_token):
+        gesehen.append(access_token)
+        if access_token == "zugang1":
+            raise oauth.NotLoggedIn("abgelehnt")  # so meldet der Treiber ein 401 des alten Tokens
+        return _Konto(pfad, ANLAGE_A)(access_token)
+
+    tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=abgelehnt_dann_ok,
+                                  kandidat=_kennung(ANLAGE_A))
+    assert gesehen == ["zugang1", "zugang3"]  # zugang2 ist das neue Konto
+    assert tokens.access_token() == "zugang2" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+
+
+def test_an_unbound_old_token_rejected_once_with_a_foreign_renewed_account_is_refused(tmp_path):
     pfad, tokens, _ = _mit_altem_token(tmp_path)
 
+    def abgelehnt_dann_fremd(access_token):
+        if access_token == "zugang1":
+            raise oauth.NotLoggedIn("abgelehnt")
+        return _Konto(pfad, ANLAGE_B)(access_token)
+
+    with pytest.raises(oauth.ForeignAccount):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=abgelehnt_dann_fremd,
+                                      kandidat=_kennung(ANLAGE_A))
+    assert tokens.access_token() == "zugang3" and "bindung" not in json.loads(pfad.read_text())
+
+
+def test_an_unbound_old_token_rejected_and_revoked_on_renewal_is_replaced_freely(tmp_path):
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+    antworten = iter([_Resp(200, {"access_token": "neu", "refresh_token": "r", "expires_in": 3600}),  # Code-Tausch
+                      _Resp(400, {"error": "invalid_grant"})])  # Erneuern des abgelehnten Tokens
+    tokens._post = lambda url, data, timeout: next(antworten)
+
     def abgelehnt(access_token):
-        raise oauth.NotLoggedIn("abgelehnt")  # so meldet der Treiber ein 401 des alten Tokens
+        raise oauth.NotLoggedIn("abgelehnt")
 
     tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=abgelehnt, kandidat=_kennung(ANLAGE_A))
-    assert tokens.access_token() == "zugang2" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+    assert tokens.access_token() == "neu" and json.loads(pfad.read_text())["bindung"] == ANLAGE_A
+
+
+def test_an_unbound_old_token_rejected_again_after_renewal_stays_and_nothing_is_bound(tmp_path):
+    pfad, tokens, _ = _mit_altem_token(tmp_path)
+    aufrufe = []
+
+    def immer_abgelehnt(access_token):
+        aufrufe.append(access_token)
+        raise oauth.NotLoggedIn("abgelehnt")
+
+    with pytest.raises(oauth.TokenUnavailable):
+        tokens.anmeldung_abschliessen("c2", sichten=_Konto(pfad, ANLAGE_A), sichten_alt=immer_abgelehnt,
+                                      kandidat=_kennung(ANLAGE_A))
+    assert aufrufe == ["zugang1", "zugang3"]  # genau eine Erneuerung, dann Schluss
+    assert tokens.access_token() == "zugang3" and "bindung" not in json.loads(pfad.read_text())
 
 
 @pytest.mark.parametrize("fehler_bei", ["alt", "neu"])

@@ -4,7 +4,9 @@
 
 - Viessmann-Anmeldung: Das Gateway bindet die gespeicherte Anmeldung lokal an die Anlage und ersetzt sie nur durch ein Konto,
   das diese Anlage sieht (bei noch ungebundener alter Anmeldung müssen das bisherige und das neue Konto die Anlage der
-  Konfiguration sehen); sonst meldet es `fremdes_konto` und die Anmeldung bleibt unverändert.
+  lokal gespeicherten Konfiguration sehen); sonst meldet es `fremdes_konto` und die Anmeldung bleibt unverändert. Lehnt die API
+  das bisherige Zugangstoken ab, erneuert das Gateway es einmal und prüft erneut; nur ein vom Hersteller widerrufenes Konto
+  gilt als beendet, sonst bleibt die bisherige Anmeldung (`anlage_nicht_erreichbar`).
 
 - WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
   mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.

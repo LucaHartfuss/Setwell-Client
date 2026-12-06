@@ -366,7 +366,7 @@ class ViCareCloudDriver:
         code = params.get("code")
         if not (isinstance(code, str) and code):
             raise DriverError("login_fehlgeschlagen")
-        # Der Kandidat ist die Konfiguration des Servers: er bindet nur, wenn das Konto ihn sieht (und das bisherige auch)
+        # Der Kandidat ist die Anlage der lokal gespeicherten Konfiguration (der Befehl reicht nur sie weiter): er bindet nur, wenn das Konto ihn sieht (und das bisherige auch)
         kandidat = None
         if "installation_id" in self._p and "gateway_serial" in self._p:
             kandidat = (int(self._p["installation_id"]), str(self._p["gateway_serial"]))
@@ -380,7 +380,7 @@ class ViCareCloudDriver:
         def sichten_alt(access_token: str) -> list[dict]:
             try:
                 return self._api.installations_fuer(access_token)
-            except vicare.NotAuthenticated as error:  # der bisherige Token ist nachweislich ungueltig
+            except vicare.NotAuthenticated as error:  # abgelehnt: oauth erneuert einmal und sichtet erneut, tot ist nur invalid_grant
                 raise oauth.NotLoggedIn(str(error)) from error
             except (vicare.ViCareError, QuotaExhausted) as error:
                 raise oauth.TokenUnavailable() from error
