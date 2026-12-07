@@ -577,7 +577,7 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
     state = rt.store.state
     # Nur Raumwerte senden: ausser Betrieb und in der Testphase ohne Setwell, sobald das Freiabo abgelaufen ist. Der Server
     # braucht dann den Fuehler, um den Kreis nach dem Ende ohne Wechsel in den Zustand zu setzen, den das Ende verlangt.
-    nur_raeume = (kreiszustand.ausser_betrieb(rt)
+    nur_raeume = (kreiszustand.ausser_betrieb(rt) or rt.lesebetrieb
                   or (testphase.aktiv(rt) and state.abo_inactive_since is not None))
     if (state.abo_inactive_since is not None and not nur_raeume) or rt.mqtt_client is None:
         return
@@ -595,6 +595,9 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
             boost_active=False if ausser else state.boost_active,
             failsafe_active=False if ausser else state.delivery.notbetrieb,
             kreis=rt.config.kreis, nur_raeume=True,
+            # Lesebetrieb ohne Abo: dazu die Kennzeichen, damit die Kaelte-Meldung des Servers weiterlaeuft
+            kennzeichen=rt.lesebetrieb, kaelteschutz=state.kaelteschutz_art or telemetry.KAELTESCHUTZ_AUS,
+            testphase_ohne=rt.lesebetrieb or testphase.aktiv(rt),
         )  # Schutz-Telemetrie: nur Raumwerte fuer die Frostnaehe, keine Hebel- und Regelungsdaten
         return
     datenfehler = state.delivery.datenfehler
@@ -1000,7 +1003,7 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
     melder = _ursprung_melder(rt, host)
     _register_handlers(rt, melder)
     abo_inactive = rt.store.state.abo_inactive_since is not None  # ausser Betrieb nie: Abo-Status oben ist unbekannt
-    if not abo_inactive or testphase.aktiv(rt):  # die Testphase sendet auch ohne Abo Raumwerte (_on_telemetry)
+    if not abo_inactive or testphase.aktiv(rt) or rt.lesebetrieb:  # beide senden auch ohne Abo Raumwerte (_on_telemetry)
         rt.mqtt_client = mqtt_factory(rt.worker, rt.config.kreis)
     stale_notbetrieb = not abo_inactive and not ausser and _is_stale_notbetrieb(rt)
     if stale_notbetrieb:

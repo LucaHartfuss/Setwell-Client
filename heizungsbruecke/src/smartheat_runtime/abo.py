@@ -51,7 +51,9 @@ def enter_inactive(rt: Runtime, now: datetime) -> None:
         since, newly_set = now, True
     rt.store.update(abo_inactive_since=since)
     rt.store.set_delivery(replace(state.delivery, pending=None, notbetrieb=True))
-    if rt.mqtt_client is not None and not testphase.aktiv(rt):  # die Testphase sendet weiter Raumwerte (app._on_telemetry)
+    # die Testphase und der zugelassene Lesebetrieb senden weiter Raumwerte (app._on_telemetry); stop() laesst sich nicht
+    # zuruecknehmen, und das Fristende kommt erst nach diesem Aufruf
+    if rt.mqtt_client is not None and not (testphase.aktiv(rt) or rt.lesebetrieb_moeglich):
         try:
             rt.mqtt_client.stop()
         except Exception:

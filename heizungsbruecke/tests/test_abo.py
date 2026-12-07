@@ -63,6 +63,7 @@ def _runtime(tmp_path, store, entity_ids=BOTH_ROLES, notify_services=("notify.mo
         ),
         clock=clock or FakeClock(), connection_failing_queried_at=None, texts=HA_TEXTS,
         uhr_vertrauen=lambda: True, frist_offen=False, worker=Rekorder(), trigger_client=None,
+        lesebetrieb_moeglich=False, lesebetrieb=False,
     )
 
 
