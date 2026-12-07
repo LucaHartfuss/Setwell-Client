@@ -61,7 +61,8 @@ def test_the_update_fields_are_part_of_the_contract():
     assert wire.UPDATES_FUNKTIONEN == ("automatisch", "aufschub", "aus")
     assert wire.UPDATES_SICHERHEIT == ("automatisch", "aus")
     assert wire.SOFTWARE_FIELDS[-1] == "einmalig"
-    assert wire.HELLO_OPTIONAL == ("device_state", "auto_update", "integration_version", "seriennummer")
+    assert wire.HELLO_OPTIONAL == ("device_state", "auto_update", "integration_version", "seriennummer",
+                                    "startbericht")
     assert {"manifest_abgelaufen", "einstellung_aus"} <= set(wire.SOFTWARE_ERRORS)
     assert {"system_download", "system_installation", "system_fehlstart", "system_ungesund",
             "system_netzprobe"} <= set(wire.SOFTWARE_ERRORS)
@@ -112,6 +113,11 @@ NUR_SERVER: set[str] = {
     "WOCHENPLAN_TAGE",  # Tage 1-7; das Geraet prueft den Wochenplan ueber plan.wochenplan_fehler, das den Bereich selbst fuehrt
     "ZURUECKGESETZT_FIELDS",  # das Geraet meldet keine Ruecksetzung mehr; der Server nimmt die Meldung weiter an
     "ZURUECKGESETZT_SIGNATUR",  # ebenso: die Signaturbasis dieser Meldung prueft nur noch der Server
+    # Rechnerzustand und Startbericht: der Server nimmt sie schon an, das Geraet sendet sie erst mit dem Geraete-Schritt dazu;
+    # mit dem Senden werden die Konstanten Leser und fallen hier weg.
+    "RECHNER_FIELDS", "RECHNER_PLATZ_MIB_MAX", "RECHNER_TEMPERATUR_C", "RECHNER_NEUSTARTS_MAX", "LEITER_STUFEN",
+    "STARTBERICHT_FIELDS", "PHASE_FIELDS", "HEILUNG_FIELDS", "HEILUNG_STUFEN", "STARTPHASEN_MAX", "PHASE_DAUER_S_MAX",
+    "STARTPHASEN",
 }
 NUR_GEPINNT_GERAET: set[str] = {  # Kopien im Kern (smartheat_core darf nichts importieren), nur gepinnt (P4)
     "ABO",  # config_check.ABO_WERTE
