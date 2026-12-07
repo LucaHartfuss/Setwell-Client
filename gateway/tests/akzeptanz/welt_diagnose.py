@@ -158,12 +158,12 @@ class Diagnose:
         und den Host als offenen Hotspot melden (vor starten()); gibt Port und den Fake der Uebergabe zurueck."""
         self.diagnose_port = freier_port()
         wlan = FakeWlan()
-        patch = self._monkeypatch.setattr
-        patch(runtime_main, "DIAG_PORT", self.diagnose_port, raising=True)
-        patch(runtime_main, "WlanUebergabe", lambda: wlan, raising=True)
-        patch(diagnose, "HOTSPOT_DHCP_VON", ipaddress.IPv4Address("127.0.0.10"), raising=True)
-        patch(diagnose, "HOTSPOT_DHCP_BIS", ipaddress.IPv4Address("127.0.0.50"), raising=True)
-        patch(diagnose, "im_hotspot_netz", lambda adresse: True, raising=True)
+        setzen = self._monkeypatch.setattr
+        setzen(runtime_main, "DIAG_PORT", self.diagnose_port, raising=True)
+        setzen(runtime_main, "WlanUebergabe", lambda: wlan, raising=True)
+        setzen(diagnose, "HOTSPOT_DHCP_VON", ipaddress.IPv4Address("127.0.0.10"), raising=True)
+        setzen(diagnose, "HOTSPOT_DHCP_BIS", ipaddress.IPv4Address("127.0.0.50"), raising=True)
+        setzen(diagnose, "im_hotspot_netz", lambda adresse: True, raising=True)
         return self.diagnose_port, wlan
 
     def diagnose_schliessen(self) -> None:
