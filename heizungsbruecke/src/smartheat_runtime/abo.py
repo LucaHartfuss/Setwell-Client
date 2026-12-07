@@ -81,7 +81,9 @@ def finish_grace(rt: Runtime, *, always_restore: bool, final_notice: bool) -> bo
     Prozesses es (`ende_festhalten`: EV_HEALTH im Betrieb, EV_RECHECK im Ruhezustand)."""
     if rt.store.state.abo_finished:
         return True
-    if not rt.override.restore_and_clear(always_restore):
+    # Ende im Lesebetrieb ohne je geschrieben zu haben: nichts Eigenes zurueckzunehmen, die Einstellungen des Kunden
+    # an der Anlage bleiben (ein Rueckschreiben alter Werte uebergaebe sie)
+    if not entitlement.ohne_schreiben(rt.config.entitlement_path) and not rt.override.restore_and_clear(always_restore):
         return False
     erstes = not entitlement.ist_beendet(rt.config.entitlement_path)
     try:
@@ -118,7 +120,7 @@ def lesebetrieb_beginnen(rt: Runtime) -> bool:
     if not rt.lesebetrieb_moeglich:
         return False
     rt.override.nur_lesen()
-    if not ende_festhalten(rt):
+    if not ende_festhalten(rt, ohne_schreiben=not rt.store.state.hat_geschrieben):
         return False
     rt.lesebetrieb = True
     logger.warning("Abo-inaktiv-Frist abgelaufen - der Kreis liest und meldet weiter, schreibt aber nicht (Lesebetrieb).")
@@ -139,13 +141,13 @@ def lesebetrieb_fortsetzen(rt: Runtime, now: datetime) -> bool:
     return True
 
 
-def ende_festhalten(rt: Runtime) -> bool:
+def ende_festhalten(rt: Runtime, *, ohne_schreiben: bool = False) -> bool:
     """Speichert das Ende dauerhaft (entitlement.mark_beendet), solange es noch nicht steht. True = gespeichert. Bei
     einem Fehler False und eine Warnung: der Aufrufer versucht es im naechsten Takt erneut, bis es gelingt."""
     if entitlement.ist_beendet(rt.config.entitlement_path):
         return True
     try:
-        entitlement.mark_beendet(rt.config.entitlement_path)
+        entitlement.mark_beendet(rt.config.entitlement_path, ohne_schreiben=ohne_schreiben)
     except Exception as error:
         logger.warning("Das Ende der Regelung konnte nicht gespeichert werden (%s) - erneuter Versuch im naechsten Takt",
                        type(error).__name__)

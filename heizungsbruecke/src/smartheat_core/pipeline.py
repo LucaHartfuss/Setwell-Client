@@ -30,6 +30,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from typing import cast
 
 from smartheat_core import meldungen, write_budget
 from smartheat_core.binding import PlantBinding
@@ -170,7 +171,7 @@ class LeverPipeline:
         """Ab jetzt erreicht kein Schreibaufruf mehr die Bindung (`NurLesenBinding`); nicht umkehrbar, der Neustart
         baut die Pipeline neu."""
         if not isinstance(self._binding, NurLesenBinding):
-            self._binding = NurLesenBinding(self._binding)  # type: ignore[assignment]
+            self._binding = cast(PlantBinding, NurLesenBinding(self._binding))  # gleiche Schnittstelle per __getattr__
 
     def settled(self, lever: str) -> bool:
         """True, wenn ein Read dieses Hebels nicht mehr hinter einem eigenen Schreibvorgang herhinken kann: das letzte
@@ -808,6 +809,11 @@ class LeverPipeline:
         haelt den Stand im Speicher (StateStore.update aendert vor dem Schreiben)."""
         if count <= 0:
             return
+        if not self._store.state.hat_geschrieben:
+            try:
+                self._store.update(hat_geschrieben=True)
+            except Exception as error:
+                logger.debug("Merker hat_geschrieben nicht gespeichert (%s), gilt bis zum Neustart", type(error).__name__)
         with self._store.transaktion():
             total = self._zaehlen(count)
         self._hinweis_lebensdauer(total)

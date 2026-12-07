@@ -991,9 +991,9 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
             return _finish_at_start(rt, clock, host.soll_ende)
     elif abo_status == entitlement.INACTIVE:
         inactive_since = entitlement.load_inactive_since(config.entitlement_path)
-        if inactive_since is not None and rt.uhr_vertrauen() and entitlement.grace_expired(inactive_since, now):
-            if not abo.lesebetrieb_beginnen(rt):
-                return _finish_at_start(rt, clock, host.soll_ende)
+        if (inactive_since is not None and rt.uhr_vertrauen() and entitlement.grace_expired(inactive_since, now)
+                and not abo.lesebetrieb_beginnen(rt)):
+            return _finish_at_start(rt, clock, host.soll_ende)
         abo.enter_inactive(rt, now)
     if not ausser and abo_status != entitlement.INACTIVE and rt.store.state.soll_ende_offen:
         # ein Merker ohne Ende (Abo wieder aktiv, Kreis wieder in Betrieb) ist veraltet; bei inaktivem Abo steht das Ende

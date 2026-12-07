@@ -422,17 +422,45 @@ def test_pilot_frost_protection_started_before_the_end_is_reported_once_and_cont
 def test_reading_mode_after_the_end_does_not_survive_a_restart_with_an_unsure_clock_or_without_the_lock(
         world, gesperrt, schreibaufrufe, monkeypatch):
     """Das Ende ist gemerkt (mark_beendet): ein Neustart ohne Sperre geht in die Ruhe (nie in den Lesebetrieb), und
-    auch bei unsicherer Uhr gilt das gemerkte Ende ohne Blick auf die Uhr: keine Regelung, kein Schreiben an den
-    Thermostaten. (Die Rueckstellung der Ursprungswerte im Ruhezustand ohne Sperre ist das gewohnte Verhalten.)"""
+    auch bei unsicherer Uhr gilt das gemerkte Ende ohne Blick auf die Uhr. Die Laufzeit hat unter der Sperre nie
+    geschrieben, es gibt nichts Eigenes zurueckzunehmen: der Start ohne Sperre schreibt nichts (weder Treiber, Vorbereitung,
+    Hilfswerte noch Thermostat), das Zurueckschreiben alter Werte uebergaebe die Einstellungen des Kunden."""
     _frist_beginnt_vor(world, tage=31)
     _einrichten(world, _pilot("inaktiv"))
     assert world.result.lesebetrieb and entitlement.ist_beendet(world.paths.entitlement(1))
+    assert entitlement.ohne_schreiben(world.paths.entitlement(1))
     assert schreibaufrufe == []
     monkeypatch.setattr(betriebsart, "GESPERRT", False)
     world.zeitdienst(False)
     world.start_runtime()
     assert world.result.reason == "abo_beendet"
-    assert _set_nachrichten(world) == []
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_reading_mode_after_writing_before_it_gives_the_values_back_at_a_restart_without_the_lock(
+        world, gesperrt, schreibaufrufe, monkeypatch):
+    """Hat die Laufzeit vor dem Lesebetrieb geschrieben (ein ungesperrter Stand lief zuerst), bleibt das normale
+    Zurueckschreiben der Ursprungswerte beim spaeteren Start ohne Sperre erhalten."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    _frist_beginnt_vor(world, tage=29.9)
+    dokument = _dokument(None)
+    dokument["kreise"][0]["abo"] = "inaktiv"
+    _einrichten(world, dokument)
+    _viertelstunden(world, 8, FROST)  # der lokale Notfall-Boost schreibt auch ohne Abo
+    assert world.result.store.state.hat_geschrieben
+    assert schreibaufrufe  # der ungesperrte Stand hat an die Anlage geschrieben
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    entitlement.clear(world.paths.entitlement(1))  # die Zeit bis zum Fristende vergeht: der Beginn liegt 31 Tage zurueck
+    _frist_beginnt_vor(world, tage=31)
+    world.start_runtime()
+    assert world.result.lesebetrieb and entitlement.ist_beendet(world.paths.entitlement(1))
+    assert not entitlement.ohne_schreiben(world.paths.entitlement(1))
+    vorher = len(schreibaufrufe)
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    world.zeitdienst(False)
+    world.start_runtime()
+    assert world.result.reason == "abo_beendet"
+    assert len(schreibaufrufe) > vorher
 
 
 def test_reading_mode_with_an_unwrapped_driver_is_rest(world, gesperrt, schreibaufrufe, monkeypatch):
