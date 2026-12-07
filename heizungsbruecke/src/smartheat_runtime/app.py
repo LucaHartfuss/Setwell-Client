@@ -590,13 +590,15 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
         logger.debug("Telemetrie uebersprungen, keine MQTT-Verbindung")
         return
     if nur_raeume:
-        # Ausser Betrieb gibt es weder Boost noch Notbetrieb des Kreises (die Rueckstellung beendet sie): fest falsch. In der
-        # Testphase ohne Abo stehen dieselben Werte wie im vollen Satz (der Notbetrieb gilt dort ab dem Ende des Abos).
-        ausser = kreiszustand.ausser_betrieb(rt)
+        # Ausser Betrieb gibt es weder Boost noch Notbetrieb des Kreises (die Rueckstellung beendet sie): fest falsch. Im
+        # Lesebetrieb regelt nichts (Null-Override), der gespeicherte Notbetrieb der Frist gilt nicht mehr: ebenfalls fest
+        # falsch, sonst meldet der Server einen Notbetrieb, den es nicht gibt. In der Testphase ohne Abo und in der Frist
+        # stehen dieselben Werte wie im vollen Satz (der Notbetrieb gilt dort ab dem Ende des Abos bzw. in der Frist).
+        ohne_regelung = kreiszustand.ausser_betrieb(rt) or rt.lesebetrieb
         telemetry.run_telemetry_tick(
             rt.manifest, rt.signals, rt.mqtt_client,
-            boost_active=False if ausser else state.boost_active,
-            failsafe_active=False if ausser else state.delivery.notbetrieb,
+            boost_active=False if ohne_regelung else state.boost_active,
+            failsafe_active=False if ohne_regelung else state.delivery.notbetrieb,
             kreis=rt.config.kreis, nur_raeume=True,
             # Lesebetrieb ohne Abo: dazu die Kennzeichen, damit die Kaelte-Meldung des Servers weiterlaeuft
             kennzeichen=liest, kaelteschutz=state.kaelteschutz_art or telemetry.KAELTESCHUTZ_AUS,
@@ -1006,7 +1008,8 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
     melder = _ursprung_melder(rt, host)
     _register_handlers(rt, melder)
     abo_inactive = rt.store.state.abo_inactive_since is not None  # ausser Betrieb nie: Abo-Status oben ist unbekannt
-    if not abo_inactive or testphase.aktiv(rt) or rt.lesebetrieb:  # beide senden auch ohne Abo Raumwerte (_on_telemetry)
+    # Testphase und zugelassener Lesebetrieb (auch schon in der Frist) senden auch ohne Abo Raumwerte (_on_telemetry)
+    if not abo_inactive or testphase.aktiv(rt) or rt.lesebetrieb_moeglich:
         rt.mqtt_client = mqtt_factory(rt.worker, rt.config.kreis)
     stale_notbetrieb = not abo_inactive and not ausser and _is_stale_notbetrieb(rt)
     if stale_notbetrieb:
