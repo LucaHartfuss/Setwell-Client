@@ -9,7 +9,10 @@
   gilt als beendet, sonst bleibt die bisherige Anmeldung (`anlage_nicht_erreichbar`). Vor Abschluss der Einrichtung (noch keine
   Anlage in der lokalen Konfiguration) ersetzt ein Konto die ungebundene Anmeldung frei, wenn es jede Anlage sieht, die das
   bisherige Konto sieht (dasselbe Konto, erneut angemeldet); ein Konto mit anderen Anlagen bleibt `fremdes_konto`.
-
+- Eine Kälteschutz-Auslösung ohne Eingriff übersteht einen Neustart des Gateways, bis der Gerätekern die Meldung an den
+  Server gesendet hat (nicht nur bis zur Übergabe an den Gerätekern, etwa nach einem Stromausfall während der
+  Auslösung): Der Eintrag wird erst nach dem Versand gestrichen. Nach einem Neustart zwischen Versand und Streichen
+  kann die Meldung einmal doppelt kommen.
 - WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
   mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
