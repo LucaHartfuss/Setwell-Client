@@ -12,7 +12,6 @@ in Folge wechselt der Link zwischen dem Port des Bootstraps und 443 mit ALPN, we
 Alle paho-Rueckrufe melden nur Ereignisse; den Wechsel fuehrt das Geraet in seinem Thread aus."""
 import functools
 import itertools
-import json
 import logging
 import sys
 from collections.abc import Callable
@@ -25,6 +24,7 @@ from paho.mqtt.properties import Properties
 
 from smartheat_device import wire
 from smartheat_device.bootstrap import Zugang
+from smartheat_device.json_strikt import dumps_strikt
 from smartheat_device.tls import (
     CONNECT_ERROR_NETWORK,
     CONNECT_ERROR_TLS,
@@ -101,7 +101,7 @@ class Link:
             raise ValueError(f"{name} ist kein Topic des Geraets")
         # allow_nan=False: nie NaN/Inf hinaus; json wirft dann ValueError (Text ohne Werte), den
         # der einzige Aufrufer Device._publish faengt. Die Bausteine setzen nicht endliche Zahlen schon vorher zu None.
-        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+        raw = dumps_strikt(payload, separators=(",", ":"), ensure_ascii=False).encode()
         if len(raw) > wire.MAX_MESSAGE_BYTES:
             raise ValueError(f"{name}: {len(raw)} Bytes, erlaubt {wire.MAX_MESSAGE_BYTES}")
         client = self._client

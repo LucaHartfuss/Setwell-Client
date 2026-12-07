@@ -13,7 +13,6 @@ Drei Anmeldefehler in Folge am Broker -> Rettungsweg (bootstrap.Bootstrap); gesp
 6 h. up/status nur bei inhaltlicher Aenderung (ohne Zeitstempel), hoechstens alle STATUS_MIN_SECONDS;
 up/notifications gebuendelt hoechstens alle MELDUNGEN_MIN_SECONDS (Drossel des Dienstes: 20 Nachrichten/min, Plan
 S2)."""
-import json
 import logging
 import queue
 import threading
@@ -31,6 +30,7 @@ from smartheat_core.zeitquelle import echte_epoche, fachliche_epoche
 from smartheat_device import bootstrap, commands, fehler, identity, inventory, nachrichten, wire, wish
 from smartheat_device.documents import ANZEIGE, BEDIENUNG, KONFIGURATION, DocumentStore, angebot_aus
 from smartheat_device.host import Anzeige, DeviceHost
+from smartheat_device.json_strikt import loads_strikt
 from smartheat_device.laufzeit import RuntimeChannel
 from smartheat_device.link import ANMELDUNG_SCHEITERT, GESENDET, GETRENNT, NACHRICHT, VERBUNDEN, Link
 from smartheat_runtime import dokument_config
@@ -847,9 +847,9 @@ class Device:
             logger.warning("%s zu gross, verworfen", name)
             return
         try:
-            body = json.loads(raw)
+            body = loads_strikt(raw)
         except (ValueError, RecursionError):
-            logger.warning("%s ist kein JSON, verworfen", name)
+            logger.warning("%s ist kein JSON oder enthaelt eine nicht endliche Zahl, verworfen", name)
             return
         if not isinstance(body, dict):
             return
