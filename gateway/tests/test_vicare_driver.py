@@ -38,7 +38,7 @@ def _umgebung(tmp_path, clock, monkeypatch, recordings=None):
     monkeypatch.setenv("SHG_VICARE_API_BASE", base)
     paths = Paths(tmp_path)
     driver = ViCareCloudDriver(PARAMETER, paths, clock=clock, writer=True, description=BINDING)
-    assert set(driver.login_begin(BEGIN)) == {"state_hash"}
+    assert set(driver.login_begin(BEGIN)) == {"state_hash", "authorize_url"}
     driver.login_finish(FINISH)
     driver.poll_once()
     return server, driver, paths, clock
@@ -450,8 +450,8 @@ def test_login_phases_map_every_failure_to_a_contract_reason_without_secrets(tmp
         assert rejected.value.grund == "login_fehlgeschlagen"
         ergebnis = driver.login_begin(begin)
         pending = json.loads((Paths(tmp_path).driver_secrets_dir / "vicare.json").read_text())["pending"]
-        assert set(ergebnis) == {"state_hash"}
-        assert all(geheim not in str(ergebnis) for geheim in (pending["verifier"], pending["state"]))
+        assert set(ergebnis) == {"state_hash", "authorize_url"}
+        assert pending["verifier"] not in str(ergebnis)  # der state steckt bewusst in der Adresse, der Verifier nie
         monkeypatch.setenv("SHG_VICARE_IAM_BASE", "http://127.0.0.1:9")  # IAM nicht erreichbar
         with pytest.raises(DriverError) as unreachable:
             driver.login_finish(finish)

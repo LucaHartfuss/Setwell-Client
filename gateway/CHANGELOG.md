@@ -21,6 +21,10 @@
 - Die WLAN-Seite fragt den Host höchstens alle 10 s nach einem neuen Scan (Zwischenspeicher, ein Scan zugleich); ein
   Verbindungsversuch verwirft ihn, das Absenden nutzt ihn nie.
 - Die WLAN-Seite erklärt, warum der Browser sie als „nicht sicher“ (http) melden kann.
+- Eine Kälteschutz-Auslösung ohne Eingriff übersteht einen Neustart des Gateways, bis der Gerätekern die Meldung an den
+  Server gesendet hat (nicht nur bis zur Übergabe an den Gerätekern, etwa nach einem Stromausfall während der
+  Auslösung): Der Eintrag wird erst nach dem Versand gestrichen. Nach einem Neustart zwischen Versand und Streichen
+  kann die Meldung einmal doppelt kommen.
 - WLAN-Einrichtung: Ohne gespeichertes WLAN bleibt der Hotspot nach der Wartezeit dauerhaft offen, ohne die 5-Minuten-Suchpause;
   mit gespeichertem WLAN wechseln Fenster und Suche wie bisher.
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist

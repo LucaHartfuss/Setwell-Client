@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeGuard
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 IAM_BASE = "https://iam.viessmann-climatesolutions.com"
 API_BASE = "https://api.viessmann-climatesolutions.com"
 TOKEN_PATH = "/idp/v3/token"
+AUTHORIZE_PATH = "/idp/v3/authorize"
 CALLBACK_PATH = "/oauth/callback"
 ERLAUBTE_SCOPES = ("IoT User offline_access",)  # fest im Geraet: ein kompromittierter Server kann keine Rechte ausweiten
 CLIENT_ID_FORM = re.compile(r"[A-Za-z0-9_.-]{8,128}")
@@ -137,8 +138,9 @@ class TokenStore:
 
     def anmeldung_beginnen(self, params: dict) -> dict:
         """Prueft die Vorgaben des Servers (`client_id` nach der Form, `redirect_uri` genau Portal-Host plus Pfad, `scope`
-        gegen die feste Liste), legt Verifier und state als offene Anmeldung an und gibt nur den Hash des state zurueck.
-        Eine neue Anmeldung ersetzt die offene."""
+        gegen die feste Liste), legt Verifier und state als offene Anmeldung an und gibt den Hash des state und die Adresse
+        des Herstellers zurueck (mit Challenge und state; das Geheimnis des state steckt darin: nie loggen oder speichern).
+        Der Verifier verlaesst das Geraet nie. Eine neue Anmeldung ersetzt die offene."""
         client_id, redirect_uri, scope = params.get("client_id"), params.get("redirect_uri"), params.get("scope")
         ziel = portal_redirect_uri()
         if not (isinstance(client_id, str) and CLIENT_ID_FORM.fullmatch(client_id)
@@ -152,7 +154,12 @@ class TokenStore:
             data["pending"] = {"verifier": verifier, "state": state, "client_id": client_id,
                                "redirect_uri": redirect_uri, "scope": scope, "created": self._wall()}
             self._save(data)
-        return {"state_hash": hashlib.sha256(state.encode()).hexdigest()}
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        query = urlencode({
+            "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "scope": scope,
+            "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+        return {"state_hash": hashlib.sha256(state.encode()).hexdigest(),
+                "authorize_url": f"{iam_base()}{AUTHORIZE_PATH}?{query}"}
 
     def anmeldung_abschliessen(self, code: str) -> None:
         """Tauscht den Code gegen Tokens; `client_id` und `redirect_uri` stammen aus der offenen Anmeldung, die in jedem

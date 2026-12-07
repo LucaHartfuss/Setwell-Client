@@ -1,6 +1,7 @@
 """Befehle des Gateways im Befehlsregister des Geraetekerns. Einmal-Ausfuehrung und
 Gruende-Pruefung testet D1; hier die Handler und die Uebersetzung der Treiber-Fehler."""
 import errno
+import hashlib
 import json
 import logging
 import math
@@ -9,6 +10,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from befehle_sicht import registrierte_befehle
@@ -527,13 +529,14 @@ def server_calls(server) -> int:
     return len(server.calls)
 
 
-def test_driver_login_begin_returns_only_the_state_hash_and_refuses_foreign_parameters(vicare_kontext):
+def test_driver_login_begin_returns_the_state_hash_and_the_address_but_never_the_verifier(vicare_kontext):
     ctx, server, clock = vicare_kontext
     begin = {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER}
     done = befehle.driver_login(ctx, begin)
-    assert isinstance(done, Done) and set(done.result) == {"state_hash"}
+    assert isinstance(done, Done) and set(done.result) == {"state_hash", "authorize_url"}
     pending = json.loads((ctx.paths.driver_secrets_dir / "vicare.json").read_text())["pending"]
-    assert all(geheim not in str(done.result) for geheim in (pending["verifier"], pending["state"]))
+    assert pending["verifier"] not in str(done.result)
+    assert done.result["authorize_url"].startswith(os.environ["SHG_VICARE_IAM_BASE"] + "/idp/v3/authorize?")
     for fremd in ({"redirect_uri": "https://evil.test/oauth/callback"}, {"scope": "IoT admin"}):
         with pytest.raises(DriverError) as abgelehnt:
             befehle.driver_login(ctx, {**begin, **fremd})
@@ -552,6 +555,92 @@ def test_driver_login_begin_with_a_malformed_state_hash_fails_without_sending_it
     monkeypatch.setattr(ViCareCloudDriver, "login_begin", lambda self, params: {"state_hash": hash_})
     ergebnis = befehle.driver_login(ctx, {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER})
     assert ergebnis == Failed("login_fehlgeschlagen")
+
+
+IAM = "https://iam.viessmann-climatesolutions.com"
+AUTHORIZE = "/idp/v3/authorize"
+GUTER_STATE = "s" * 43
+GUTE_CHALLENGE = "c" * 43
+
+
+def _anmeldeadresse(basis: str = IAM + AUTHORIZE, nach: str = "", **ersetze) -> tuple[dict, str]:
+    """Ergebnis von login_begin mit einer Adresse nach dem Vertrag, einzelne Teile gezielt verfaelscht."""
+    abfrage = {"response_type": "code", "client_id": ANMELDE_PARAMETER["client_id"],
+               "redirect_uri": ANMELDE_PARAMETER["redirect_uri"], "scope": ANMELDE_PARAMETER["scope"],
+               "state": GUTER_STATE, "code_challenge": GUTE_CHALLENGE, "code_challenge_method": "S256"}
+    abfrage.update(ersetze)
+    state_hash = hashlib.sha256(GUTER_STATE.encode()).hexdigest()
+    return {"state_hash": state_hash, "authorize_url": f"{basis}?{urlencode(abfrage)}{nach}"}, abfrage["state"]
+
+
+def _begin_mit(monkeypatch, ctx, ergebnis):
+    monkeypatch.setattr(ViCareCloudDriver, "login_begin", lambda self, params: ergebnis)
+    return befehle.driver_login(ctx, {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER})
+
+
+def test_driver_login_begin_passes_an_address_that_matches_the_list(vicare_kontext, monkeypatch):
+    ctx, server, clock = vicare_kontext
+    monkeypatch.delenv("SHG_TEST_ENDPOINTS")  # die echte Adresse des Herstellers, nicht die des Fake-Servers
+    ergebnis, _ = _anmeldeadresse()
+    assert _begin_mit(monkeypatch, ctx, ergebnis) == Done(ergebnis)
+
+
+def _ohne(name: str) -> tuple[dict, str]:
+    ergebnis, state = _anmeldeadresse()
+    teile = [t for t in ergebnis["authorize_url"].split("&") if not t.split("?")[-1].startswith(name + "=")]
+    return {**ergebnis, "authorize_url": "&".join(teile)}, state
+
+
+def _verstoesse():
+    yield "http", _anmeldeadresse("http://iam.viessmann-climatesolutions.com" + AUTHORIZE)
+    yield "fremder_host", _anmeldeadresse("https://evil.test" + AUTHORIZE)
+    yield "host_als_praefix", _anmeldeadresse("https://iam.viessmann-climatesolutions.com.evil.test" + AUTHORIZE)
+    yield "userinfo", _anmeldeadresse("https://nutzer@iam.viessmann-climatesolutions.com" + AUTHORIZE)
+    yield "port", _anmeldeadresse("https://iam.viessmann-climatesolutions.com:8443" + AUTHORIZE)
+    yield "anderer_pfad", _anmeldeadresse(IAM + "/idp/v3/token")
+    yield "pfad_mit_anhang", _anmeldeadresse(IAM + AUTHORIZE + "/x")
+    yield "fragment", _anmeldeadresse(nach="#frag")
+    yield "doppelter_parameter", _anmeldeadresse(nach="&scope=" + "IoT+User+offline_access")
+    yield "zusaetzlicher_parameter", _anmeldeadresse(nach="&prompt=none")
+    yield "fehlender_parameter", _ohne("state")
+    yield "falsche_client_id", _anmeldeadresse(client_id="fremdefremdefremde")
+    yield "falsche_redirect_uri", _anmeldeadresse(redirect_uri="https://evil.test/oauth/callback")
+    yield "falscher_scope", _anmeldeadresse(scope="IoT admin")
+    yield "challenge_42", _anmeldeadresse(code_challenge="c" * 42)
+    yield "challenge_44", _anmeldeadresse(code_challenge="c" * 44)
+    yield "methode_plain", _anmeldeadresse(code_challenge_method="plain")
+    yield "response_type_token", _anmeldeadresse(response_type="token")
+    ergebnis, state = _anmeldeadresse()
+    yield "state_hash_passt_nicht", ({**ergebnis, "state_hash": "0" * 64}, state)
+    for name, falsch in (("state_42", "s" * 42), ("state_44", "s" * 44), ("state_unerlaubtes_zeichen", "s" * 42 + "+")):
+        adresse, _ = _anmeldeadresse(state=falsch)
+        yield name, ({**adresse, "state_hash": hashlib.sha256(falsch.encode()).hexdigest()}, falsch)  # Hash passt: nur die Form ist falsch
+    yield "zu_lang", _anmeldeadresse(state="x" * 2100)
+    yield "kein_text", ({"state_hash": ergebnis["state_hash"], "authorize_url": 7}, state)
+    yield "fehlt", ({"state_hash": ergebnis["state_hash"]}, state)
+
+
+@pytest.mark.parametrize("ergebnis,state", [pytest.param(e, s, id=name) for name, (e, s) in _verstoesse()])
+def test_driver_login_begin_with_an_address_off_the_list_fails_without_the_address_in_any_log(
+        vicare_kontext, monkeypatch, caplog, ergebnis, state):
+    ctx, server, clock = vicare_kontext
+    monkeypatch.delenv("SHG_TEST_ENDPOINTS")
+    with caplog.at_level(logging.DEBUG):
+        assert _begin_mit(monkeypatch, ctx, ergebnis) == Failed("login_fehlgeschlagen")
+    adresse = ergebnis.get("authorize_url")
+    assert "abgelehnt" in caplog.text
+    if isinstance(adresse, str):
+        assert adresse not in caplog.text and state not in caplog.text and "code_challenge" not in caplog.text
+
+
+def test_driver_login_begin_allows_http_only_for_the_test_endpoint(vicare_kontext, monkeypatch):
+    ctx, server, clock = vicare_kontext
+    basis = os.environ["SHG_VICARE_IAM_BASE"]
+    assert basis.startswith("http://")
+    ergebnis, _ = _anmeldeadresse(basis + AUTHORIZE)
+    assert _begin_mit(monkeypatch, ctx, ergebnis) == Done(ergebnis)
+    monkeypatch.delenv("SHG_TEST_ENDPOINTS")
+    assert _begin_mit(monkeypatch, ctx, ergebnis) == Failed("login_fehlgeschlagen")
 
 
 def test_driver_login_finish_with_a_wrong_code_or_without_an_open_login_is_refused(vicare_kontext):
