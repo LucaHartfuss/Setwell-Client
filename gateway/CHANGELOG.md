@@ -9,6 +9,25 @@
   gilt als beendet, sonst bleibt die bisherige Anmeldung (`anlage_nicht_erreichbar`). Vor Abschluss der Einrichtung (noch keine
   Anlage in der lokalen Konfiguration) ersetzt ein Konto die ungebundene Anmeldung frei, wenn es jede Anlage sieht, die das
   bisherige Konto sieht (dasselbe Konto, erneut angemeldet); ein Konto mit anderen Anlagen bleibt `fremdes_konto`.
+- Die Geräteseite antwortet nur noch im eigenen Hotspot: ein Absender im Heimnetz bekommt keine Antwort (die Verbindung
+  wird ohne Antwort geschlossen). Die Passwort-Anmeldung (`/anmelden`), die Startseite mit Link und QR-Code zur Anmeldung
+  beim Hersteller, `/healthz` auf Port 80 und der Seitenanteil von `SHG_DIAG_HOSTNAMES` entfallen (der Gesundheitsserver
+  auf 8081 behält ihn); Status, Übernahmemaske und WLAN-Wahl bleiben im Hotspot.
+
+- Gespeichertes WLAN löschen: Die WLAN-Seite im offenen Hotspot hat einen Knopf „Gespeichertes WLAN löschen“ (mit
+  Rückfrage, Sitzung, Origin und Token). Die Seite ruft den Host nur, wenn der Client im DHCP-Bereich des Hotspots liegt
+  und der Host den offenen Hotspot meldet. Der Host lässt das Löschen nur bei offenem Hotspot zu (unabhängige Prüfung);
+  die Prüfung des Absenders im DHCP-Bereich ist nur eine Plausibilitätsprüfung gegen Fehler im Container, denn der
+  Absender kommt vom Container. Das Löschen wirkt wie ein WLAN-Ausfall, Regelung und Grenzen bleiben unberührt. Bei einem
+  übernommenen Gerät bleibt das Einrichtungs-WLAN nur bis 30 Minuten nach dem Start offen; danach ist das Gerät nicht
+  mit dem Server verbunden (offline), bis es kurz vom Strom getrennt und neu gestartet wird. Die Texte der Seite sagen
+  das vor und nach dem Löschen. Ein nicht übernommenes Gerät behält den offenen Hotspot.
+- Geräteseite im Hotspot: Das Captive-Fenster von Android und iOS ruft die Seite als fremde Seite (`Sec-Fetch-Site:
+  cross-site`) ab; das Laden der Seite per GET im offenen Hotspot gilt deshalb nicht mehr als Fremdaufruf (nur als
+  Navigation, nur im Hotspot; jedes Absenden behält Token und Origin-Prüfung).
+- Die WLAN-Seite fragt den Host höchstens alle 10 s nach einem neuen Scan (Zwischenspeicher, ein Scan zugleich); ein
+  Verbindungsversuch verwirft ihn, das Absenden nutzt ihn nie.
+- Die WLAN-Seite erklärt, warum der Browser sie als „nicht sicher“ (http) melden kann.
 - Eine Kälteschutz-Auslösung ohne Eingriff übersteht einen Neustart des Gateways, bis der Gerätekern die Meldung an den
   Server gesendet hat (nicht nur bis zur Übergabe an den Gerätekern, etwa nach einem Stromausfall während der
   Auslösung): Der Eintrag wird erst nach dem Versand gestrichen. Nach einem Neustart zwischen Versand und Streichen
@@ -18,7 +37,7 @@
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
   braucht (Gesamtfrist ab Beginn; das Schließen des Hotspots zählt mit, wird aber nicht gekürzt); danach gilt „Netz nicht
   gefunden“, die Altprofile kommen zurück.
-- Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
+- Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
