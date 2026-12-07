@@ -64,3 +64,62 @@ def test_zweites_oeffnen_fuegt_das_geraet_nicht_doppelt_ein():
     bus.publish(ANFRAGE, {"time": 120})
     assert _geraete(bus) == [THERMOSTAT]
     assert z2m.permit_join_requests == [120, 120]
+
+
+STECKER = "0x00124b00000000a1"
+FUEHLER = "0x00124b0000000001"
+
+
+def _stecker_kopplung(abstand: float = 0.0):
+    bus = FakeBus()
+    zeilen: list[str] = []
+    z2m = fake_z2m.FakeZigbee2Mqtt(bus, log=zeilen.append, beitritt_abstand=abstand)
+    z2m.add_stecker_nach_kopplung(STECKER)
+    z2m.add_sensor_nach_kopplung(FUEHLER, temperature=20.0, battery=90)
+    z2m.add_thermostat_nach_kopplung(THERMOSTAT, occupied_heating_setpoint=20.0)
+    return bus, z2m, zeilen
+
+
+def test_stecker_tritt_als_erstes_geraet_bei_dann_fuehler_dann_w100():
+    bus, z2m, zeilen = _stecker_kopplung()
+    assert _geraete(bus) == []
+    bus.publish(ANFRAGE, {"time": 120})
+    assert _geraete(bus) == [STECKER, FUEHLER, THERMOSTAT]
+    assert [z for z in zeilen if "beigetreten" in z] == [
+        f"Geraet {ieee} ist beigetreten" for ieee in (STECKER, FUEHLER, THERMOSTAT)]
+    assert z2m.kennt(STECKER) and z2m.kennt(FUEHLER)
+
+
+def test_beitritte_mit_abstand_werden_nach_stufen_verzoegert(monkeypatch):
+    bus, z2m, _ = _stecker_kopplung(abstand=15.0)
+    geplant: list[float] = []
+    monkeypatch.setattr(z2m, "_spaeter", lambda sekunden, aufgabe: geplant.append(sekunden))
+    bus.publish(ANFRAGE, {"time": 120})
+    assert geplant == [15.0, 30.0]
+    assert _geraete(bus) == [STECKER]  # sofort nur der Stecker; Fuehler und W100 sind geplant
+
+
+def test_stecker_ist_ein_router_ohne_temperatur_und_mit_schaltfunktion():
+    from smartheat_gateway.zigbee import ZigbeeMirror
+    bus, _, _ = _stecker_kopplung()
+    bus.publish(ANFRAGE, {"time": 120})
+    eintrag = [d for d in [b for t, b in bus.decoded() if t == "zigbee2mqtt/bridge/devices"][-1]
+               if d["ieee_address"] == STECKER][0]
+    assert eintrag["type"] == "Router"
+    assert (eintrag["definition"]["model"], eintrag["definition"]["vendor"]) == ("S60ZBTPF", "SONOFF")
+    namen = {e.get("name") for e in eintrag["definition"]["exposes"]}
+    assert {"power", "voltage", "current", "energy", "power_on_behavior"} <= namen
+    assert not namen & {"temperature", "local_temperature", "occupied_heating_setpoint"}
+    schalter = [e for e in eintrag["definition"]["exposes"] if e["type"] == "switch"][0]
+    assert schalter["features"][0]["name"] == "state" and schalter["features"][0]["access"] == 7
+    spiegel = ZigbeeMirror(bus, lambda: 0.0)
+    spiegel.start()
+    assert {d.ieee: d.art for d in spiegel.devices()}[STECKER] == "sonstig"
+
+
+def test_jede_set_nachricht_steht_im_log():
+    bus = FakeBus()
+    zeilen: list[str] = []
+    fake_z2m.FakeZigbee2Mqtt(bus, log=zeilen.append)
+    bus.publish(f"zigbee2mqtt/{STECKER}/set", {"state": "ON"})
+    assert zeilen == [f"set an {STECKER}: {{'state': 'ON'}}"]
