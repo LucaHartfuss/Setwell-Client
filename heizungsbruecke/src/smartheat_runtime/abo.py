@@ -106,6 +106,13 @@ def finish_grace(rt: Runtime, *, always_restore: bool, final_notice: bool) -> bo
     return True
 
 
+def lesebetrieb_zugelassen(rt: Runtime) -> bool:
+    """Ob das Fristende in den Lesebetrieb fuehrt: der Host hat ihn zugelassen und der Anlass ist das Abo. Die kritische
+    Mindestversion bleibt Ruhe mit Rueckstellung der urspruenglichen Werte (`finish_grace`), auch beim Start mit
+    gemerktem Ende."""
+    return rt.lesebetrieb_moeglich and not entitlement.ist_kritisch(rt.config.entitlement_path)
+
+
 def lesebetrieb_beginnen(rt: Runtime) -> bool:
     """Fristende (im Lauf oder beim Start) eines Kreises, dem der Host den Lesebetrieb zugelassen hat
     (`rt.lesebetrieb_moeglich`: Schreibsperre, gehuellter Treiber): statt in den Ruhezustand zu gehen liest und meldet er
@@ -117,24 +124,31 @@ def lesebetrieb_beginnen(rt: Runtime) -> bool:
     nicht zugelassen ist: der Aufrufer versucht es im naechsten Check erneut bzw. geht in den Ruhezustand."""
     if rt.lesebetrieb:
         return True
-    if not rt.lesebetrieb_moeglich:
+    if not lesebetrieb_zugelassen(rt):
         return False
-    rt.override.nur_lesen()
+    # erst das Ende festhalten, dann den Null-Override setzen: scheitert das Speichern, bleibt die Regelung wie sie war
     if not ende_festhalten(rt, ohne_schreiben=not rt.store.state.hat_geschrieben):
         return False
+    rt.override.nur_lesen()
     rt.lesebetrieb = True
     logger.warning("Abo-inaktiv-Frist abgelaufen - der Kreis liest und meldet weiter, schreibt aber nicht (Lesebetrieb).")
     return True
 
 
 def lesebetrieb_fortsetzen(rt: Runtime, now: datetime) -> bool:
-    """Start mit schon gespeichertem Ende (entitlement.ist_beendet): der zugelassene Kreis (`rt.lesebetrieb_moeglich`)
+    """Start mit schon gespeichertem Ende (entitlement.ist_beendet): der zugelassene Kreis (`lesebetrieb_zugelassen`)
     laeuft im Abo-inaktiv-Modus weiter, ohne zu schreiben. False (Ruhezustand wie ohne Sperre), wenn der Lesebetrieb nicht
-    zugelassen ist oder der Beginn der Frist fehlt (der Modus braucht ihn)."""
-    if not rt.lesebetrieb_moeglich:
+    zugelassen ist, das Ende schon aus der Ruhe abgewickelt wurde (`abo_finished`: die Werte sind zurueckgegeben, ein
+    Lesebetrieb ohne laufenden lokalen Check waere nur ein halber Betrieb) oder der Beginn der Frist fehlt (der Modus
+    braucht ihn; bei unsicherer Uhr und ohne gespeicherten Beginn geht der Kreis in die Ruhe)."""
+    if not lesebetrieb_zugelassen(rt):
+        return False
+    if rt.store.state.abo_finished:
         return False
     enter_inactive(rt, now)
     if rt.store.state.abo_inactive_since is None:
+        logger.warning("Lesebetrieb nach dem Ende nicht fortgesetzt: der Beginn der Frist fehlt und die Uhr ist unsicher - "
+                       "der Kreis bleibt im Ruhezustand.")
         return False
     rt.override.nur_lesen()
     rt.lesebetrieb = True
@@ -233,7 +247,7 @@ def check_grace_end(rt: Runtime) -> None:
         logger.warning("Abo wieder aktiv, Neustart im Normalbetrieb")
         rt.neustart()
         return
-    if rt.lesebetrieb_moeglich:
+    if lesebetrieb_zugelassen(rt):
         lesebetrieb_beginnen(rt)  # scheitert das Speichern des Endes, versucht es der naechste Check erneut
         return
     if finish_grace(rt, always_restore=True, final_notice=True):

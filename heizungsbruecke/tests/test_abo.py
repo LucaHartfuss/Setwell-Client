@@ -13,7 +13,7 @@ from heizungsbruecke.ha_binding import HaPlantBinding
 from heizungsbruecke.ha_sinks import HaNotifySink
 from heizungsbruecke.version import ADDON_VERSION
 from smartheat_core.levers import LEVER_SETS
-from smartheat_core.pipeline import LeverPipeline
+from smartheat_core.pipeline import LeverPipeline, NurLesenBinding
 from smartheat_core.safety import LocalSafety
 from smartheat_runtime import abo, entitlement
 from smartheat_runtime.backup_store import load_backup
@@ -437,6 +437,102 @@ def test_kritisch_nach_tag_31_stellt_die_ursprungswerte_wieder_her_und_beendet_o
     assert rt.ha_api.set_number_value.call_count > 0  # dieselbe Rueckstellung wie beim Abo-Ende
     assert rt.idle is True
     rt.ha_api.send_notification.assert_not_called()  # weder "Abo beendet" noch eine Abo-Meldung
+
+
+def test_kritisch_nach_tag_31_geht_auch_bei_zugelassenem_lesebetrieb_in_die_ruhe(make_store, tmp_path, monkeypatch):
+    """Die kritische Mindestversion bleibt Ruhe mit Rueckstellung: der Lesebetrieb ist nur fuer das Abo-Ende da."""
+    rt = _kritisch_abgelaufen(tmp_path, make_store, monkeypatch, tage=31)
+    rt.lesebetrieb_moeglich = True
+
+    abo.check_grace_end(rt)
+
+    assert rt.lesebetrieb is False and rt.idle is True
+    assert rt.store.state.abo_finished is True and entitlement.ist_beendet(rt.config.entitlement_path)
+    assert not entitlement.ohne_schreiben(rt.config.entitlement_path)
+    assert rt.ha_api.set_number_value.call_count > 0
+
+
+def test_kritisch_mit_gemerktem_ende_setzt_den_lesebetrieb_beim_start_nicht_fort(make_store, tmp_path, monkeypatch):
+    rt = _kritisch_abgelaufen(tmp_path, make_store, monkeypatch, tage=31)
+    entitlement.mark_beendet(rt.config.entitlement_path)
+    rt.store.update(abo_inactive_since=None)
+    rt.lesebetrieb_moeglich = True
+
+    assert abo.lesebetrieb_fortsetzen(rt, ABO_NOW) is False
+    assert rt.lesebetrieb is False
+
+
+def _lesebetrieb_runtime(tmp_path, make_store):
+    rt = _runtime(tmp_path, make_store())
+    rt.lesebetrieb_moeglich = True
+    return rt
+
+
+def _ist_nur_lesen(rt) -> bool:
+    return isinstance(rt.override.binding, NurLesenBinding)
+
+
+def test_scheitert_das_speichern_des_endes_bleibt_die_regelung_unveraendert_und_es_warnt(
+        make_store, tmp_path, monkeypatch, caplog):
+    """Erst das Ende festhalten, dann den Null-Override: ein Fehler beim Speichern laesst keinen halben Lesebetrieb zurueck."""
+    rt = _lesebetrieb_runtime(tmp_path, make_store)
+
+    def kaputt(path, **optionen):
+        raise OSError("Datentraeger kaputt")
+
+    monkeypatch.setattr(entitlement, "mark_beendet", kaputt)
+    with caplog.at_level(logging.WARNING):
+        assert abo.lesebetrieb_beginnen(rt) is False
+
+    assert rt.lesebetrieb is False and not _ist_nur_lesen(rt)
+    assert any(r.levelno == logging.WARNING and "nicht gespeichert" in r.getMessage() for r in caplog.records)
+
+
+def test_lesebetrieb_beginnen_haelt_das_ende_fest_und_schaltet_auf_nur_lesen(make_store, tmp_path):
+    rt = _lesebetrieb_runtime(tmp_path, make_store)
+
+    assert abo.lesebetrieb_beginnen(rt) is True
+
+    assert rt.lesebetrieb is True and _ist_nur_lesen(rt)
+    assert entitlement.ist_beendet(rt.config.entitlement_path)
+
+
+def test_ende_aus_der_ruhe_mit_schreiben_setzt_den_lesebetrieb_beim_neustart_unter_sperre_nicht_fort(
+        make_store, tmp_path):
+    """abo_finished: das Ende ist abgewickelt und die Werte sind zurueckgegeben; ein Lesebetrieb ohne laufenden lokalen
+    Check waere ein halber Betrieb. Ruhe wie ohne Sperre."""
+    rt = _lesebetrieb_runtime(tmp_path, make_store)
+    entitlement.mark_inactive(rt.config.entitlement_path, ABO_NOW - timedelta(days=31))
+    entitlement.mark_beendet(rt.config.entitlement_path)
+    rt.store.update(abo_finished=True)
+
+    assert abo.lesebetrieb_fortsetzen(rt, ABO_NOW) is False
+
+    assert rt.lesebetrieb is False and not _ist_nur_lesen(rt)
+
+
+def test_lesebetrieb_fortsetzen_ohne_gespeicherten_beginn_bei_unsicherer_uhr_geht_in_die_ruhe_und_warnt(
+        make_store, tmp_path, caplog):
+    rt = _lesebetrieb_runtime(tmp_path, make_store)
+    entitlement.mark_beendet(rt.config.entitlement_path)  # Ende gemerkt, aber kein Beginn der Frist
+    _ohne_uhr(rt)
+
+    with caplog.at_level(logging.WARNING):
+        assert abo.lesebetrieb_fortsetzen(rt, ABO_NOW) is False
+
+    assert rt.lesebetrieb is False and not _ist_nur_lesen(rt)
+    assert any(r.levelno == logging.WARNING and "Beginn der Frist fehlt" in r.getMessage() for r in caplog.records)
+
+
+def test_lesebetrieb_fortsetzen_mit_gespeichertem_beginn_laeuft_ohne_zu_schreiben(make_store, tmp_path):
+    rt = _lesebetrieb_runtime(tmp_path, make_store)
+    entitlement.mark_inactive(rt.config.entitlement_path, ABO_NOW - timedelta(days=40))
+    entitlement.mark_beendet(rt.config.entitlement_path)
+    _ohne_uhr(rt)
+
+    assert abo.lesebetrieb_fortsetzen(rt, ABO_NOW) is True
+
+    assert rt.lesebetrieb is True and _ist_nur_lesen(rt)
 
 
 def test_kritisch_vor_tag_30_beendet_nichts(make_store, tmp_path, monkeypatch):

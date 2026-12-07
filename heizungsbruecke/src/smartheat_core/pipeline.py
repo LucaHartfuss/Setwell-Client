@@ -601,6 +601,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(lever)
+            self._vor_dem_schreiben()
             before = self._binding.physical_writes
             try:
                 self._binding.write(lever, target)
@@ -625,6 +626,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(members[0])
+            self._vor_dem_schreiben()
             before = self._binding.physical_writes
             group_write = getattr(self._binding, "write_group", None)
             try:
@@ -804,16 +806,23 @@ class LeverPipeline:
                 logger.exception("Hinweis zum Tageslimit fehlgeschlagen")
         raise WriteBudgetExhausted(lever, limit)
 
+    def _vor_dem_schreiben(self) -> None:
+        """Merkt `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
+        mitten darin, fehlt der Merker nicht (ein Lesebetrieb gaebe die Werte sonst nicht zurueck; lieber spaeter unnoetig
+        zurueckschreiben als einen Hebel stehen lassen). Best effort: ein Speicherfehler haelt den Stand im Speicher und
+        warnt, der Schreibvorgang geht trotzdem hinaus."""
+        if self._store.state.hat_geschrieben or isinstance(self._binding, NurLesenBinding):
+            return  # im Lesebetrieb geht nichts hinaus
+        try:
+            self._store.update(hat_geschrieben=True)
+        except Exception as error:
+            logger.warning("Merker hat_geschrieben nicht gespeichert (%s), gilt bis zum Neustart", type(error).__name__)
+
     def _count_physical(self, count: int) -> None:
         """Zaehlt erfolgreiche physische Schreibvorgaenge (Tagesbudget, Lebensdauer). Best effort: ein Speicherfehler
         haelt den Stand im Speicher (StateStore.update aendert vor dem Schreiben)."""
         if count <= 0:
             return
-        if not self._store.state.hat_geschrieben:
-            try:
-                self._store.update(hat_geschrieben=True)
-            except Exception as error:
-                logger.debug("Merker hat_geschrieben nicht gespeichert (%s), gilt bis zum Neustart", type(error).__name__)
         with self._store.transaktion():
             total = self._zaehlen(count)
         self._hinweis_lebensdauer(total)
@@ -883,6 +892,7 @@ class LeverPipeline:
                     raise DeviceWriteError(lever, self._binding.ref(lever), error) from error
                 if not prepared:
                     self._check_daily_budget(lever)
+            self._vor_dem_schreiben()
             before = self._binding.physical_writes
             try:
                 switched = self._binding.prepare()
@@ -1038,6 +1048,7 @@ class LeverPipeline:
             )
 
     def _restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float]) -> None:
+        self._vor_dem_schreiben()
         before = self._binding.physical_writes
         try:
             self._binding.restore_aux(values, levers=levers)

@@ -1,6 +1,8 @@
 """Hebel-Pipeline im Lesebetrieb ohne Abo (`nur_lesen`): zweite Barriere neben der Treiber-Huelle des Gateways. Danach
 erreicht kein Schreibaufruf mehr die Bindung, gelesen wird wie sonst."""
 import dataclasses
+import json
+import logging
 
 from bindung_beispiele import VIESSMANN_VICARE_BINDING, WEISHAUPT_MODBUS
 
@@ -9,6 +11,7 @@ from smartheat_core import write_budget
 from smartheat_core.pipeline import LeverPipeline
 from smartheat_core.safety import resolve_local_safety
 from smartheat_runtime.roles import ChannelManifest
+from smartheat_runtime.state import StorageError
 
 MANIFEST = ChannelManifest(refs={
     "curve_current": "number.slope", "level_current": "number.shift", "shift_current": "number.normal",
@@ -122,3 +125,46 @@ def test_the_read_only_mode_is_idempotent(make_store, clock):
     erste = pipeline.binding
     pipeline.nur_lesen()
     assert pipeline.binding is erste
+
+
+class HaMitMerker(Ha):
+    """Haelt fest, was backup.json im Augenblick des physischen Schreibens ueber `hat_geschrieben` sagt."""
+
+    def __init__(self, states, pfad):
+        super().__init__(states)
+        self.pfad = pfad
+        self.merker_beim_schreiben = []
+
+    def set_number_value(self, entity_id, value):
+        gespeichert = json.loads(self.pfad.read_text()).get("hat_geschrieben") if self.pfad.exists() else None
+        self.merker_beim_schreiben.append(gespeichert)
+        super().set_number_value(entity_id, value)
+
+
+def test_the_written_marker_is_saved_before_the_first_physical_write(make_store, clock, tmp_path):
+    """Stirbt der Prozess mitten im ersten Schreiben, darf der Merker nicht fehlen: ein spaeter Lesebetrieb gaebe sonst
+    die Werte nicht zurueck (lieber unnoetig zurueckschreiben als einen Hebel stehen lassen)."""
+    ha = HaMitMerker({"number.slope": 1.0, "number.shift": 0.0, "number.normal": 20.0}, tmp_path / "backup.json")
+    pipeline = LeverPipeline(make_store(), HaPlantBinding(ha, MANIFEST, VIESSMANN), SAFETY, clock=clock)
+    clock.advance(VIESSMANN.settle_seconds + 1)
+    pipeline.apply_server_values({"curve": 1.2, "level": -2.0, "room_setpoint": 20.0})
+    assert ha.merker_beim_schreiben and all(wert is True for wert in ha.merker_beim_schreiben)
+
+
+def test_a_failing_save_of_the_written_marker_warns_and_the_write_still_happens(make_store, clock, monkeypatch, caplog):
+    store = make_store()
+    echte_update = store.update
+
+    def update(**aenderungen):
+        echte_update(**aenderungen)
+        if "hat_geschrieben" in aenderungen:
+            raise StorageError("Datentraeger kaputt")
+
+    monkeypatch.setattr(store, "update", update)
+    ha = Ha({"number.slope": 1.0, "number.shift": 0.0, "number.normal": 20.0})
+    pipeline = LeverPipeline(store, HaPlantBinding(ha, MANIFEST, VIESSMANN), SAFETY, clock=clock)
+    clock.advance(VIESSMANN.settle_seconds + 1)
+    with caplog.at_level(logging.WARNING):
+        pipeline.apply_server_values({"curve": 1.2, "level": -2.0, "room_setpoint": 20.0})
+    assert ha.writes and store.state.hat_geschrieben
+    assert any(r.levelno == logging.WARNING and "hat_geschrieben" in r.getMessage() for r in caplog.records)
