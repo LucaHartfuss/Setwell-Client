@@ -168,3 +168,25 @@ def test_a_failing_save_of_the_written_marker_warns_and_the_write_still_happens(
         pipeline.apply_server_values({"curve": 1.2, "level": -2.0, "room_setpoint": 20.0})
     assert ha.writes and store.state.hat_geschrieben
     assert any(r.levelno == logging.WARNING and "hat_geschrieben" in r.getMessage() for r in caplog.records)
+
+
+def test_a_pipeline_whose_writes_are_swallowed_does_not_set_the_written_marker(make_store, clock):
+    """Verschluckt der Host jeden Schreibaufruf (gehuellter Treiber unter der Schreibsperre), ging nichts hinaus: der
+    Merker bleibt aus, sonst gaebe ein spaeterer Start ohne Sperre alte Ursprungswerte ueber Einstellungen des Kunden."""
+    ha = Ha({"number.slope": 1.0, "number.shift": 0.0, "number.normal": 20.0})
+    store = make_store()
+    pipeline = LeverPipeline(store, HaPlantBinding(ha, MANIFEST, VIESSMANN), SAFETY, clock=clock,
+                             schreibt_physisch=False)
+    clock.advance(VIESSMANN.settle_seconds + 1)
+    pipeline.apply_server_values({"curve": 1.2, "level": -2.0, "room_setpoint": 20.0})
+    assert ha.writes  # der Schreibversuch ging bis zur Bindung (im Gateway: der gehuellte Treiber)
+    assert not store.state.hat_geschrieben
+
+
+def test_a_pipeline_that_really_writes_sets_the_written_marker(make_store, clock):
+    ha = Ha({"number.slope": 1.0, "number.shift": 0.0, "number.normal": 20.0})
+    store = make_store()
+    pipeline = LeverPipeline(store, HaPlantBinding(ha, MANIFEST, VIESSMANN), SAFETY, clock=clock)
+    clock.advance(VIESSMANN.settle_seconds + 1)
+    pipeline.apply_server_values({"curve": 1.2, "level": -2.0, "room_setpoint": 20.0})
+    assert ha.writes and store.state.hat_geschrieben

@@ -81,8 +81,9 @@ class BridgeState:
     # noch nicht an der Soll-Quelle. Der Merker wird im selben Schritt wie das Ende gesetzt und erst nach dem erfolgreichen
     # Schreiben (oder wenn nichts zu schreiben ist) geloescht (soll_ende.py), auch ueber einen Neustart hinweg.
     soll_ende_offen: bool = False
-    # Die Laufzeit hat an dieser Anlage mindestens einmal physisch geschrieben (gezaehlt in `_count_physical`; ein
-    # gesperrter Treiber schreibt nie). Der Lesebetrieb ohne Abo merkt das Ende nur dann "ohne Schreiben", wenn es fehlt.
+    # Die Laufzeit hat an dieser Anlage mindestens einmal physisch geschrieben (gesetzt vor dem ersten Schreibvorgang der
+    # Pipeline; die Pipeline setzt ihn nicht, wenn der Host die Schreibaufrufe verschluckt, wie das Gateway unter der
+    # Schreibsperre). Der Lesebetrieb ohne Abo merkt das Ende nur dann "ohne Schreiben", wenn es fehlt.
     hat_geschrieben: bool = False
     # Beginn des laufenden Comfort-Boosts (ISO), fuer die Hoechstdauer; None ohne Boost.
     boost_since: str | None = None

@@ -147,6 +147,8 @@ class RestoreParts:
     binding: PlantBinding
     safety: LocalSafety
     plant_id: str
+    #: False, wenn der Host jeden Schreibaufruf an der Bindung verschluckt (Gateway unter der Schreibsperre).
+    schreibt_physisch: bool = True
 
 
 class Host(Protocol):
@@ -292,7 +294,8 @@ def _end_boosts(store, parts: RestoreParts | None, clock) -> bool:
         logger.error("Boost nicht zurueckgenommen: %s", GRUND_ANDERE_ANLAGE)
         return False
     try:
-        LeverPipeline(store, parts.binding, parts.safety, clock=clock).set_boosts(comfort=False, emergency=False)
+        LeverPipeline(store, parts.binding, parts.safety, clock=clock,
+                      schreibt_physisch=parts.schreibt_physisch).set_boosts(comfort=False, emergency=False)
     except Exception:
         logger.exception("Boost beim Konfigurationsfehler nicht zurueckgenommen")
         return False
@@ -338,7 +341,8 @@ def _sign_off(parts: RestoreParts | None, store, notifier, status, clock, retry_
     if andere_anlage:
         logger.error("Abmelden ohne Zuruecksetzen: %s", GRUND_ANDERE_ANLAGE)
     restorer = None if parts is None or andere_anlage else LeverPipeline(
-        store, parts.binding, parts.safety, clock=clock, server_originals=server_originals)
+        store, parts.binding, parts.safety, clock=clock, server_originals=server_originals,
+        schreibt_physisch=parts.schreibt_physisch)
     boosting = store.state.boost_active or store.state.emergency_boost_active
     restored = restorer is not None and restorer.restore_and_clear(always_restore=False)
     # Die Meldung zum Zuruecksetzen bleibt: nach dem Entfernen ist sie der einzige Hinweis, dass
@@ -968,6 +972,7 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
         override=LeverPipeline(
             store, loaded.binding, config.local_safety, clock=clock, notify=functools.partial(_hint, notifier),
             server_originals=host.ursprungswerte_server,
+            schreibt_physisch=not host.lesebetrieb_moeglich(loaded.binding),
         ),
         notifier=notifier, neustart=neustart, status=status, clock=clock, texts=host.texts,
         uhr_vertrauen=uhr.UhrVertrauen(host.uhr_antwort, clock=clock),

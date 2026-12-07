@@ -460,6 +460,26 @@ def test_reading_mode_after_the_end_does_not_survive_a_restart_with_an_unsure_cl
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 
+def test_a_swallowed_write_attempt_when_locked_does_not_set_the_written_marker(
+        world, gesperrt, schreibaufrufe, monkeypatch):
+    """Die Huelle schluckt jeden Schreibaufruf: auch ein Notfall-Boost unter der Sperre setzt den Merker nicht. Das Ende
+    des Abos wird "ohne Schreiben" gemerkt, der Start ohne Sperre schreibt keine alten Ursprungswerte zurueck."""
+    _frist_beginnt_vor(world, tage=29.9)
+    _einrichten(world, _pilot("inaktiv"))
+    _viertelstunden(world, 40, 19.5)  # Notbetrieb mit Notfall-Boost: die Pipeline versucht zu schreiben
+    assert world.status()["boost"] == "notfall"
+    assert not world.result.store.state.hat_geschrieben
+    _frist_beginnt_vor(world, tage=31)
+    world.start_runtime()
+    assert world.result.lesebetrieb and entitlement.ohne_schreiben(world.paths.entitlement(1))
+    assert schreibaufrufe == []
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    world.zeitdienst(False)
+    world.start_runtime()
+    assert world.result.reason == "abo_beendet"
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
 def test_reading_mode_after_writing_before_it_gives_the_values_back_at_a_restart_without_the_lock(
         world, gesperrt, schreibaufrufe, monkeypatch):
     """Hat die Laufzeit vor dem Lesebetrieb geschrieben (ein ungesperrter Stand lief zuerst), bleibt das normale

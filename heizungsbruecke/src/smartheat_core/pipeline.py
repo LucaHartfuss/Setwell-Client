@@ -128,8 +128,13 @@ class LeverPipeline:
         self, store, binding: PlantBinding, safety: LocalSafety, *, clock: Callable[[], float] = time.monotonic,
         notify: Callable[[str, str, Meldung], None] | None = None,
         server_originals: Callable[[], Mapping[str, object]] | None = None,
+        schreibt_physisch: bool = True,
     ) -> None:
         self._store = store
+        # False, wenn der Host jeden Schreibaufruf an der Bindung verschluckt (Gateway: gehuellter Treiber unter der
+        # Schreibsperre): dann geht nie ein Schreibvorgang hinaus und der Merker `hat_geschrieben` bleibt aus. Der Kern
+        # kennt den Host nicht, der Host reicht es herein.
+        self._schreibt_physisch = schreibt_physisch
         self._binding = binding
         self._description = binding.description
         self._safety = safety
@@ -810,9 +815,11 @@ class LeverPipeline:
         """Merkt `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
         mitten darin, fehlt der Merker nicht (ein Lesebetrieb gaebe die Werte sonst nicht zurueck; lieber spaeter unnoetig
         zurueckschreiben als einen Hebel stehen lassen). Best effort: ein Speicherfehler haelt den Stand im Speicher und
-        warnt, der Schreibvorgang geht trotzdem hinaus."""
-        if self._store.state.hat_geschrieben or isinstance(self._binding, NurLesenBinding):
-            return  # im Lesebetrieb geht nichts hinaus
+        warnt, der Schreibvorgang geht trotzdem hinaus. Verschluckt der Host die Aufrufe (`schreibt_physisch=False`),
+        bleibt der Merker aus."""
+        if (self._store.state.hat_geschrieben or not self._schreibt_physisch
+                or isinstance(self._binding, NurLesenBinding)):
+            return  # im Lesebetrieb oder bei verschluckten Schreibaufrufen geht nichts hinaus
         try:
             self._store.update(hat_geschrieben=True)
         except Exception as error:

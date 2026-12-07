@@ -179,7 +179,7 @@ class GatewayHost:
             logger.error("Abmelden ohne Zuruecksetzen: %s (%s)", lesbar(str(error)), type(error).__name__)
             return None
         self._activate(driver)
-        return RestoreParts(driver, safety, plant_id)
+        return RestoreParts(driver, safety, plant_id, schreibt_physisch=not betriebsart.lesebetrieb_moeglich(driver))
 
     def load(self) -> Loaded:
         try:
