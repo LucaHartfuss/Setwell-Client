@@ -280,7 +280,8 @@ def test_port_80_without_the_hotspot_mark_is_dropped_before_dnat_and_the_mark_is
     Docker die Verbindung weiterreicht. Die Hotspot-Tabelle markiert bei -310 (vorher): die Reihenfolge der zwei Tabellen
     folgt aus den Prioritaeten, nicht aus der Ladereihenfolge. Ohne geladene Hotspot-Tabelle setzt niemand die Marke: Port 80
     ist von aussen zu (Betrieb als Client im Kunden-WLAN, Heimnetz)."""
-    from test_firewall_hotspot import HOTSPOT, KOPF as HOTSPOT_KOPF, MARKE, _kette, _prioritaet
+    from test_firewall_hotspot import HOTSPOT, MARKE, _kette, _prioritaet
+    from test_firewall_hotspot import KOPF as HOTSPOT_KOPF
     for mit_pilot_ssh in (False, True):
         anweisungen = _vorrouting(_wirksame_datei(mit_pilot_ssh))
         assert anweisungen.index(HTTP_REGEL) < anweisungen.index("fib daddr type local return")

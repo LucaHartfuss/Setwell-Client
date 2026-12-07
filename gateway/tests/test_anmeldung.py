@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from smartheat_gateway.anmeldung import Sitzungen, passwort_eintrag, pruefe, werk_lesen
+from smartheat_gateway.anmeldung import Sitzungen, passwort_eintrag, werk_lesen
 
 SALZ = bytes(range(16))
 EINTRAG = passwort_eintrag("richtiges-Passwort", SALZ)  # einmal echt gerechnet; die Tests unten benutzen den Eintrag nur zum Gueltigsein
@@ -115,29 +115,17 @@ def test_ungebundene_sitzung_gilt_von_jeder_adresse(uhr):
 # --- die echte Pruefung ------------------------------------------------------------------------------------------
 
 
-def test_pruefe_mit_echtem_scrypt():
-    """Kein Fake: Parameter n=131072, r=8, p=1, Hash 32 Byte, Salz 16 Byte; richtig und falsch; unter 5 s Rechenzeit.
-    Gemessen wird die Rechenzeit des Prozesses, nicht die Wanduhr: parallele Testlaeufe auf derselben Maschine
-    verlaengern die Wanduhr, nicht den Aufwand von scrypt."""
+def test_passwort_eintrag_mit_echtem_scrypt():
+    """Kein Fake: Parameter n=131072, r=8, p=1, Hash 32 Byte, Salz 16 Byte, nachgerechnet mit hashlib; ein anderes
+    Passwort ergibt einen anderen Hash; unter 5 s Rechenzeit. Gemessen wird die Rechenzeit des Prozesses, nicht die
+    Wanduhr: parallele Testlaeufe auf derselben Maschine verlaengern die Wanduhr, nicht den Aufwand von scrypt."""
     beginn = time.process_time()
     eintrag = passwort_eintrag("abc DEF 123", SALZ)
-    assert pruefe(eintrag, "abc DEF 123") is True
-    assert pruefe(eintrag, "abc DEF 124") is False
-    assert pruefe(eintrag, "") is False
     assert time.process_time() - beginn < 5
     erwartet = hashlib.scrypt(b"abc DEF 123", salt=SALZ, n=131072, r=8, p=1, maxmem=268435456, dklen=32)
     assert eintrag == {"verfahren": "scrypt", "n": 131072, "r": 8, "p": 1, "salz": base64.b64encode(SALZ).decode(),
                        "hash": base64.b64encode(erwartet).decode()}
-
-
-@pytest.mark.parametrize("feld", ["salz", "hash"])
-def test_pruefe_nimmt_keinen_eintrag_mit_ungueltigem_base64(feld):
-    """Der Eintrag kommt aus werk_lesen und ist kanonisches Base64; ein anderer ist ein Fehler, kein stilles Verwerfen
-    von Zeichen."""
-    eintrag = passwort_eintrag("abc", SALZ)
-    eintrag[feld] += "\n"  # validate=False verwuerfe das Zeichen still
-    with pytest.raises(ValueError):
-        pruefe(eintrag, "abc")
+    assert passwort_eintrag("abc DEF 124", SALZ)["hash"] != eintrag["hash"]
 
 
 def test_das_salz_hat_16_byte():

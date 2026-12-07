@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeGuard
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 
@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 IAM_BASE = "https://iam.viessmann-climatesolutions.com"
 API_BASE = "https://api.viessmann-climatesolutions.com"
 TOKEN_PATH = "/idp/v3/token"
-AUTHORIZE_PATH = "/idp/v3/authorize"
 CALLBACK_PATH = "/oauth/callback"
 ERLAUBTE_SCOPES = ("IoT User offline_access",)  # fest im Geraet: ein kompromittierter Server kann keine Rechte ausweiten
 CLIENT_ID_FORM = re.compile(r"[A-Za-z0-9_.-]{8,128}")
@@ -171,19 +170,6 @@ class TokenStore:
             if body is None:
                 raise LoginRejected()
             self._save(self._with_tokens({"client_id": pending["client_id"]}, body))
-
-    def offene_anmeldung(self) -> str | None:
-        """Die Adresse des Herstellers zur offenen Anmeldung (mit Challenge und state), nur innerhalb von PENDING_SECONDS.
-        Enthaelt das Geheimnis des state: nur an die LAN-Seite hinter der Anmeldung geben, nie loggen oder melden."""
-        pending = self._load().get("pending")
-        if not self._offen(pending) or not isinstance(pending.get("state"), str) or not isinstance(pending.get("scope"), str):
-            return None
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(pending["verifier"].encode()).digest()).rstrip(b"=").decode()
-        query = urlencode({
-            "response_type": "code", "client_id": pending["client_id"], "redirect_uri": pending["redirect_uri"],
-            "scope": pending["scope"], "state": pending["state"],
-            "code_challenge": challenge, "code_challenge_method": "S256"})
-        return f"{iam_base()}{AUTHORIZE_PATH}?{query}"
 
     def _offen(self, pending: object) -> TypeGuard[dict]:
         return (isinstance(pending, dict) and all(isinstance(pending.get(k), str)

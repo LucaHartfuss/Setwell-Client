@@ -29,6 +29,12 @@ def store(tmp_path, base, wall=None, **extra):
     return oauth.TokenStore(tmp_path / "vicare.json", iam=base, **({"wall": wall} if wall else {}), **extra)
 
 
+def _offen(tmp_path) -> dict | None:
+    """Die offene Anmeldung, wie sie im Speicher des Geraets liegt (None: keine)."""
+    datei = tmp_path / "vicare.json"
+    return json.loads(datei.read_text()).get("pending") if datei.exists() else None
+
+
 def test_the_challenge_is_the_s256_hash_of_a_valid_verifier():
     verifier, challenge = oauth.new_pair()
     assert 43 <= len(verifier) <= 128
@@ -56,7 +62,7 @@ def test_the_code_exchange_sends_the_matching_verifier_client_and_redirect(fake,
 
     tokens = store(tmp_path, base, post=spy)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    challenge = _abfrage(tokens.offene_anmeldung() or "")["code_challenge"]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(_offen(tmp_path)["verifier"].encode()).digest()).rstrip(b"=").decode()
     tokens.anmeldung_abschliessen(GOOD_CODE)
     url, form = sent[0]
     assert url == base + "/idp/v3/token"
@@ -522,7 +528,7 @@ def test_without_an_https_portal_of_the_build_every_begin_is_refused(tmp_path, m
     tokens = store(tmp_path, "http://iam.test")
     with pytest.raises(oauth.LoginRejected):
         tokens.anmeldung_beginnen(GUTE_PARAMS)
-    assert tokens.offene_anmeldung() is None
+    assert _offen(tmp_path) is None
 
 
 def test_the_redirect_follows_the_portal_of_the_build_not_a_fixed_host(tmp_path, monkeypatch):
@@ -532,11 +538,6 @@ def test_the_redirect_follows_the_portal_of_the_build_not_a_fixed_host(tmp_path,
         tokens.anmeldung_beginnen(GUTE_PARAMS)
     labor = {**GUTE_PARAMS, "redirect_uri": "https://portal.labor.setwell.de/oauth/callback"}
     assert set(tokens.anmeldung_beginnen(labor)) == {"state_hash"}
-
-
-def _abfrage(url: str) -> dict:
-    from urllib.parse import parse_qs, urlsplit
-    return {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
 
 
 @pytest.mark.parametrize("aenderung", [
@@ -557,7 +558,7 @@ def test_foreign_host_scope_or_bad_client_id_is_refused_and_nothing_is_stored(tm
     tokens = store(tmp_path, "http://iam.test")
     with pytest.raises(oauth.LoginRejected):
         tokens.anmeldung_beginnen({**GUTE_PARAMS, **aenderung})
-    assert tokens.offene_anmeldung() is None
+    assert _offen(tmp_path) is None
     assert not (tmp_path / "vicare.json").exists()
 
 
@@ -568,54 +569,37 @@ def test_missing_parameters_are_refused(tmp_path):
             tokens.anmeldung_beginnen({k: v for k, v in GUTE_PARAMS.items() if k != fehlt})
 
 
-def test_begin_returns_only_the_hash_of_the_state_and_the_url_carries_challenge_and_state(tmp_path):
+def test_begin_returns_only_the_hash_of_the_state_and_keeps_the_secrets_in_the_device(tmp_path):
     tokens = store(tmp_path, "http://iam.test")
     ergebnis = tokens.anmeldung_beginnen(GUTE_PARAMS)
     assert set(ergebnis) == {"state_hash"} and re.fullmatch(wire.STATE_HASH_MUSTER, ergebnis["state_hash"])
-    url = tokens.offene_anmeldung()
-    assert url.startswith("http://iam.test/idp/v3/authorize?") or url.startswith(
-        "https://iam.viessmann-climatesolutions.com/idp/v3/authorize?")
-    abfrage = _abfrage(url)
-    assert abfrage["client_id"] == GUTE_PARAMS["client_id"] and abfrage["redirect_uri"] == PORTAL_REDIRECT
-    assert abfrage["scope"] == GUTE_PARAMS["scope"] and abfrage["response_type"] == "code"
-    assert abfrage["code_challenge_method"] == "S256"
-    assert hashlib.sha256(abfrage["state"].encode()).hexdigest() == ergebnis["state_hash"]
-    pending = json.loads((tmp_path / "vicare.json").read_text())["pending"]
-    assert abfrage["code_challenge"] == base64.urlsafe_b64encode(
-        hashlib.sha256(pending["verifier"].encode()).digest()).rstrip(b"=").decode()
+    pending = _offen(tmp_path)
+    assert pending["client_id"] == GUTE_PARAMS["client_id"] and pending["redirect_uri"] == PORTAL_REDIRECT
+    assert pending["scope"] == GUTE_PARAMS["scope"]
+    assert hashlib.sha256(pending["state"].encode()).hexdigest() == ergebnis["state_hash"]
     text = json.dumps(ergebnis)
-    assert pending["verifier"] not in text and abfrage["state"] not in text and abfrage["code_challenge"] not in text
-
-
-def test_the_authorize_address_follows_the_test_endpoint_only_with_the_flag(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHG_VICARE_IAM_BASE", "http://iam.test")
-    monkeypatch.setenv("SHG_TEST_ENDPOINTS", "1")
-    tokens = oauth.TokenStore(tmp_path / "vicare.json")
-    tokens.anmeldung_beginnen(GUTE_PARAMS)
-    assert tokens.offene_anmeldung().startswith("http://iam.test/idp/v3/authorize?")
-    monkeypatch.delenv("SHG_TEST_ENDPOINTS")
-    assert tokens.offene_anmeldung().startswith("https://iam.viessmann-climatesolutions.com/idp/v3/authorize?")
+    assert pending["verifier"] not in text and pending["state"] not in text
 
 
 def test_every_begin_makes_a_fresh_state_and_verifier(tmp_path):
     tokens = store(tmp_path, "http://iam.test")
     erster = tokens.anmeldung_beginnen(GUTE_PARAMS)["state_hash"]
-    url_1 = tokens.offene_anmeldung()
+    pending_1 = _offen(tmp_path)
     zweiter = tokens.anmeldung_beginnen(GUTE_PARAMS)["state_hash"]
-    url_2 = tokens.offene_anmeldung()
+    pending_2 = _offen(tmp_path)
     assert erster != zweiter
-    assert _abfrage(url_1)["state"] != _abfrage(url_2)["state"]
-    assert _abfrage(url_1)["code_challenge"] != _abfrage(url_2)["code_challenge"]
+    assert pending_1["state"] != pending_2["state"]
+    assert pending_1["verifier"] != pending_2["verifier"]
 
 
-def test_no_url_after_the_deadline(tmp_path):
+def test_the_open_login_counts_up_to_the_deadline_and_not_beyond(fake, tmp_path):
+    server, base = fake
     now = [1000.0]
-    tokens = store(tmp_path, "http://iam.test", wall=lambda: now[0])
+    tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     now[0] += oauth.PENDING_SECONDS
-    assert tokens.offene_anmeldung() is not None
-    now[0] += 1
-    assert tokens.offene_anmeldung() is None
+    assert tokens.anmeldung_abschliessen(GOOD_CODE) is None  # am Fristende gilt sie noch
+    assert tokens.logged_in()
 
 
 def test_finish_takes_redirect_and_client_from_the_open_login_and_exchanges_the_code(fake, tmp_path):
@@ -634,8 +618,7 @@ def test_finish_takes_redirect_and_client_from_the_open_login_and_exchanges_the_
     assert tokens.logged_in() and tokens.access_token()
     assert sent[0]["redirect_uri"] == PORTAL_REDIRECT and sent[0]["client_id"] == GUTE_PARAMS["client_id"]
     assert sent[0]["code_verifier"] == verifier and sent[0]["code"] == GOOD_CODE
-    assert "pending" not in json.loads((tmp_path / "vicare.json").read_text())
-    assert tokens.offene_anmeldung() is None
+    assert _offen(tmp_path) is None
 
 
 def test_finish_without_an_open_login_or_after_the_deadline_is_refused(fake, tmp_path):
@@ -657,7 +640,7 @@ def test_the_open_login_is_used_once_even_when_the_exchange_fails(fake, tmp_path
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.LoginRejected):
         tokens.anmeldung_abschliessen("falscher-code")
-    assert tokens.offene_anmeldung() is None
+    assert _offen(tmp_path) is None
     with pytest.raises(oauth.NotLoggedIn):
         tokens.anmeldung_abschliessen(GOOD_CODE)
 
@@ -670,7 +653,7 @@ def test_the_open_login_is_gone_also_when_the_iam_is_unreachable(tmp_path):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.TokenUnavailable):
         tokens.anmeldung_abschliessen(GOOD_CODE)
-    assert tokens.offene_anmeldung() is None
+    assert _offen(tmp_path) is None
 
 
 def test_a_failed_new_login_keeps_an_existing_one(fake, tmp_path):
@@ -685,13 +668,12 @@ def test_a_failed_new_login_keeps_an_existing_one(fake, tmp_path):
     assert tokens.logged_in() and tokens.access_token() == alt
 
 
-def test_state_verifier_and_url_never_reach_the_log(fake, tmp_path, caplog):
+def test_state_and_verifier_never_reach_the_log(fake, tmp_path, caplog):
     server, base = fake
     caplog.set_level(logging.DEBUG)
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    url = tokens.offene_anmeldung()
-    verifier = json.loads((tmp_path / "vicare.json").read_text())["pending"]["verifier"]
+    pending = _offen(tmp_path)
     with pytest.raises(oauth.LoginRejected):
         tokens.anmeldung_abschliessen("falscher-code")
-    assert _abfrage(url)["state"] not in caplog.text and verifier not in caplog.text and url not in caplog.text
+    assert pending["state"] not in caplog.text and pending["verifier"] not in caplog.text

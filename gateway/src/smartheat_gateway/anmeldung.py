@@ -6,7 +6,7 @@ mehr; der Beitritt zum Hotspot verlangt es (WPA2).
 geprueften Werte nach SHG_ROOT/host/werk.json (im Container `SHG_HOST_DIR/werk.json`, nur lesend). `werk_lesen` prueft
 sie mit eigenem Code noch einmal (die Paketgrenze des Host-Pakets verbietet den gemeinsamen Import) nach denselben
 Regeln wie `smartheat_host.werk`; ein gemeinsamer Fallliste-Test (host/tests/test_werk.py) haelt beide gleich. Ungueltig
-oder fehlend: keine Werte. `passwort_eintrag` und `pruefe` bleiben fuer die Bespiel-Station und die Tests des Werk-Formats."""
+oder fehlend: keine Werte. `passwort_eintrag` bleibt fuer die Bespiel-Station und die Tests des Werk-Formats."""
 import base64
 import binascii
 import hashlib
@@ -63,13 +63,6 @@ def passwort_eintrag(passwort: str, salz: bytes) -> dict:
         raise ValueError("Salz muss 16 Byte lang sein")
     return {"verfahren": "scrypt", "n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P, "salz": _b64(salz),
             "hash": _b64(_hash(passwort, salz))}
-
-
-def pruefe(eintrag: dict, passwort: str) -> bool:
-    """Passt `passwort` zum Feld `passwort` von werk.json? Vergleich in konstanter Zeit; die scrypt-Parameter sind fest
-    (nicht aus dem Eintrag), damit ein Eintrag den Speicherbedarf nicht bestimmt."""
-    erwartet = base64.b64decode(eintrag["hash"], validate=True)
-    return hmac.compare_digest(_hash(passwort, base64.b64decode(eintrag["salz"], validate=True)), erwartet)
 
 
 # --- werk.json (Spiegel von smartheat_host.werk) ---------------------------------------------------------------------
