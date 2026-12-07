@@ -102,6 +102,41 @@ def finish_grace(rt: Runtime, *, always_restore: bool, final_notice: bool) -> bo
     return True
 
 
+def lesebetrieb_beginnen(rt: Runtime) -> bool:
+    """Fristende (im Lauf oder beim Start) eines Kreises, dem der Host den Lesebetrieb zugelassen hat
+    (`rt.lesebetrieb_moeglich`: Schreibsperre, gehuellter Treiber): statt in den Ruhezustand zu gehen liest und meldet er
+    weiter (MQTT, lokaler Check, Raumwerte und Kennzeichen der Telemetrie), schreibt aber nie: die Pipeline schreibt
+    ueber den Null-Override, die Huelle des Treibers faengt jeden Rest ab. Das Ende wird dauerhaft gemerkt
+    (entitlement.mark_beendet), nicht aber `abo_finished` (es schaltete den lokalen Check ab); ein Neustart ohne Sperre
+    oder mit ungehuelltem Treiber findet das Ende und geht in den Ruhezustand. Es gibt keine Abschlussmeldung und kein
+    Zuruecksetzen (es wurde nie geschrieben). False, wenn das Ende nicht gespeichert werden konnte oder der Lesebetrieb
+    nicht zugelassen ist: der Aufrufer versucht es im naechsten Check erneut bzw. geht in den Ruhezustand."""
+    if rt.lesebetrieb:
+        return True
+    if not rt.lesebetrieb_moeglich:
+        return False
+    rt.override.nur_lesen()
+    if not ende_festhalten(rt):
+        return False
+    rt.lesebetrieb = True
+    logger.warning("Abo-inaktiv-Frist abgelaufen - der Kreis liest und meldet weiter, schreibt aber nicht (Lesebetrieb).")
+    return True
+
+
+def lesebetrieb_fortsetzen(rt: Runtime, now: datetime) -> bool:
+    """Start mit schon gespeichertem Ende (entitlement.ist_beendet): der zugelassene Kreis (`rt.lesebetrieb_moeglich`)
+    laeuft im Abo-inaktiv-Modus weiter, ohne zu schreiben. False (Ruhezustand wie ohne Sperre), wenn der Lesebetrieb nicht
+    zugelassen ist oder der Beginn der Frist fehlt (der Modus braucht ihn)."""
+    if not rt.lesebetrieb_moeglich:
+        return False
+    enter_inactive(rt, now)
+    if rt.store.state.abo_inactive_since is None:
+        return False
+    rt.override.nur_lesen()
+    rt.lesebetrieb = True
+    return True
+
+
 def ende_festhalten(rt: Runtime) -> bool:
     """Speichert das Ende dauerhaft (entitlement.mark_beendet), solange es noch nicht steht. True = gespeichert. Bei
     einem Fehler False und eine Warnung: der Aufrufer versucht es im naechsten Takt erneut, bis es gelingt."""
@@ -193,6 +228,9 @@ def check_grace_end(rt: Runtime) -> None:
         entitlement.clear(rt.config.entitlement_path)
         logger.warning("Abo wieder aktiv, Neustart im Normalbetrieb")
         rt.neustart()
+        return
+    if rt.lesebetrieb_moeglich:
+        lesebetrieb_beginnen(rt)  # scheitert das Speichern des Endes, versucht es der naechste Check erneut
         return
     if finish_grace(rt, always_restore=True, final_notice=True):
         report_restore(rt.notifier, ok=True)

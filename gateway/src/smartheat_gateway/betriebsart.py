@@ -87,6 +87,18 @@ def zustand_klemmen(zustand: str) -> str:
     return zustand
 
 
+def ist_gehuellt(treiber: object) -> bool:
+    """Der Treiber steckt in der Huelle: nur dann endet jedes Schreiben des Gateways im Nichts."""
+    return isinstance(treiber, GesperrterTreiber)
+
+
+def lesebetrieb_moeglich(treiber: object) -> bool:
+    """Darf der Kreis nach dem Ende des Abos weiter lesen und melden (Lesebetrieb ohne Abo)? Nur bei Sperre und nur
+    mit gehuelltem Treiber, beides aus dieser Datei und nie aus Dokument, Umgebung oder Server; sonst endet das Abo
+    wie ohne Sperre im Ruhezustand."""
+    return GESPERRT and ist_gehuellt(treiber)
+
+
 def huelle[T](treiber: T) -> T:
     """Der Treiber, wie ihn das Gateway verwendet: bei Sperre in der Huelle (sie gibt sich als der Treiber aus, alles
     Lesende reicht sie durch), sonst unveraendert."""

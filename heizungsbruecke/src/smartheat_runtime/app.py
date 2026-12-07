@@ -189,6 +189,12 @@ class Host(Protocol):
         """Konfiguration pruefen, Signale und Anlage vorbereiten; wirft StartFailure."""
         ...
 
+    def lesebetrieb_moeglich(self, binding: object) -> bool:
+        """Darf der Kreis nach dem Ende des Abos lesen und melden, ohne je zu schreiben? Nur, wenn der Host die
+        Schreibsperre kennt und `binding` (der Treiber des Kreises) nachweislich gehuellt ist; sonst Ruhezustand. Der Wert
+        kommt nie aus Dokument, Umgebung oder Server. Wirft nie."""
+        ...
+
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und die Soll-Quelle fuers Soll-Ende ohne laufende Regelung (Ruhezustand, Abmelden); nur
         lesend (legt keine Datei an). None, wenn kein Wunsch gemerkt ist oder die Quelle nicht schreibbar ist; wirft nie."""
@@ -957,6 +963,7 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
         ),
         notifier=notifier, neustart=neustart, status=status, clock=clock, texts=host.texts,
         uhr_vertrauen=uhr.UhrVertrauen(host.uhr_antwort, clock=clock),
+        lesebetrieb_moeglich=host.lesebetrieb_moeglich(loaded.binding),
     )
     # Abo-Status erst hier: Abschluss-Start und lokaler Modus brauchen Manifest und Clamps.
     # "unknown" (accounts-api nicht erreichbar) startet normal -- fail-open.
@@ -976,12 +983,14 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
     elif not ausser and entitlement.ist_beendet(config.entitlement_path):
         # Das Ende ist schon einmal abgewickelt: es gilt ohne Blick auf die Uhr, bis das Abo wieder aktiv ist (nur ACTIVE
         # hebt es auf, auch ein unbekannter Status nicht). Nur das erste Ende braucht eine vertrauenswuerdige Uhr
-        # (check_grace_end, unten).
-        return _finish_at_start(rt, clock, host.soll_ende)
+        # (check_grace_end, unten). Ein zugelassener Lesebetrieb (nur Schreibsperre, gehuellter Treiber) laeuft weiter.
+        if not abo.lesebetrieb_fortsetzen(rt, now):
+            return _finish_at_start(rt, clock, host.soll_ende)
     elif abo_status == entitlement.INACTIVE:
         inactive_since = entitlement.load_inactive_since(config.entitlement_path)
         if inactive_since is not None and rt.uhr_vertrauen() and entitlement.grace_expired(inactive_since, now):
-            return _finish_at_start(rt, clock, host.soll_ende)
+            if not abo.lesebetrieb_beginnen(rt):
+                return _finish_at_start(rt, clock, host.soll_ende)
         abo.enter_inactive(rt, now)
     if not ausser and abo_status != entitlement.INACTIVE and rt.store.state.soll_ende_offen:
         # ein Merker ohne Ende (Abo wieder aktiv, Kreis wieder in Betrieb) ist veraltet; bei inaktivem Abo steht das Ende

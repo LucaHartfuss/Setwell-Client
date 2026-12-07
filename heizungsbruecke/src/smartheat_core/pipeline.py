@@ -71,6 +71,32 @@ LIFETIME_KEY = "schreibzaehler"
 LIFETIME_STEP = 10000
 
 
+class NurLesenBinding:
+    """Zweite Barriere des Lesebetriebs ohne Abo: reicht alles Lesende an die Bindung durch, jeder Schreibaufruf tut
+    nichts (kein Aufruf, kein Zaehler). Sie sitzt hinter der Treiber-Huelle des Gateways und gilt auch, wenn die Huelle
+    fehlen sollte."""
+
+    def __init__(self, binding: PlantBinding) -> None:
+        self._binding = binding
+
+    def __getattr__(self, name: str):
+        if name == "_binding":  # nur bei halb gebautem Objekt (Kopieren): keine Endlosschleife
+            raise AttributeError(name)
+        return getattr(self._binding, name)
+
+    def write(self, lever: str, value: float) -> None:
+        return None
+
+    def write_group(self, values: Mapping[str, float]) -> None:
+        return None
+
+    def prepare(self) -> bool:
+        return False  # nichts umgestellt
+
+    def restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float] | None = None) -> None:
+        return None
+
+
 class WriteBudgetExhausted(Exception):
     """Das Tagesbudget der physischen Schreibvorgaenge (BindingDescription.daily_write_limit) ist erreicht."""
 
@@ -139,6 +165,12 @@ class LeverPipeline:
     @property
     def binding(self) -> PlantBinding:
         return self._binding
+
+    def nur_lesen(self) -> None:
+        """Ab jetzt erreicht kein Schreibaufruf mehr die Bindung (`NurLesenBinding`); nicht umkehrbar, der Neustart
+        baut die Pipeline neu."""
+        if not isinstance(self._binding, NurLesenBinding):
+            self._binding = NurLesenBinding(self._binding)  # type: ignore[assignment]
 
     def settled(self, lever: str) -> bool:
         """True, wenn ein Read dieses Hebels nicht mehr hinter einem eigenen Schreibvorgang herhinken kann: das letzte
