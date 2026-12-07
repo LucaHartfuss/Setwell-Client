@@ -463,7 +463,10 @@ def start_server(
             if scan_stand[0] is not None and jetzt() - scan_stand[0] < SCAN_CACHE_SEKUNDEN:
                 return scan_stand[1]
             ergebnis = wlan.scan()
-            scan_stand[0], scan_stand[1] = jetzt(), ergebnis
+            if ergebnis.ok:  # ein Fehlschlag wird nicht gehalten: der naechste Aufruf fragt den Host erneut
+                scan_stand[0], scan_stand[1] = jetzt(), ergebnis
+            else:
+                scan_stand[0] = scan_stand[1] = None
             return ergebnis
 
     def scan_verwerfen() -> None:
@@ -845,14 +848,11 @@ def start_server(
                 self._seite(200, render_wlan(ergebnis, self._csrf() or "", self._sprache()))
 
         def _wlan_loeschen(self, treffer: tuple[str, Sitzungen]) -> None:
-            """POST /wlan/loeschen (Sitzung und Hotspot-Netz schon geprueft): das gespeicherte WLAN loeschen. Nur aus dem
-            offenen Hotspot (Client im DHCP-Bereich, Host bestaetigt den offenen Hotspot); ohne `bestaetigt=ja` nur die
-            Rueckfrage, ohne Aufruf des Hosts. Der Host prueft Hotspot und Absender noch einmal selbst."""
+            """POST /wlan/loeschen (Sitzung und Hotspot-Netz schon geprueft): das gespeicherte WLAN loeschen. Den Hotspot hat
+            der Aufrufer je Anfrage schon geprueft; ohne `bestaetigt=ja` nur die Rueckfrage, ohne Aufruf des Hosts. Die
+            unabhaengige Sperre ist der Host: er prueft Hotspot und Absender beim Loeschen selbst."""
             felder = self._geschuetzt(treffer, max_felder=2, als_seite=True)
             if felder is None or wlan is None:
-                return
-            if not self._hotspot_ohne_passwort():
-                self._wlan_abweisen(403, "kein_hotspot")
                 return
             if felder.get("bestaetigt", []) != ["ja"]:
                 self._seite(200, render_wlan_loeschen_frage(self._csrf() or "", self._sprache()))

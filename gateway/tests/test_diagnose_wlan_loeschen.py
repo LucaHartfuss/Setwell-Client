@@ -53,12 +53,13 @@ def _loeschen(port, sitzung, *, bestaetigt="ja", token=None, sprache="en", von=I
                    kopf={"Accept-Language": sprache}, **kwargs)[:2]
 
 
-def _post_mit_origin(port, sitzung, origin):
-    """POST mit gewaehltem Origin (None: ohne den Kopf); `anfrage` setzt ihn sonst immer richtig."""
+def _post_mit_origin(port, sitzung, origin, *, host=HOST, kopf_extra=None):
+    """POST mit gewaehltem Origin (None: ohne den Kopf), Host-Header und weiteren Kopfzeilen; `anfrage` setzt den Origin
+    sonst immer richtig."""
     verbindung = http.client.HTTPConnection(HOST, port, timeout=5, source_address=(IM_BEREICH, 0))
     try:
-        kopf = {"Host": HOST, "Cookie": sitzung[0], "Content-Type": "application/x-www-form-urlencoded",
-                **({"Origin": origin} if origin else {})}
+        kopf = {"Host": host, "Cookie": sitzung[0], "Content-Type": "application/x-www-form-urlencoded",
+                **({"Origin": origin} if origin else {}), **(kopf_extra or {})}
         verbindung.request("POST", "/wlan/loeschen", body=urllib.parse.urlencode(
             {"csrf": sitzung[1], "bestaetigt": "ja"}).encode(), headers=kopf)
         return verbindung.getresponse().status
@@ -152,10 +153,20 @@ def test_ohne_oder_mit_falschem_token_wird_nicht_geloescht(laufend, token):
     assert _loeschaufrufe(wlan) == []
 
 
-@pytest.mark.parametrize("origin", [None, "http://boese.example", "null"])
+@pytest.mark.parametrize("origin", [None, "http://boese.example", "null", "http://10.0.0.9"])
 def test_ohne_oder_mit_fremdem_origin_wird_nicht_geloescht(laufend, origin):
     port, wlan = laufend
     assert _post_mit_origin(port, _sitzung(port), origin) == 403
+    assert _loeschaufrufe(wlan) == []
+
+
+@pytest.mark.parametrize("host,kopf_extra", [
+    (HOST, {"Sec-Fetch-Site": "cross-site"}),  # fremde Seite im Browser, Origin sonst richtig
+    ("boese.example", None),  # DNS-Rebinding: Host-Header und Origin passen zueinander, der Name ist fremd
+])
+def test_fremde_seite_und_fremder_host_header_loeschen_nicht(laufend, host, kopf_extra):
+    port, wlan = laufend
+    assert _post_mit_origin(port, _sitzung(port), f"http://{host}", host=host, kopf_extra=kopf_extra) == 403
     assert _loeschaufrufe(wlan) == []
 
 

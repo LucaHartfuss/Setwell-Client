@@ -237,6 +237,19 @@ def test_zwei_seitenaufrufe_nacheinander_loesen_einen_scan_aus_und_nach_ablauf_e
     assert _scans(wlan) == 2
 
 
+def test_ein_fehlgeschlagener_scan_wird_nicht_zwischengespeichert(starten):
+    uhr = [100.0]
+    wlan = FakeWlan(scan=Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND))
+    port = starten(wlan, jetzt=lambda: uhr[0])
+    assert _anfrage(port, "GET", "/wlan")[0] == 200 and _scans(wlan) == 1
+    uhr[0] += 1.0  # binnen der Cache-Frist: nach einem Fehler fragt der naechste Aufruf den Host erneut
+    wlan._scan = Ergebnis(True, None, _zustand())
+    assert '<option value="Haus">' in _anfrage(port, "GET", "/wlan")[1] and _scans(wlan) == 2
+    uhr[0] += 1.0  # das gelungene Ergebnis dagegen gilt die Frist ueber
+    _anfrage(port, "GET", "/wlan")
+    assert _scans(wlan) == 2
+
+
 def test_gleichzeitige_seitenaufrufe_teilen_sich_einen_scan(starten):
     freigabe, begonnen = threading.Event(), threading.Event()
 
