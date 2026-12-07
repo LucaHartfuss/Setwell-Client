@@ -1,5 +1,10 @@
 # Changelog SmartHeat-Gateway
 
+## Unveröffentlicht
+
+- Bricht der Strom beim ersten Laden der Programmpakete ab, erkennt das Gateway den halb beschriebenen Speicher beim
+  nächsten Start, setzt ihn selbst zurück und läuft danach wieder; Einstellungen und Daten bleiben erhalten.
+
 ## 1.1.0
 
 - Das Werksformat heißt `werk-3` und trägt den Übernahme-Hash; `werk-2` wird abgelehnt. Ein Update von 1.0.0 auf 1.1.0 geht

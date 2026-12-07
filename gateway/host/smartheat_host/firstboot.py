@@ -26,12 +26,19 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   der Compose-Sperre startet es `init` und `zigbee2mqtt` des laufenden Bundles, nachdem es `host/zigbee_adapter`
   geschrieben hat; fehlen Bundle, Images oder das Geraet (etwa nach der Docker-Heilung ohne Stick) oder gehoert der Stack
   dem Updater, tut es nichts (Exit 0).
-- `heilen` (smartheat-dockerheilung.service, nur wenn docker.service scheitert): setzt einen Docker-Speicher zurueck, den ein
-  Stromausfall mitten im Laden zerschossen hat (beschaedigte Datenbank von Docker oder containerd). Der Speicher wird nur
+- `heilen` (smartheat-dockerheilung.service; zwei Ausloeser: docker.service scheitert, oder `start` endet mit Exit 76 und die
+  Unit smartheat-firstboot ruft sie per OnFailure): setzt einen Docker-Speicher zurueck, den ein Stromausfall mitten im Laden
+  zerschossen hat (beschaedigte Datenbank von Docker oder containerd, oder Schichten ohne Daten). Der Speicher wird nur
   beiseite geschoben, wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen; je Start
-  hoechstens einmal; die erste Journalzeile nennt das Ergebnis von docker.service als Grund. Reihenfolge: Heilmerker, Docker stoppen, Lade-Merker (`host/geladen/*`, `host/dockerbereit`) loeschen,
-  verschieben (Ordner `defekt/<Stempel>-<Boot-Kennung>`), Docker und Abhaengige starten, erst danach aeltere
-  `defekt/`-Ordner loeschen (nur bei Erfolg). Nutzdaten (`data`, `zigbee2mqtt`, `bus`) bleiben unberuehrt.
+  hoechstens einmal (`host/heilung`) und hoechstens zweimal ohne dazwischen erreichte Phase `gestartet`
+  (`host/speicherheilungen`); die erste Journalzeile nennt den Inhalt von `host/heilgrund` (nur wenn er von diesem Boot ist),
+  sonst das Ergebnis von docker.service. Unter der Compose-Sperre wird der Updater-State erneut geprueft: ein offener
+  Auftrag verweigert die Heilung. Reihenfolge: Heilmerker und Zaehler schreiben, sync, Docker stoppen, Lade-Merker
+  (`host/geladen/*`, `host/dockerbereit`, `host/laden-offen`, `host/heilgrund`) loeschen, verschieben (Ordner
+  `defekt/<Stempel>-<Boot-Kennung>`), Docker und Abhaengige starten, erst danach aeltere `defekt/`-Ordner loeschen (nur bei
+  Erfolg). Nutzdaten (`data`, `zigbee2mqtt`, `bus`), Updater und Bundles bleiben unberuehrt. Verweigert die Heilung
+  (Zaehler, Heilmerker, Archive decken das Bundle nicht, Auftrag), bleibt Docker unberuehrt; `host/laden-offen` faellt
+  (ausser bei offenem Auftrag) und smartheat-firstboot wird hoechstens einmal je Boot neu gestartet (`host/heilung-neustart`).
 
 Je Start haelt `host/startphasen` fest, wie weit der Start kam (Kopfzeile `boot <Kennung>`, dann `<Phase> <Sekunden seit Boot>`)."""
 import contextlib
@@ -56,6 +63,7 @@ from smartheat_host import bundles, updater
 logger = logging.getLogger(__name__)
 EXIT_RETRY = 75
 EXIT_HEILEN = 76  # `start` verlangt die Heilung des Docker-Speichers: Unit-Anstoss (OnFailure), kein Wiederholen im 30-s-Takt
+MAX_SPEICHERHEILUNGEN = 2  # Heilungen des Docker-Speichers ohne dazwischen erreichte Phase `gestartet`
 WERKSEINSTELLUNG = Path("/opt/smartheat/werkseinstellung")
 CONTAINER_UID = 1000  # die Laufzeit und Mosquitto/Zigbee2MQTT schreiben als uid 1000
 #: (Ordner unter SHG_ROOT, Modus, Besitzer-uid, Besitzer-gid); die Reihenfolge legt Eltern vor Kindern an. Bind-Quellen der
@@ -224,7 +232,7 @@ def _heilung_ausgeschoepft(root: Path, boot: str) -> bool:
     zaehler = _lesen(root / "host" / "speicherheilungen")
     if zaehler is not None:
         try:
-            if int(zaehler) >= 2:
+            if int(zaehler) >= MAX_SPEICHERHEILUNGEN:
                 return True
         except ValueError:
             return True
@@ -447,28 +455,67 @@ def _beiseite(speicher: tuple[Path, ...], fs_wurzel: Path, ziel_wurzel: Path) ->
 def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: Callable[..., None] = _systemctl,
            speicher: tuple[Path, ...] = DOCKER_SPEICHER, fs_wurzel: Path = Path("/persistent"),
            boot_id: Callable[[], str] = _boot_id, stempel: Callable[[], str] = _stempel,
-           docker_ergebnis: Callable[[], str] = _docker_ergebnis) -> int:
+           docker_ergebnis: Callable[[], str] = _docker_ergebnis, compose=None,
+           sync: Callable[[], None] = os.sync) -> int:
     """Setzt den Docker-Speicher zurueck (Modul-Kopf). 0: nichts getan oder geheilt; 1: Verschieben gescheitert (Docker wird
-    trotzdem gestartet). Die erste Journalzeile der Heilung nennt das Ergebnis von docker.service als Grund."""
+    trotzdem gestartet). Die erste Journalzeile der Heilung nennt als Grund den Inhalt von `host/heilgrund` (Anstoss durch
+    `start`), sonst das Ergebnis von docker.service. Verweigerung: siehe `_verweigert`."""
     boot = boot_id()
-    merker = root / "host" / "heilung"
-    try:
-        if merker.read_text().strip() == boot:
-            logger.error("Heilversuch in diesem Start schon unternommen, keine zweite Heilung")
-            return 0
-    except OSError:
-        pass
+    if _lesen(root / "host" / "heilung") == boot:
+        logger.error("Heilversuch in diesem Start schon unternommen, keine zweite Heilung")
+        return _verweigert(root, boot, systemctl, auftrag=False)
     deckt = _archive_decken_bundle(root, werkseinstellung)
     if deckt is None:
         logger.error("Keine Heilung: kein laufendes Bundle mit Images")
-        return 0
+        return _verweigert(root, boot, systemctl, auftrag=False)
     if not deckt:
         logger.error("Keine Heilung: nicht alle Images des Bundles stehen als Archiv in der Werkseinstellung, der Speicher "
                      "bliebe ohne Ersatz")
-        return 0
-    dateien.schreiben_text(merker, boot + "\n", modus=dateien.LESBAR)  # vor dem Verschieben: ein Abbruch heilt nicht zweimal
+        return _verweigert(root, boot, systemctl, auftrag=False)
+    zaehler = _lesen(root / "host" / "speicherheilungen")
+    try:
+        bisher = 0 if zaehler is None else int(zaehler)
+    except ValueError:
+        bisher = MAX_SPEICHERHEILUNGEN  # unlesbar: vorsorglich erreicht
+    if bisher >= MAX_SPEICHERHEILUNGEN:
+        logger.error("Keine Heilung: Obergrenze von %d Heilungen ohne gesunden Start erreicht", MAX_SPEICHERHEILUNGEN)
+        return _verweigert(root, boot, systemctl, auftrag=False)
+    with (compose if compose is not None else bundles.ComposeRunner(root)).sperre():
+        # Der Updater kann den Stack zwischen der ersten Pruefung und der Sperre uebernommen haben: unter der Sperre erneut
+        state = updater.State.load(root / "updater" / "state.json")
+        if state.in_progress or state.system:
+            logger.error("Keine Heilung: ein Updater-Auftrag ist offen, Docker bleibt unberuehrt")
+            auftrag = True
+        else:
+            return _heilen_unter_sperre(root, boot, bisher, systemctl, speicher, fs_wurzel, stempel, docker_ergebnis, sync)
+    return _verweigert(root, boot, systemctl, auftrag=auftrag)
+
+
+def _verweigert(root: Path, boot: str, systemctl: Callable[..., None], auftrag: bool) -> int:
+    """Docker bleibt unberuehrt. Der Lade-Merker faellt (sonst fuehrte er jeden Folgeboot in die Heilung), ausser ein
+    Updater-Auftrag ist offen. Ein von `start` mit Exit 76 beendeter Erststart laeuft nicht von selbst weiter: hoechstens
+    einmal je Boot (Merker `host/heilung-neustart`) stoesst die Heilung ihn an, damit kein Kreis heilen <-> firstboot entsteht."""
+    if not auftrag:
+        (root / "host" / "laden-offen").unlink(missing_ok=True)
+    if _lesen(root / "host" / "heilung-neustart") != boot:
+        dateien.schreiben_text(root / "host" / "heilung-neustart", boot + "\n", modus=dateien.LESBAR)
+        systemctl("--no-block", "start", "smartheat-firstboot.service")
+    return 0
+
+
+def _heilen_unter_sperre(root: Path, boot: str, bisher: int, systemctl: Callable[..., None], speicher: tuple[Path, ...],
+                         fs_wurzel: Path, stempel: Callable[[], str], docker_ergebnis: Callable[[], str],
+                         sync: Callable[[], None]) -> int:
+    grund = None  # `heilgrund` (<Boot> laden-offen <alter Boot>) zaehlt nur, wenn er von diesem Boot stammt
+    if _lesen(root / "host" / "heilgrund") == boot:
+        grund = " ".join((root / "host" / "heilgrund").read_text().split())
+    logger.warning("Heilung beginnt: %s", grund or f"docker.service endete mit Ergebnis {docker_ergebnis()}")
+    # Heilmerker und Zaehler stehen gesichert, bevor Docker stoppt: ein Abbruch heilt im selben Boot nicht noch einmal und
+    # die Obergrenze zaehlt auch ueber Stromausfaelle hinweg
+    dateien.schreiben_text(root / "host" / "heilung", boot + "\n", modus=dateien.LESBAR)
+    dateien.schreiben_text(root / "host" / "speicherheilungen", f"{bisher + 1}\n", modus=dateien.LESBAR)
+    sync()
     _phase(root, boot, "heilung")
-    logger.warning("Heilung beginnt: docker.service endete mit Ergebnis %s", docker_ergebnis())
     defekt = fs_wurzel / "defekt"
     name = f"{stempel()}-{boot[:8]}"  # ohne RTC/NTP kann der Stempel wiederkehren: die Boot-Kennung macht ihn je Start eindeutig
     systemctl("stop", "docker.socket", "docker.service", "containerd.service")
@@ -476,7 +523,8 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
     # Speicher, und der naechste Start muss die Archive neu laden statt sie fuer geladen zu halten
     for archiv_merker in (root / "host" / "geladen").glob("*"):
         archiv_merker.unlink(missing_ok=True)
-    (root / "host" / "dockerbereit").unlink(missing_ok=True)
+    for name_merker in ("dockerbereit", "laden-offen", "heilgrund"):
+        (root / "host" / name_merker).unlink(missing_ok=True)
     ok = _beiseite(speicher, fs_wurzel, defekt / name)
     systemctl("reset-failed", "docker.service", "containerd.service", *DOCKER_ABHAENGIGE)
     systemctl("start", "containerd.service")

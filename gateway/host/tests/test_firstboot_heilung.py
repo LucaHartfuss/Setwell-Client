@@ -288,12 +288,33 @@ def test_fehlende_images_nach_dem_laden_loeschen_auch_den_merker(root, werkein):
 class FakeSystemctl:
     """Zeichnet die Aufrufe auf und haelt je Aufruf fest, ob der Docker-Speicher dabei schon leer war."""
 
-    def __init__(self, speicher):
+    def __init__(self, speicher, ereignisse=None):
         self.aufrufe, self.leer, self.speicher = [], [], speicher
+        self.ereignisse = [] if ereignisse is None else ereignisse
 
     def __call__(self, *args):
         self.aufrufe.append(args)
+        self.ereignisse.append(args)
         self.leer.append([not any(ordner.iterdir()) for ordner in self.speicher])
+
+    def docker_aufrufe(self):
+        """Alle Aufrufe ausser dem Neustart von smartheat-firstboot nach einer Verweigerung."""
+        return [a for a in self.aufrufe if a != NEUSTART]
+
+
+class SperrFake:
+    """Compose-Sperre, die ihr Betreten und Verlassen in die Ereignisliste schreibt."""
+
+    def __init__(self, ereignisse):
+        self.ereignisse = ereignisse
+
+    @contextlib.contextmanager
+    def sperre(self):
+        self.ereignisse.append("sperre-auf")
+        try:
+            yield
+        finally:
+            self.ereignisse.append("sperre-zu")
 
 
 def _oci_archiv(pfad, digests):
@@ -303,6 +324,9 @@ def _oci_archiv(pfad, digests):
         info = tarfile.TarInfo("index.json")
         info.size = len(daten)
         tar.addfile(info, io.BytesIO(daten))
+
+
+NEUSTART = ("--no-block", "start", "smartheat-firstboot.service")
 
 
 class Heil:
@@ -325,13 +349,16 @@ class Heil:
             (root / rel).write_text("nutzdaten")
         self.root, self.speicher, self.persistent = root, (docker, containerd), tmp_path / "persistent"
         self.persistent.mkdir()
-        self.systemctl = FakeSystemctl(self.speicher)
+        self.ereignisse = []
+        self.systemctl = FakeSystemctl(self.speicher, self.ereignisse)
+        self.compose = SperrFake(self.ereignisse)
         self.stempel = iter(f"2026120{n}T100000Z" for n in range(1, 9))
 
     def heilen(self):
         return firstboot.heilen(self.root, self.werk, systemctl=self.systemctl, speicher=self.speicher,
                                 fs_wurzel=self.persistent, boot_id=lambda: self.boot, stempel=lambda: next(self.stempel),
-                                docker_ergebnis=lambda: "exit-code")
+                                docker_ergebnis=lambda: "exit-code", compose=self.compose,
+                                sync=lambda: self.ereignisse.append("sync"))
 
     def beiseite(self):
         ordner = self.persistent / "defekt"
@@ -367,7 +394,7 @@ def test_die_heilung_nennt_zu_beginn_den_grund_aus_dem_ergebnis_von_docker(heil,
     with caplog.at_level(logging.INFO):
         assert firstboot.heilen(heil.root, heil.werk, systemctl=heil.systemctl, speicher=heil.speicher,
                                 fs_wurzel=heil.persistent, boot_id=lambda: heil.boot, stempel=lambda: "2026120T",
-                                docker_ergebnis=lambda: "exit-code") == 0
+                                docker_ergebnis=lambda: "exit-code", compose=heil.compose, sync=lambda: None) == 0
     zeilen = [r.getMessage() for r in caplog.records if "Heilung" in r.getMessage()]
     assert "exit-code" in zeilen[0] and "docker.service" in zeilen[0]
 
@@ -420,31 +447,31 @@ def test_fehlt_ein_archiv_wird_nichts_verschoben(heil, caplog, archive):
         _oci_archiv(heil.werk / "images" / f"{name}.tar", digests)
     with caplog.at_level(logging.INFO):
         assert heil.heilen() == 0
-    assert heil.systemctl.aufrufe == [] and heil.beiseite() == []
+    assert heil.systemctl.docker_aufrufe() == [] and heil.beiseite() == []
     assert (heil.speicher[0] / "buildkit" / "meta.db").is_file() and (heil.root / "host" / "geladen" / ARCHIV_A).exists()
     assert "Archiv" in caplog.text
 
 
 def test_mit_kaputtem_archiv_wird_nichts_verschoben(heil):
     (heil.werk / "images" / f"{ARCHIV_A}.tar").write_bytes(b"kein tar")
-    assert heil.heilen() == 0 and heil.systemctl.aufrufe == []
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == []
 
 
 def test_ohne_laufendes_bundle_wird_nichts_verschoben(heil):
     (heil.root / "updater" / "state.json").unlink()
-    assert heil.heilen() == 0 and heil.systemctl.aufrufe == []
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == []
 
 
 def test_je_start_hoechstens_ein_heilversuch(heil, caplog):
     assert heil.heilen() == 0
-    n = len(heil.systemctl.aufrufe)
+    n = len(heil.systemctl.docker_aufrufe())
     (heil.speicher[0] / "neu").mkdir()  # der Speicher ist wieder defekt, im selben Boot
     with caplog.at_level(logging.INFO):
         assert heil.heilen() == 0
-    assert len(heil.systemctl.aufrufe) == n and (heil.speicher[0] / "neu").is_dir() and "Heilversuch" in caplog.text
+    assert len(heil.systemctl.docker_aufrufe()) == n and (heil.speicher[0] / "neu").is_dir() and "Heilversuch" in caplog.text
     heil.boot = "boot-2"  # neuer Start: wieder erlaubt
     assert heil.heilen() == 0
-    assert len(heil.systemctl.aufrufe) == 2 * n and not (heil.speicher[0] / "neu").exists()
+    assert len(heil.systemctl.docker_aufrufe()) == 2 * n and not (heil.speicher[0] / "neu").exists()
 
 
 def test_nur_der_juengste_beiseite_ordner_bleibt(heil):
@@ -600,3 +627,131 @@ def test_main_heilen_ruft_heilen_mit_der_wurzel(root, monkeypatch):
 def test_die_speicher_stehen_fest():
     erwartet = (Path("/var/lib/docker"), Path("/var/lib/containerd"))
     assert erwartet == firstboot.DOCKER_SPEICHER
+
+
+# --- Zaehler, Sperre, Heilgrund, Verweigerung ---------------------------------------------------------------------------
+
+
+def _zaehler(heil):
+    return _host(heil.root, "speicherheilungen")
+
+
+def test_der_zaehler_steht_gesichert_vor_dem_stopp_von_docker(heil):
+    stand = []
+
+    def systemctl(*args):
+        if args[0] == "stop":
+            stand.append((_zaehler(heil), list(heil.ereignisse)))
+        heil.systemctl(*args)
+
+    assert firstboot.heilen(heil.root, heil.werk, systemctl=systemctl, speicher=heil.speicher, fs_wurzel=heil.persistent,
+                            boot_id=lambda: heil.boot, stempel=lambda: "S", docker_ergebnis=lambda: "x",
+                            compose=heil.compose, sync=lambda: heil.ereignisse.append("sync")) == 0
+    ((zaehler, davor),) = stand
+    assert zaehler == "1"
+    assert davor == ["sperre-auf", "sync"]  # Zaehler geschrieben, dann sync, dann erst stop (unter der Sperre)
+
+
+def test_der_zaehler_zaehlt_hoch_und_bei_zwei_wird_verweigert(heil, caplog):
+    _setze(heil.root, "speicherheilungen", "1")
+    assert heil.heilen() == 0
+    assert _zaehler(heil) == "2" and len(heil.systemctl.docker_aufrufe()) == 5
+    heil.boot = "boot-2"
+    (heil.speicher[0] / "neu").mkdir()
+    _setze(heil.root, "laden-offen", "boot-alt")
+    with caplog.at_level(logging.INFO):
+        assert heil.heilen() == 0
+    assert len(heil.systemctl.docker_aufrufe()) == 5 and (heil.speicher[0] / "neu").is_dir()
+    assert _zaehler(heil) == "2" and not (heil.root / "host" / "laden-offen").exists()
+
+
+def test_ein_unlesbarer_zaehler_gilt_als_erreicht(heil):
+    _setze(heil.root, "speicherheilungen", "viel")
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == []
+
+
+def test_die_sperre_umschliesst_stopp_und_start(heil):
+    assert heil.heilen() == 0
+    e = heil.ereignisse
+    assert e[0] == "sperre-auf" and e[-1] == "sperre-zu"
+    assert e.index(("stop", "docker.socket", "docker.service", "containerd.service")) > 0
+
+
+@pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
+def test_ein_auftrag_unter_der_sperre_verweigert_und_laesst_laden_offen_stehen(heil, caplog, zustand):
+    _setze(heil.root, "laden-offen", "boot-alt")
+    updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
+    with caplog.at_level(logging.INFO):
+        assert heil.heilen() == 0
+    assert heil.systemctl.docker_aufrufe() == [] and (heil.speicher[0] / "buildkit" / "meta.db").is_file()
+    assert _host(heil.root, "laden-offen") == "boot-alt" and _host(heil.root, "heilung") is None
+    assert _zaehler(heil) is None
+    assert _host(heil.root, "heilung-neustart") == "boot-1"
+
+
+def test_der_auftrag_wird_unter_der_sperre_erneut_geprueft(heil):
+    """Der Updater eroeffnet den Auftrag erst, nachdem die Sperre genommen wurde (Wettlauf)."""
+
+    class Wettlauf(SperrFake):
+        @contextlib.contextmanager
+        def sperre(self):
+            with super().sperre():
+                updater.State(current="0.3.0", in_progress={"version": "0.4.0"}).save(heil.root / "updater" / "state.json")
+                yield
+
+    heil.compose = Wettlauf(heil.ereignisse)
+    assert heil.heilen() == 0
+    assert heil.systemctl.docker_aufrufe() == [] and _zaehler(heil) is None
+
+
+def test_die_verweigerung_loescht_laden_offen(heil):
+    _setze(heil.root, "laden-offen", "boot-alt")
+    (heil.root / "updater" / "state.json").unlink()  # kein Bundle: nichts zu heilen
+    assert heil.heilen() == 0
+    assert _host(heil.root, "laden-offen") is None
+
+
+def test_eine_verweigerung_startet_firstboot_genau_einmal_je_boot(heil):
+    (heil.root / "updater" / "state.json").unlink()
+    assert heil.heilen() == 0
+    assert heil.systemctl.aufrufe == [NEUSTART] and _host(heil.root, "heilung-neustart") == "boot-1"
+    assert heil.heilen() == 0
+    assert heil.systemctl.aufrufe == [NEUSTART]  # der Merker dieses Boots: kein zweiter Start
+    heil.boot = "boot-2"
+    assert heil.heilen() == 0
+    assert heil.systemctl.aufrufe == [NEUSTART, NEUSTART]
+
+
+def test_eine_erfolgreiche_heilung_startet_firstboot_nicht_zusaetzlich(heil):
+    assert heil.heilen() == 0
+    assert NEUSTART not in heil.systemctl.aufrufe and _host(heil.root, "heilung-neustart") is None
+
+
+def test_die_erste_zeile_nennt_den_heilgrund_statt_des_docker_ergebnisses(heil, caplog):
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
+    with caplog.at_level(logging.INFO):
+        assert heil.heilen() == 0
+    zeilen = [r.getMessage() for r in caplog.records if "Heilung" in r.getMessage()]
+    assert "boot-1 laden-offen boot-alt" in zeilen[0] and "exit-code" not in zeilen[0]
+
+
+def test_ein_heilgrund_eines_anderen_boots_wird_nicht_genannt(heil, caplog):
+    _setze(heil.root, "heilgrund", "boot-0 laden-offen boot-x")
+    with caplog.at_level(logging.INFO):
+        assert heil.heilen() == 0
+    zeilen = [r.getMessage() for r in caplog.records if "Heilung" in r.getMessage()]
+    assert "exit-code" in zeilen[0] and "boot-0" not in zeilen[0]
+
+
+def test_stufe_2_loescht_laden_offen_und_heilgrund_aber_nie_die_geschuetzten_ordner(heil):
+    _setze(heil.root, "laden-offen", "boot-alt")
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
+    _setze(heil.root, "zigbee_adapter", "ember")
+    (heil.root / "updater" / "bundles").mkdir(parents=True, exist_ok=True)
+    (heil.root / "updater" / "bundles" / "b").write_text("b")
+    assert heil.heilen() == 0
+    host = heil.root / "host"
+    assert not (host / "laden-offen").exists() and not (host / "heilgrund").exists()
+    assert (host / "zigbee_adapter").is_file() and (host / "startphasen").is_file()
+    assert (heil.root / "data" / "db").read_text() == "nutzdaten" and (heil.root / "updater" / "bundles" / "b").is_file()
+    assert (heil.root / "zigbee2mqtt" / "conf").is_file() and (heil.root / "bus" / "mosquitto-daten" / "m").is_file()

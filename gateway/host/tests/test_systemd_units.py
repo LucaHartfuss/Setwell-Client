@@ -132,6 +132,9 @@ def test_der_erststart_laedt_mit_docker_und_bleibt_bei_fehlern_im_wiederholen():
     assert start["Requires"] == ["docker.service"] and start["Wants"] == ["smartheat-ablage.service"]
     assert start["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "start"]
     assert start["Restart"] == ["on-failure"] and start["RestartSec"] == ["30"]
+    # Exit 76 (Heilung noetig) wiederholt nicht im 30-s-Takt, sondern loest die Heilung aus; Exit 1 bleibt im Takt
+    assert start["RestartPreventExitStatus"] == [str(firstboot.EXIT_HEILEN)] and firstboot.EXIT_HEILEN == 76
+    assert start["OnFailure"] == ["smartheat-dockerheilung.service"]
     assert "ConditionDirectoryNotEmpty" not in start  # jeder Start ruft compose.up (GPC31), nicht nur der erste
 
 

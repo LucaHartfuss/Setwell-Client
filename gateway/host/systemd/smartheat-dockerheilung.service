@@ -1,7 +1,9 @@
 [Unit]
 Description=SmartHeat-Gateway: beschaedigten Docker-Speicher beiseite schieben und Docker neu starten (nur wenn docker.service scheitert)
-# Nur ueber OnFailure= von docker.service, nie beim Boot: kein [Install]. Je Start hoechstens ein Versuch (host/heilung), nur
-# wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen.
+# Nur ueber OnFailure=, nie beim Boot: kein [Install]. Zwei Ausloeser: docker.service scheitert, oder smartheat-firstboot
+# endet mit Exit 76 (Lade-Merker eines vorigen Boots). Je Start hoechstens ein Versuch (host/heilung), hoechstens zwei ohne
+# gesunden Start dazwischen (host/speicherheilungen), nur wenn alle Images des laufenden Bundles aus den Archiven der
+# Werkseinstellung wiederkommen und kein Updater-Auftrag offen ist.
 RequiresMountsFor=@ROOT@ /persistent
 
 [Service]
