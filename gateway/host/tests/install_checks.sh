@@ -58,8 +58,10 @@ snapshot >/tmp/after
 diff /tmp/before /tmp/after >/dev/null || { diff /tmp/before /tmp/after; fail "zweiter Lauf hat etwas geaendert"; }
 grep -q "Nichts zu tun" /tmp/run2.log || fail "zweiter Lauf meldet Aenderungen"
 for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk probestart-frist; do
-  # Nur die fehlende docker.service-Abhaengigkeit (Container ohne Docker) wird ausgefiltert, Syntaxfehler nicht.
+  # Nur die fehlende Docker-Abhaengigkeit (Container ohne Docker) wird ausgefiltert, Syntaxfehler nicht: docker.service fehlt
+  # ohne die eigene Kopie, mit ihr fehlt docker.socket (die Kopie verlangt ihn, das Paket docker.io bringt ihn im Image).
   systemd-analyze verify "/etc/systemd/system/smartheat-$unit.service" 2>&1 | grep -v "^$" | grep -vi "docker.service" \
+    | grep -v "Unit docker.socket not found" \
     && fail "Unit smartheat-$unit ungueltig"
 done
 systemd-analyze verify /etc/systemd/system/smartheat-probestart-frist.timer 2>&1 | grep -v "^$" \
@@ -116,7 +118,7 @@ grep -q 'nftables-hotspot' /etc/systemd/system/smartheat-firewall.service && fai
 grep -q "tcp dport 22 accept" /etc/smartheat/nftables.conf || fail "Pilot-SSH fehlt in der Firewall"
 if udevadm --help 2>&1 | grep -q verify; then udevadm verify /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "udev-Regel ungueltig"; fi
 grep -q "SYSTEMD_WANTS}+=\"smartheat-zigbee.service\"" /etc/udev/rules.d/99-smartheat-zigbee.rules || fail "udev-Regel zieht smartheat-zigbee.service nicht"
-grep -q "@ROOT@\|RUN+=" /etc/udev/rules.d/99-smartheat-zigbee.rules && fail "udev-Regel schreibt wieder eine Datei"
+grep -v "^#" /etc/udev/rules.d/99-smartheat-zigbee.rules | grep -q "@ROOT@\|RUN+=" && fail "udev-Regel schreibt wieder eine Datei"
 grep -q "/var/lib/smartheat" /etc/systemd/system/smartheat-zigbee.service || fail "@ROOT@ in smartheat-zigbee.service nicht ersetzt"
 [ "$(stat -c '%u:%g %a' /var/lib/smartheat/bus/credentials/runtime)" = "1000:1000 700" ] || fail "bus/credentials/runtime"
 [ "$(stat -c '%u:%g' /var/lib/smartheat/data)" = "1000:1000" ] || fail "data gehoert nicht uid 1000"
