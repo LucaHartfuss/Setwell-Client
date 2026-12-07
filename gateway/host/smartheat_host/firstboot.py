@@ -32,8 +32,10 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   beiseite geschoben, wenn alle Images des laufenden Bundles aus den Archiven der Werkseinstellung wiederkommen; je Start
   hoechstens einmal (`host/heilung`) und hoechstens zweimal ohne dazwischen erreichte Phase `gestartet`
   (`host/speicherheilungen`); die erste Journalzeile nennt den Inhalt von `host/heilgrund` (nur wenn er von diesem Boot ist),
-  sonst das Ergebnis von docker.service. Unter der Compose-Sperre wird der Updater-State erneut geprueft: ein offener
-  Auftrag verweigert die Heilung. Reihenfolge: Heilmerker und Zaehler schreiben, sync, Docker stoppen, Lade-Merker
+  sonst das Ergebnis von docker.service. Ohne Anstoss (kein Heilgrund dieses Boots und docker.service meldet `success`)
+  heilt sie nicht. Beim Weg ueber den Heilgrund wird unter der Compose-Sperre der Updater-State erneut geprueft: ein
+  offener Auftrag verweigert die Heilung (der Updater hat den Stack, Docker laeuft); scheitert dagegen docker.service,
+  heilt sie auch bei offenem Auftrag, weil ihn nur der Updater abraeumt und der Docker braucht. Reihenfolge: Heilmerker und Zaehler schreiben, sync, Docker stoppen, Lade-Merker
   (`host/geladen/*`, `host/dockerbereit`, `host/laden-offen`, `host/heilgrund`) loeschen, verschieben (Ordner
   `defekt/<Stempel>-<Boot-Kennung>`), Docker und Abhaengige starten, erst danach aeltere `defekt/`-Ordner loeschen (nur bei
   Erfolg). Nutzdaten (`data`, `zigbee2mqtt`, `bus`), Updater und Bundles bleiben unberuehrt. Verweigert die Heilung
@@ -232,7 +234,7 @@ def _heilung_ausgeschoepft(root: Path, boot: str) -> bool:
     zaehler = _lesen(root / "host" / "speicherheilungen")
     if zaehler is not None:
         try:
-            if int(zaehler) >= MAX_SPEICHERHEILUNGEN:
+            if not 0 <= int(zaehler) < MAX_SPEICHERHEILUNGEN:  # auch ein negativer Zaehler gilt als erreicht
                 return True
         except ValueError:
             return True
@@ -459,8 +461,15 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
            sync: Callable[[], None] = os.sync) -> int:
     """Setzt den Docker-Speicher zurueck (Modul-Kopf). 0: nichts getan oder geheilt; 1: Verschieben gescheitert (Docker wird
     trotzdem gestartet). Die erste Journalzeile der Heilung nennt als Grund den Inhalt von `host/heilgrund` (Anstoss durch
-    `start`), sonst das Ergebnis von docker.service. Verweigerung: siehe `_verweigert`."""
+    `start`), sonst das Ergebnis von docker.service. Heilt nur bei Anstoss: Heilgrund dieses Boots oder docker.service ohne
+    Ergebnis `success`, sonst Exit 0 ohne Eingriff. Die Auftragspruefung unter der Sperre gilt nur beim Weg ueber den
+    Heilgrund. Verweigerung: siehe `_verweigert`."""
     boot = boot_id()
+    weg_laden_offen = _lesen(root / "host" / "heilgrund") == boot
+    if not weg_laden_offen and docker_ergebnis() == "success":
+        logger.error("Keine Heilung: kein Anstoss (weder Heilgrund dieses Boots noch gescheitertes docker.service), "
+                     "Docker bleibt unberuehrt")
+        return 0
     if _lesen(root / "host" / "heilung") == boot:
         logger.error("Heilversuch in diesem Start schon unternommen, keine zweite Heilung")
         return _verweigert(root, boot, systemctl, auftrag=False)
@@ -477,13 +486,15 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
         bisher = 0 if zaehler is None else int(zaehler)
     except ValueError:
         bisher = MAX_SPEICHERHEILUNGEN  # unlesbar: vorsorglich erreicht
-    if bisher >= MAX_SPEICHERHEILUNGEN:
+    if not 0 <= bisher < MAX_SPEICHERHEILUNGEN:  # auch ein negativer Zaehler gilt als erreicht
         logger.error("Keine Heilung: Obergrenze von %d Heilungen ohne gesunden Start erreicht", MAX_SPEICHERHEILUNGEN)
         return _verweigert(root, boot, systemctl, auftrag=False)
     with (compose if compose is not None else bundles.ComposeRunner(root)).sperre():
-        # Der Updater kann den Stack zwischen der ersten Pruefung und der Sperre uebernommen haben: unter der Sperre erneut
+        # Der Updater kann den Stack zwischen der ersten Pruefung und der Sperre uebernommen haben: unter der Sperre erneut.
+        # Der Auftrag haelt die Heilung nur beim Weg laden-offen an (Docker laeuft, der Updater hat den Stack). Scheitert
+        # docker.service, raeumt niemand den Auftrag ab (der Updater braucht Docker): dann heilt Stufe 2 trotz Auftrag.
         state = updater.State.load(root / "updater" / "state.json")
-        if state.in_progress or state.system:
+        if weg_laden_offen and (state.in_progress or state.system):
             logger.error("Keine Heilung: ein Updater-Auftrag ist offen, Docker bleibt unberuehrt")
             auftrag = True
         else:

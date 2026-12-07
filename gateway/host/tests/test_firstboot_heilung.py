@@ -178,7 +178,8 @@ def test_ein_offener_updater_auftrag_haelt_die_heilung_an_der_merker_bleibt(root
     assert any("laden-offen" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("zaehler, heilmerker", [("2", None), ("3", None), (None, "heilung"), (None, "heilung-neustart")])
+@pytest.mark.parametrize("zaehler, heilmerker", [("2", None), ("3", None), ("-1", None), ("viel", None), (None, "heilung"),
+                                                  (None, "heilung-neustart")])
 def test_ausgeschoepfte_heilung_meldet_fehler_ohne_76_und_loescht_den_merker(root, werkein, caplog, zaehler, heilmerker):
     _z10(root)
     if zaehler:
@@ -353,11 +354,12 @@ class Heil:
         self.systemctl = FakeSystemctl(self.speicher, self.ereignisse)
         self.compose = SperrFake(self.ereignisse)
         self.stempel = iter(f"2026120{n}T100000Z" for n in range(1, 9))
+        self.ergebnis = "exit-code"  # Result von docker.service
 
     def heilen(self):
         return firstboot.heilen(self.root, self.werk, systemctl=self.systemctl, speicher=self.speicher,
                                 fs_wurzel=self.persistent, boot_id=lambda: self.boot, stempel=lambda: next(self.stempel),
-                                docker_ergebnis=lambda: "exit-code", compose=self.compose,
+                                docker_ergebnis=lambda: self.ergebnis, compose=self.compose,
                                 sync=lambda: self.ereignisse.append("sync"))
 
     def beiseite(self):
@@ -670,6 +672,12 @@ def test_ein_unlesbarer_zaehler_gilt_als_erreicht(heil):
     assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == []
 
 
+def test_ein_negativer_zaehler_gilt_als_erreicht(heil):
+    _setze(heil.root, "speicherheilungen", "-1")
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == []
+    assert (heil.speicher[0] / "buildkit" / "meta.db").is_file() and _zaehler(heil) == "-1"
+
+
 def test_die_sperre_umschliesst_stopp_und_start(heil):
     assert heil.heilen() == 0
     e = heil.ereignisse
@@ -680,6 +688,7 @@ def test_die_sperre_umschliesst_stopp_und_start(heil):
 @pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
 def test_ein_auftrag_unter_der_sperre_verweigert_und_laesst_laden_offen_stehen(heil, caplog, zustand):
     _setze(heil.root, "laden-offen", "boot-alt")
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
     updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
     with caplog.at_level(logging.INFO):
         assert heil.heilen() == 0
@@ -700,6 +709,7 @@ def test_der_auftrag_wird_unter_der_sperre_erneut_geprueft(heil):
                 yield
 
     heil.compose = Wettlauf(heil.ereignisse)
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
     assert heil.heilen() == 0
     assert heil.systemctl.docker_aufrufe() == [] and _zaehler(heil) is None
 
@@ -755,3 +765,53 @@ def test_stufe_2_loescht_laden_offen_und_heilgrund_aber_nie_die_geschuetzten_ord
     assert (host / "zigbee_adapter").is_file() and (host / "startphasen").is_file()
     assert (heil.root / "data" / "db").read_text() == "nutzdaten" and (heil.root / "updater" / "bundles" / "b").is_file()
     assert (heil.root / "zigbee2mqtt" / "conf").is_file() and (heil.root / "bus" / "mosquitto-daten" / "m").is_file()
+
+
+# --- Anstoss: Auftragspruefung nur beim Weg laden-offen, Heilung nur bei Anstoss ----------------------------------------
+
+
+@pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
+def test_bei_gescheitertem_docker_heilt_stufe_2_auch_bei_offenem_auftrag(heil, zustand):
+    """Den Auftrag raeumt nur der Updater ab, und der braucht Docker: ohne Heilung bliebe der Client dauerhaft tot."""
+    updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
+    assert heil.heilen() == 0
+    assert heil.systemctl.docker_aufrufe() == AUFRUFE and all(not any(o.iterdir()) for o in heil.speicher)
+    assert _zaehler(heil) == "1" and _host(heil.root, "heilung") == "boot-1"
+
+
+@pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
+def test_ein_heilgrund_dieses_boots_verweigert_bei_offenem_auftrag_der_merker_bleibt(heil, zustand):
+    _setze(heil.root, "laden-offen", "boot-alt")
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
+    updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
+    assert heil.heilen() == 0
+    assert heil.systemctl.docker_aufrufe() == [] and _zaehler(heil) is None
+    assert _host(heil.root, "laden-offen") == "boot-alt"
+
+
+def test_ein_heilgrund_eines_anderen_boots_zaehlt_nicht_als_weg_laden_offen(heil):
+    _setze(heil.root, "heilgrund", "boot-0 laden-offen boot-x")
+    updater.State(current="0.3.0", in_progress={"version": "0.4.0"}).save(heil.root / "updater" / "state.json")
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == AUFRUFE
+
+
+def test_ohne_anstoss_heilt_heilen_nicht(heil, caplog):
+    """Weder Heilgrund dieses Boots noch gescheitertes docker.service: gesunder Speicher bleibt, Docker unberuehrt."""
+    heil.ergebnis = "success"
+    _setze(heil.root, "laden-offen", "boot-alt")
+    with caplog.at_level(logging.INFO):
+        assert heil.heilen() == 0
+    assert heil.systemctl.aufrufe == [] and (heil.speicher[0] / "buildkit" / "meta.db").is_file()
+    assert _zaehler(heil) is None and _host(heil.root, "heilung") is None
+    assert any("Anstoss" in r.getMessage() for r in caplog.records)
+
+
+def test_ein_heilgrund_dieses_boots_heilt_auch_bei_gesundem_docker(heil):
+    heil.ergebnis = "success"
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == AUFRUFE
+
+
+def test_ein_nicht_lesbares_docker_ergebnis_gilt_als_nicht_erfolgreich(heil):
+    heil.ergebnis = "unbekannt"
+    assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == AUFRUFE
