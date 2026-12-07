@@ -267,7 +267,7 @@ COMMANDS: dict[str, Command] = {
     "zigbee_devices": Command((), ("devices",), 60, ("zigbee_nicht_bereit",)),
     "driver_login": Command(
         ("phase", "driver_id", "client_id", "redirect_uri", "scope", "code"),
-        ("state_hash",), 120,
+        ("state_hash", "authorize_url"), 120,
         ("treiber_unbekannt", "login_nicht_noetig", "login_fehlgeschlagen", "anlage_nicht_erreichbar"),
     ),
     "inventory": Command(("stunden",), (), None,
@@ -291,6 +291,8 @@ DRIVER_LOGIN_PHASES: dict[str, tuple[str, ...]] = {
 }
 #: Form von `state_hash` im Ergebnis von `driver_login begin` (SHA-256 des `state`, den nur das Geraet und der Browser kennen).
 STATE_HASH_MUSTER = r"[0-9a-f]{64}"
+#: Laengste Adresse in `authorize_url` im Ergebnis von `driver_login begin` (die Adresse des Herstellers, https, mit dem geheimen `state`).
+AUTHORIZE_URL_MAX_ZEICHEN = 2048
 #: Ergebnisse von `weg_pruefen`.
 WEG_ERGEBNISSE = ("gleiche_anlage", "abweichung", "nicht_lesbar")
 #: Laengste Zeichenkette von `claim_state.konto_hinweis` (die Maske ist kuerzer; laenger lehnt der Server ab, das Geraet liest sie nicht).
@@ -350,6 +352,11 @@ def command_errors(kind: str) -> tuple[str, ...]:
 
 
 # --- Server-Regeln (nicht im Vertrag) ---
+# Nur im Geraet: Ergebnisfelder, die nie in den Wiederholungsspeicher (befehle.json) kommen, je Befehl (Felder, Grund). Gesendet
+# wird das volle Ergebnis; gespeichert und bei einem Duplikat oder nach einem Neustart gesendet wird der Fehler mit dem Grund.
+FLUECHTIGE_ERGEBNISSE: dict[str, tuple[tuple[str, ...], str]] = {
+    "driver_login": (("authorize_url",), "login_fehlgeschlagen"),
+}
 # Nur im Geraet (der Server hat die Gegenstuecke in einrichtung/geraetecode.py): der Nachweis fuer den Geraetecode der
 # Einrichtung. Das Geraet signiert mit canonical_string nur diese festen Werte; ein anderer Pfad oder Koerper steht
 # nirgends zur Wahl.
