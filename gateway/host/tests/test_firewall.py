@@ -34,8 +34,11 @@ KOPF = "type filter hook input priority 0"
 KETTEN = [("smartheat", "input"), ("smartheat", "prerouting")]
 # prerouting (GW-Weiterleitung): Kopf ohne Policy (Standard accept), genau diese Regeln in dieser Reihenfolge
 VORROUTING_KOPF = "type filter hook prerouting priority raw"
+# Port 80 (Geraeteseite): nur mit der Marke der Hotspot-Tabelle; die Regel steht hinter den Bruecken-Ausnahmen (Container
+# duerfen weiter Port 80 anderer Hosts erreichen) und vor `fib daddr type local return` (Host-Adresse, vor DNAT, vor Conntrack).
+HTTP_REGEL = 'iifname != "lo" tcp dport 80 meta mark != 0x5e11 drop'
 VORROUTING_REGELN = ['iifname != "lo" ip daddr 127.0.0.0/8 drop', 'iifname "docker0" return', 'iifname "br-*" return',
-                     "fib daddr type local return", "ip daddr 172.30.0.0/16 drop"]
+                     HTTP_REGEL, "fib daddr type local return", "ip daddr 172.30.0.0/16 drop"]
 
 
 def _ohne_kommentare(text: str) -> str:
@@ -232,9 +235,8 @@ _VORROUTING_ABWEICHUNGEN = {
     "Pool geaendert": lambda t: t.replace("172.30.0.0/16", "172.31.0.0/16"),
     "br-Bruecken nicht ausgenommen": lambda t: t.replace('    iifname "br-*" return\n', ""),
     "docker0 nicht ausgenommen": lambda t: t.replace('    iifname "docker0" return\n', ""),
-    "Ausnahmen hinter dem drop": lambda t: t.replace(
-        '    iifname "docker0" return\n    iifname "br-*" return\n    fib daddr type local return\n    ip daddr 172.30.0.0/16 drop\n',
-        '    ip daddr 172.30.0.0/16 drop\n    iifname "docker0" return\n    iifname "br-*" return\n    fib daddr type local return\n'),
+    "Ausnahmen hinter dem drop": lambda t: t.replace("    ip daddr 172.30.0.0/16 drop\n", "").replace(
+        '    iifname "docker0" return\n', '    ip daddr 172.30.0.0/16 drop\n    iifname "docker0" return\n'),
     "Menge mit Platzhalter": lambda t: t.replace('    iifname "docker0" return\n    iifname "br-*" return\n',
                                                  '    iifname != { "docker0", "br-*" } return\n'),
     "Loopback-Regel entfernt": lambda t: t.replace('    iifname != "lo" ip daddr 127.0.0.0/8 drop\n', ""),
@@ -246,6 +248,15 @@ _VORROUTING_ABWEICHUNGEN = {
     "eigene Adressen vor der Loopback-Regel": lambda t: t.replace("    fib daddr type local return\n", "").replace(
         '    iifname != "lo" ip daddr 127.0.0.0/8 drop\n', '    fib daddr type local return\n    iifname != "lo" ip daddr 127.0.0.0/8 drop\n'),
     "accept statt drop": lambda t: t.replace("172.30.0.0/16 drop", "172.30.0.0/16 accept"),
+    "Port-80-Regel entfernt": lambda t: t.replace(f"    {HTTP_REGEL}\n", ""),
+    "Port-80-Regel ohne Marke": lambda t: t.replace(" meta mark != 0x5e11 drop", " drop"),
+    "Port-80-Regel mit anderer Marke": lambda t: t.replace("meta mark != 0x5e11", "meta mark != 0x5e12"),
+    "Port-80-Regel auch fuer lo": lambda t: t.replace('iifname != "lo" tcp dport 80', "tcp dport 80"),
+    "Port-80-Regel hinter den eigenen Adressen": lambda t: t.replace(f"    {HTTP_REGEL}\n", "").replace(
+        "    fib daddr type local return\n", f"    fib daddr type local return\n    {HTTP_REGEL}\n"),
+    "Port-80-Regel vor den Bruecken-Ausnahmen": lambda t: t.replace(f"    {HTTP_REGEL}\n", "").replace(
+        '    iifname "docker0" return\n', f'    {HTTP_REGEL}\n    iifname "docker0" return\n'),
+    "Port-80-Regel als accept": lambda t: t.replace("0x5e11 drop", "0x5e11 accept"),
     "zusaetzliche Regel": lambda t: t.replace("172.30.0.0/16 drop", "172.30.0.0/16 drop\n    tcp dport 8081 accept"),
 }
 
@@ -261,4 +272,22 @@ def test_a_changed_prerouting_rule_is_found(name):
             _eingang(kopie)
         return
     assert _vorrouting(kopie) != [VORROUTING_KOPF, *VORROUTING_REGELN]
+
+
+def test_port_80_without_the_hotspot_mark_is_dropped_before_dnat_and_the_mark_is_set_earlier():
+    """Die Geraeteseite antwortet nur Absendern aus dem Hotspot: tcp 80 von aussen (nicht lo, nicht Docker-Bruecken) ohne die
+    Marke der Hotspot-Tabelle wird in prerouting (raw, -300) verworfen, also vor Conntrack (-200) und DNAT (-100) und bevor
+    Docker die Verbindung weiterreicht. Die Hotspot-Tabelle markiert bei -310 (vorher): die Reihenfolge der zwei Tabellen
+    folgt aus den Prioritaeten, nicht aus der Ladereihenfolge. Ohne geladene Hotspot-Tabelle setzt niemand die Marke: Port 80
+    ist von aussen zu (Betrieb als Client im Kunden-WLAN, Heimnetz)."""
+    from test_firewall_hotspot import HOTSPOT, KOPF as HOTSPOT_KOPF, MARKE, _kette, _prioritaet
+    for mit_pilot_ssh in (False, True):
+        anweisungen = _vorrouting(_wirksame_datei(mit_pilot_ssh))
+        assert anweisungen.index(HTTP_REGEL) < anweisungen.index("fib daddr type local return")
+        assert anweisungen.index(HTTP_REGEL) > anweisungen.index('iifname "br-*" return')
+    assert VORROUTING_KOPF.endswith("priority raw")  # raw = -300
+    assert _prioritaet(HOTSPOT_KOPF["prerouting"]) < -300 < -200 < -100
+    assert f"mark != {MARKE} drop" in HTTP_REGEL
+    markierend = [r for r in _kette(HOTSPOT.read_text(), "prerouting") if "tcp dport 80" in r]
+    assert markierend == [f"iifname \"wlan0\" ip daddr 10.213.47.1 tcp dport 80 meta mark set {MARKE} accept"]
 

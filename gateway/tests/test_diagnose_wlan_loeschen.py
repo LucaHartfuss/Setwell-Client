@@ -1,114 +1,76 @@
-"""Gespeichertes WLAN loeschen auf der Geraeteseite: nur aus dem offenen Hotspot, hinter Sitzung, Origin und CSRF, mit
-Bestaetigungsschritt. Der Host prueft Hotspot und Absender selbst; die Seite ruft ihn nur, wenn sie beides ebenfalls sieht.
-Ein Loeschen wirkt wie ein WLAN-Ausfall: an Regelung und Grenzen und an der Zeitsteuerung des Hotspots aendert die Seite
-nichts."""
+"""Gespeichertes WLAN loeschen auf der Geraeteseite: nur aus dem offenen Hotspot, mit der Hotspot-Sitzung, Origin und CSRF und
+mit Bestaetigungsschritt. Wer nicht im offenen Hotspot ist, bekommt keine Antwort (Tor: `test_diagnose_nur_hotspot.py`); der
+Host prueft Hotspot und Absender noch einmal selbst. Ein Loeschen wirkt wie ein WLAN-Ausfall: an Regelung und Grenzen und an
+der Zeitsteuerung des Hotspots aendert die Seite nichts. Die Clients binden ihre Quelladresse an Loopback-Adressen (Hilfen und
+Bereich: `hotspot_fakes.py`)."""
 import html
 import http.client
-import ipaddress
-import time
 import urllib.parse
-from pathlib import Path
 
 import pytest
+from hotspot_fakes import (
+    AUSSERHALB,
+    BASIS,
+    HOST,
+    IM_BEREICH,
+    FakeWlan,
+    anfrage,
+    bereich_setzen,
+    cookie,
+    csrf,
+    hotspot_server,
+    keine_antwort,
+)
 
-from smartheat_gateway import diagnose, lokale_texte
-from smartheat_gateway.anmeldung import Zugang
+from smartheat_gateway import lokale_texte
 from smartheat_gateway.diagnose import start_server
 from smartheat_gateway.wlan_uebergabe import LEERER_ZUSTAND, Ergebnis, HostZustand
-
-ZUGANG = Zugang(Path("/gibt/es/nicht/werk.json"))
-TOKEN = ZUGANG.sitzungen.neu()
-COOKIE = f"shg_sitzung={TOKEN}"
-CSRF = ZUGANG.sitzungen.csrf(TOKEN)
-HOST = "127.0.0.1"
-BASIS = {
-    "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
-    "device_state": "nicht_uebernommen", "versionen": {"gateway": "0.6.0"}, "server_ok": True, "laufzeit": None,
-    "zigbee_stick": True, "host": {}, "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
-}
-OFFEN = HostZustand(("Heimnetz-Mueller",), "hotspot", None, False, True)
 
 
 def _text(sprache: str, schluessel: str) -> str:
     return html.escape(lokale_texte.alle(sprache)[schluessel])
 
 
-class FakeWlan:
-    def __init__(self, zustand=None, loeschen=None) -> None:
-        self.aufrufe: list[tuple] = []
-        self._zustand = zustand if zustand is not None else Ergebnis(True, None, OFFEN)
-        self._loeschen = loeschen if loeschen is not None else Ergebnis(True, None, OFFEN)
-
-    def scan(self):
-        self.aufrufe.append(("scan",))
-        return self._zustand
-
-    def zustand(self):
-        self.aufrufe.append(("zustand",))
-        if isinstance(self._zustand, Exception):
-            raise self._zustand
-        return self._zustand
-
-    def speichern(self, ssid, passwort):
-        self.aufrufe.append(("speichern", ssid, passwort))
-        return self._zustand
-
-    def verbinden(self):
-        self.aufrufe.append(("verbinden",))
-        return self._zustand
-
-    def loeschen(self, absender):
-        self.aufrufe.append(("loeschen", absender))
-        return self._loeschen
-
-
 def _loeschaufrufe(wlan: FakeWlan) -> list[tuple]:
     return [a for a in wlan.aufrufe if a[0] == "loeschen"]
 
 
-@pytest.fixture
-def starten(monkeypatch):
-    """Der Client (127.0.0.1) gilt als Besucher des Hotspots im DHCP-Bereich; `bereich=False` lassen die echten Grenzen."""
-    gestartet = []
-
-    def _start(wlan, *, hotspot=True, bereich=True):
-        monkeypatch.setattr(diagnose, "im_hotspot_netz", lambda adresse: hotspot)
-        if bereich:
-            monkeypatch.setattr(diagnose, "HOTSPOT_DHCP_VON", ipaddress.IPv4Address("127.0.0.1"))
-            monkeypatch.setattr(diagnose, "HOTSPOT_DHCP_BIS", ipaddress.IPv4Address("127.0.0.1"))
-        server = start_server(0, lambda: BASIS, zugang=ZUGANG, wlan=wlan, jetzt=time.monotonic)
-        gestartet.append(server)
-        return server.server_address[1]
-
-    yield _start
-    for server in gestartet:
-        server.shutdown()
-        server.server_close()
+def _sitzung(port, von=IM_BEREICH) -> tuple[str, str]:
+    """Cookie und Token der Sitzung, die der GET auf die WLAN-Seite im offenen Hotspot ausgibt."""
+    status, seite, kopf = anfrage(port, "GET", "/wlan", von=von)
+    assert status == 200
+    return cookie(kopf), csrf(seite)
 
 
-def _anfrage(port, methode, pfad, *, felder=None, cookie=COOKIE, origin=f"http://{HOST}", sprache="en"):
-    verbindung = http.client.HTTPConnection(HOST, port, timeout=5)
+def _loeschen(port, sitzung, *, bestaetigt="ja", token=None, sprache="en", von=IM_BEREICH, **kwargs):
+    """POST /wlan/loeschen mit der Sitzung; `token` ersetzt das richtige CSRF-Token (None: das der Sitzung, "" nicht)."""
+    felder = {}
+    if token != "weglassen":
+        felder["csrf"] = sitzung[1] if token is None else token
+    if bestaetigt is not None:
+        felder["bestaetigt"] = bestaetigt
+    return anfrage(port, "POST", "/wlan/loeschen", von=von, cookie=sitzung[0], felder=felder,
+                   kopf={"Accept-Language": sprache}, **kwargs)[:2]
+
+
+def _post_mit_origin(port, sitzung, origin):
+    """POST mit gewaehltem Origin (None: ohne den Kopf); `anfrage` setzt ihn sonst immer richtig."""
+    verbindung = http.client.HTTPConnection(HOST, port, timeout=5, source_address=(IM_BEREICH, 0))
     try:
-        kopf = {"Host": HOST, "Accept-Language": sprache, **({"Cookie": cookie} if cookie else {}),
+        kopf = {"Host": HOST, "Cookie": sitzung[0], "Content-Type": "application/x-www-form-urlencoded",
                 **({"Origin": origin} if origin else {})}
-        body = None
-        if felder is not None:
-            body = urllib.parse.urlencode(felder).encode()
-            kopf["Content-Type"] = "application/x-www-form-urlencoded"
-        verbindung.request(methode, pfad, body=body, headers=kopf)
-        antwort = verbindung.getresponse()
-        return antwort.status, antwort.read().decode()
+        verbindung.request("POST", "/wlan/loeschen", body=urllib.parse.urlencode(
+            {"csrf": sitzung[1], "bestaetigt": "ja"}).encode(), headers=kopf)
+        return verbindung.getresponse().status
     finally:
         verbindung.close()
 
 
-def _loeschen(port, *, bestaetigt="ja", csrf=CSRF, **kwargs):
-    felder = {}
-    if csrf is not None:
-        felder["csrf"] = csrf
-    if bestaetigt is not None:
-        felder["bestaetigt"] = bestaetigt
-    return _anfrage(port, "POST", "/wlan/loeschen", felder=felder, **kwargs)
+@pytest.fixture
+def laufend(monkeypatch):
+    """Die Seite im offenen Hotspot mit dem Fake-Host; liefert `(port, wlan)`."""
+    with hotspot_server(monkeypatch) as lauf:
+        yield lauf.port, lauf.wlan
 
 
 # --- die Texte sagen, was nach dem Loeschen geschieht (offline bis zum Neustart, wenn der Hotspot geschlossen hat) ---
@@ -125,141 +87,135 @@ def test_die_texte_nennen_offline_und_neustart_statt_zu_versprechen(sprache, off
 # --- der Weg zum Host ---
 
 @pytest.mark.parametrize("sprache", ["de", "en"])
-def test_mit_bestaetigung_geht_der_absender_an_den_host_und_die_seite_meldet_das_ergebnis(starten, sprache):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    status, seite = _loeschen(port, sprache=sprache)
+def test_mit_bestaetigung_geht_der_absender_an_den_host_und_die_seite_meldet_das_ergebnis(laufend, sprache):
+    port, wlan = laufend
+    wlan.loesch_ergebnis = Ergebnis(True, None, HostZustand(("Heimnetz-Mueller",), "hotspot", None, False, True))
+    status, seite = _loeschen(port, _sitzung(port), sprache=sprache)
     assert status == 200
-    assert _loeschaufrufe(wlan) == [("loeschen", HOST)]
+    assert _loeschaufrufe(wlan) == [("loeschen", IM_BEREICH)]
     assert _text(sprache, "wlan.loeschen.ergebnis") in seite
     assert _text(sprache, "wlan.loeschen.regelung") in seite  # die Heizung regelt weiter, es ist ein WLAN-Ausfall
     assert "Heimnetz-Mueller" not in seite
 
 
-def test_ohne_bestaetigung_kommt_nur_die_rueckfrage_und_der_host_wird_nicht_gerufen(starten):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    status, seite = _loeschen(port, bestaetigt=None)
+def test_ohne_bestaetigung_kommt_nur_die_rueckfrage_und_der_host_wird_nicht_gerufen(laufend):
+    port, wlan = laufend
+    sitzung = _sitzung(port)
+    status, seite = _loeschen(port, sitzung, bestaetigt=None)
     assert status == 200
     assert _loeschaufrufe(wlan) == []
     assert _text("en", "wlan.loeschen.frage") in seite
-    assert 'name="bestaetigt" value="ja"' in seite and f'value="{CSRF}"' in seite
+    assert 'name="bestaetigt" value="ja"' in seite and f'value="{sitzung[1]}"' in seite
     assert 'action="/wlan/loeschen"' in seite
 
 
 @pytest.mark.parametrize("wert", ["", "nein", "JA", "1", "true"])
-def test_nur_ja_bestaetigt(starten, wert):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    assert _loeschen(port, bestaetigt=wert)[0] == 200
+def test_nur_ja_bestaetigt(laufend, wert):
+    port, wlan = laufend
+    assert _loeschen(port, _sitzung(port), bestaetigt=wert)[0] == 200
     assert _loeschaufrufe(wlan) == []
 
 
-def test_ein_vom_host_abgelehntes_loeschen_zeigt_den_grund(starten):
-    wlan = FakeWlan(loeschen=Ergebnis(False, "absender_fremd", OFFEN))
-    port = starten(wlan)
-    status, seite = _loeschen(port)
+def test_ein_vom_host_abgelehntes_loeschen_zeigt_den_grund(laufend):
+    port, wlan = laufend
+    wlan.loesch_ergebnis = Ergebnis(False, "absender_fremd", HostZustand(("Haus",), "hotspot", None, False, True))
+    status, seite = _loeschen(port, _sitzung(port))
     assert status == 200
     assert _text("en", "wlan.grund.absender_fremd") in seite
     assert _text("en", "wlan.loeschen.ergebnis") not in seite
 
 
-def test_ein_unerreichbarer_host_beim_loeschen_zeigt_den_grund(starten):
-    wlan = FakeWlan(loeschen=Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND))
-    port = starten(wlan)
-    status, seite = _loeschen(port)
+def test_ein_unerreichbarer_host_beim_loeschen_zeigt_den_grund(laufend):
+    port, wlan = laufend
+    wlan.loesch_ergebnis = Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND)
+    status, seite = _loeschen(port, _sitzung(port))
     assert status == 200 and _text("en", "wlan.grund.host_nicht_erreichbar") in seite
     assert _text("en", "wlan.loeschen.ergebnis") not in seite
 
 
-def test_die_wlan_seite_bietet_den_loeschknopf_mit_token(starten):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    status, seite = _anfrage(port, "GET", "/wlan")
+def test_die_wlan_seite_bietet_den_loeschknopf_mit_token(laufend):
+    port, wlan = laufend
+    status, seite, kopf = anfrage(port, "GET", "/wlan", kopf={"Accept-Language": "en"})
     assert status == 200
     assert 'action="/wlan/loeschen"' in seite and _text("en", "wlan.loeschen.knopf") in seite
-    assert f'value="{CSRF}"' in seite
+    assert f'value="{csrf(seite)}"' in seite
     assert 'name="bestaetigt"' not in seite  # erst die Rueckfrage bestaetigt
     assert _loeschaufrufe(wlan) == []
 
 
 # --- Origin, CSRF, Sitzung ---
 
-@pytest.mark.parametrize("csrf", [None, "", "falsch"])
-def test_ohne_oder_mit_falschem_token_wird_nicht_geloescht(starten, csrf):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    assert _loeschen(port, csrf=csrf)[0] == 403
+@pytest.mark.parametrize("token", ["weglassen", "", "falsch"])
+def test_ohne_oder_mit_falschem_token_wird_nicht_geloescht(laufend, token):
+    port, wlan = laufend
+    assert _loeschen(port, _sitzung(port), token=token)[0] == 403
     assert _loeschaufrufe(wlan) == []
 
 
 @pytest.mark.parametrize("origin", [None, "http://boese.example", "null"])
-def test_ohne_oder_mit_fremdem_origin_wird_nicht_geloescht(starten, origin):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    assert _loeschen(port, origin=origin)[0] == 403
+def test_ohne_oder_mit_fremdem_origin_wird_nicht_geloescht(laufend, origin):
+    port, wlan = laufend
+    assert _post_mit_origin(port, _sitzung(port), origin) == 403
     assert _loeschaufrufe(wlan) == []
 
 
-def test_ohne_sitzung_wird_nicht_geloescht(starten):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    assert _loeschen(port, cookie=None)[0] == 401
+def test_ohne_sitzung_wird_nicht_geloescht(laufend):
+    port, wlan = laufend
+    status, _seite = _loeschen(port, ("", "kein-token"))
+    assert status == 401
     assert _loeschaufrufe(wlan) == []
 
 
-def test_ein_get_loescht_nicht(starten):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    assert _anfrage(port, "GET", "/wlan/loeschen")[0] == 404
+def test_eine_sitzung_eines_anderen_absenders_gilt_nicht(laufend):
+    port, wlan = laufend
+    sitzung = _sitzung(port, von="127.0.0.21")
+    status, _seite = _loeschen(port, sitzung)  # dasselbe Cookie von einer anderen Adresse im Bereich
+    assert status == 401
     assert _loeschaufrufe(wlan) == []
 
 
-def test_aus_dem_hausnetz_gibt_es_den_weg_nicht(starten):
-    wlan = FakeWlan()
-    port = starten(wlan, hotspot=False)
-    assert _loeschen(port)[0] == 404
-    assert wlan.aufrufe == []
-
-
-def test_ohne_anschluss_des_wlan_clients_gibt_es_den_weg_nicht(starten):
-    port = starten(None)
-    assert _loeschen(port)[0] == 404
-
-
-# --- die Seite prueft Hotspot und Absender ebenfalls, der Host bleibt ungerufen ---
-
-def test_ausserhalb_des_dhcp_bereichs_wird_nicht_geloescht(starten):
-    wlan = FakeWlan()
-    port = starten(wlan, bereich=False)  # 127.0.0.1 liegt nicht im Bereich des Hotspots
-    status, seite = _loeschen(port)
-    assert status == 403 and _text("en", "wlan.abweisung.kein_hotspot") in seite
+def test_ein_get_loescht_nicht(laufend):
+    port, wlan = laufend
+    assert anfrage(port, "GET", "/wlan/loeschen", cookie=_sitzung(port)[0])[0] == 404
     assert _loeschaufrufe(wlan) == []
 
-@pytest.mark.parametrize("zustand", [
-    Ergebnis(True, None, HostZustand((), "hotspot", None, False, False)),  # Soll Hotspot, aber nicht wirklich offen
-    Ergebnis(True, None, HostZustand((), "client", None, False, True)),  # anderer Funk
-    Ergebnis(True, None, HostZustand((), None, None, False, True)),
-    Ergebnis(False, "host_nicht_erreichbar", LEERER_ZUSTAND),
+
+def test_die_seite_startet_nicht_ohne_anschluss_des_wlan_clients(monkeypatch):
+    bereich_setzen(monkeypatch)
+    with pytest.raises(ValueError):
+        start_server(0, lambda: BASIS, wlan=None)
+
+
+# --- wer nicht im offenen Hotspot ist, bekommt keine Antwort; der Host bleibt ungerufen ---
+
+@pytest.mark.parametrize("von", AUSSERHALB)
+def test_ausserhalb_des_dhcp_bereichs_gibt_es_keine_antwort_und_kein_loeschen(laufend, von):
+    port, wlan = laufend
+    sitzung = _sitzung(port)  # eine gueltige Sitzung aus dem Hotspot hilft einem Absender ausserhalb nicht
+    felder = {"csrf": sitzung[1], "bestaetigt": "ja"}
+    assert keine_antwort(port, "POST", "/wlan/loeschen", von=von, cookie=sitzung[0], felder=felder)
+    assert _loeschaufrufe(wlan) == []
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"aktiv": False},  # Soll Hotspot, aber nicht wirklich offen
+    {"aktiv": None},
+    {"funk": "client"},  # anderer Funk
+    {"funk": None},
+    {"ok": False},  # Host nicht erreichbar
+    {"wirft": True},  # Host faellt bei der Frage aus
 ])
-def test_ohne_offenen_hotspot_laut_host_wird_nicht_geloescht(starten, zustand):
-    wlan = FakeWlan(zustand=zustand)
-    port = starten(wlan)
-    status, seite = _loeschen(port)
-    assert status == 403 and _text("en", "wlan.abweisung.kein_hotspot") in seite
+def test_ohne_offenen_hotspot_laut_host_gibt_es_keine_antwort_und_kein_loeschen(laufend, aenderung):
+    port, wlan = laufend
+    sitzung = _sitzung(port)  # die Sitzung stammt aus dem offenen Hotspot; danach meldet der Host etwas anderes
+    for name, wert in aenderung.items():
+        setattr(wlan, name, wert)
+    felder = {"csrf": sitzung[1], "bestaetigt": "ja"}
+    assert keine_antwort(port, "POST", "/wlan/loeschen", von=IM_BEREICH, cookie=sitzung[0], felder=felder)
     assert _loeschaufrufe(wlan) == []
 
 
-def test_ein_host_der_beim_zustand_ausfaellt_verhindert_das_loeschen_ohne_fehlerseite(starten):
-    wlan = FakeWlan(zustand=OSError("Host weg"))
-    port = starten(wlan)
-    status, _seite = _loeschen(port)
-    assert status == 403
-    assert _loeschaufrufe(wlan) == []
-
-
-def test_die_rueckfrage_ruft_den_host_nur_zum_lesen(starten):
-    wlan = FakeWlan()
-    port = starten(wlan)
-    _loeschen(port, bestaetigt=None)
+def test_die_rueckfrage_ruft_den_host_nur_zum_lesen(laufend):
+    port, wlan = laufend
+    _loeschen(port, _sitzung(port), bestaetigt=None)
     assert all(a[0] in ("zustand", "scan") for a in wlan.aufrufe)

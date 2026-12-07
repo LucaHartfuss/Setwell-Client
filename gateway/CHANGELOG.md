@@ -2,6 +2,11 @@
 
 ## Unveröffentlicht
 
+- Die Geräteseite antwortet nur noch im eigenen Hotspot: ein Absender im Heimnetz bekommt keine Antwort (die Verbindung
+  wird ohne Antwort geschlossen). Die Passwort-Anmeldung (`/anmelden`), die Startseite mit Link und QR-Code zur Anmeldung
+  beim Hersteller, `/healthz` auf Port 80 und der Seitenanteil von `SHG_DIAG_HOSTNAMES` entfallen (der Gesundheitsserver
+  auf 8081 behält ihn); Status, Übernahmemaske und WLAN-Wahl bleiben im Hotspot.
+
 - Gespeichertes WLAN löschen: Die WLAN-Seite im offenen Hotspot hat einen Knopf „Gespeichertes WLAN löschen“ (mit
   Rückfrage, Sitzung, Origin und Token). Die Seite ruft den Host nur, wenn der Client im DHCP-Bereich des Hotspots liegt
   und der Host den offenen Hotspot meldet. Der Host lässt das Löschen nur bei offenem Hotspot zu (unabhängige Prüfung);
@@ -21,7 +26,7 @@
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
   braucht (Gesamtfrist ab Beginn; das Schließen des Hotspots zählt mit, wird aber nicht gekürzt); danach gilt „Netz nicht
   gefunden“, die Altprofile kommen zurück.
-- Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
+- Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
