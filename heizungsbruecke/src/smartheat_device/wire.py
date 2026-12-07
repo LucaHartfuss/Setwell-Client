@@ -80,7 +80,7 @@ STATUS_KREIS_FIELDS = ("kreis", "raum")  # ein Eintrag je Kreis der Konfiguratio
 #: Unterspannung seit Start, Neustarts, Stufe der Selbstheilung). Fehlt ein Feld, gibt es keine Angabe; passt `rechner` nicht
 #: zum Vertrag, verwirft der Server nur dieses Feld, die Nachricht gilt.
 STATUS_OPTIONAL = ("ursprungswerte", "rechner")
-RECHNER_FIELDS = ("platz_frei_mib", "temperatur_c", "unterspannung", "neustarts", "leiter_stufe")  # alle Pflicht
+RECHNER_FIELDS = ("platz_frei_mib", "temperatur_c", "unterspannung", "neustarts", "leiter_stufe")  # mindestens ein Feld, nur diese; fehlt eines, gibt es dazu keine Angabe
 RECHNER_PLATZ_MIB_MAX = 16_777_216
 RECHNER_TEMPERATUR_C = (-40, 125)
 RECHNER_NEUSTARTS_MAX = 1_000_000  # Zaehler seit dem Bespielen
@@ -90,7 +90,7 @@ PHASE_FIELDS = ("phase", "dauer_s")
 HEILUNG_FIELDS = ("stufe", "at")  # at: Epoche in Sekunden
 HEILUNG_STUFEN = (1, 4)
 STARTPHASEN_MAX = 12
-PHASE_DAUER_S_MAX = 86_400
+PHASE_DAUER_S = (0, 86_400)  # Sekunden je Phase
 STARTPHASEN = ("ablage", "docker", "geladen", "gestartet", "laufzeit", "register")  # je Startbericht jede hoechstens einmal
 ZUSTAENDE = (
     "startet", "nicht_uebernommen", "keine_verbindung", "wartet_auf_einrichtung", "regelt", "stoerung", "gesperrt",

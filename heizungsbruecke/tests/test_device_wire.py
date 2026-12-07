@@ -116,7 +116,7 @@ NUR_SERVER: set[str] = {
     # Rechnerzustand und Startbericht: der Server nimmt sie schon an, das Geraet sendet sie erst mit dem Geraete-Schritt dazu;
     # mit dem Senden werden die Konstanten Leser und fallen hier weg.
     "RECHNER_FIELDS", "RECHNER_PLATZ_MIB_MAX", "RECHNER_TEMPERATUR_C", "RECHNER_NEUSTARTS_MAX", "LEITER_STUFEN",
-    "STARTBERICHT_FIELDS", "PHASE_FIELDS", "HEILUNG_FIELDS", "HEILUNG_STUFEN", "STARTPHASEN_MAX", "PHASE_DAUER_S_MAX",
+    "STARTBERICHT_FIELDS", "PHASE_FIELDS", "HEILUNG_FIELDS", "HEILUNG_STUFEN", "STARTPHASEN_MAX", "PHASE_DAUER_S",
     "STARTPHASEN",
 }
 NUR_GEPINNT_GERAET: set[str] = {  # Kopien im Kern (smartheat_core darf nichts importieren), nur gepinnt (P4)
