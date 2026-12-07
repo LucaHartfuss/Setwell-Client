@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import requests
+from conftest import EIN_KONTO
 from fake_vicare.server import GOOD_CODE, FakeVicare
 
 from smartheat_device import wire
@@ -40,7 +41,7 @@ def test_login_roundtrip_stores_tokens_privately_and_never_returns_them(fake, tm
     server, base = fake
     tokens = store(tmp_path, base)
     assert set(tokens.anmeldung_beginnen(GUTE_PARAMS)) == {"state_hash", "authorize_url"}
-    assert tokens.anmeldung_abschliessen(GOOD_CODE) is None
+    assert tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO) is None
     assert tokens.logged_in() and tokens.access_token()
     assert stat.S_IMODE(os.stat(tmp_path / "vicare.json").st_mode) == 0o600
     assert "pending" not in json.loads((tmp_path / "vicare.json").read_text())  # Verifier nach dem Tausch weg
@@ -57,7 +58,7 @@ def test_the_code_exchange_sends_the_matching_verifier_client_and_redirect(fake,
 
     tokens = store(tmp_path, base, post=spy)
     challenge = _abfrage(tokens.anmeldung_beginnen(GUTE_PARAMS)["authorize_url"])["code_challenge"]
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     url, form = sent[0]
     assert url == base + "/idp/v3/token"
     assert form["grant_type"] == "authorization_code" and form["code"] == GOOD_CODE
@@ -71,7 +72,7 @@ def test_a_bad_code_is_a_login_rejection_with_a_customer_text(fake, tmp_path):
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.LoginRejected) as error:
-        tokens.anmeldung_abschliessen("falsch")
+        tokens.anmeldung_abschliessen("falsch", **EIN_KONTO)
     assert "Anmeld" in error.value.text and "falsch" not in error.value.text
 
 
@@ -82,7 +83,7 @@ def test_the_pending_login_expires_after_ten_minutes(fake, tmp_path):
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     now[0] += 601
     with pytest.raises(oauth.NotLoggedIn):
-        tokens.anmeldung_abschliessen(GOOD_CODE)
+        tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
 
 
 def test_the_access_token_is_renewed_shortly_before_it_expires(fake, tmp_path):
@@ -91,7 +92,7 @@ def test_the_access_token_is_renewed_shortly_before_it_expires(fake, tmp_path):
     server._clock = lambda: now[0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     first = tokens.access_token()
     now[0] += 3600 - 30
     assert tokens.access_token() != first and server.tokens_issued == 2
@@ -104,7 +105,7 @@ def test_two_processes_renewing_at_once_share_one_refresh(fake, tmp_path):
     server._clock = lambda: now[0]
     first = store(tmp_path, base, wall=lambda: now[0])
     first.anmeldung_beginnen(GUTE_PARAMS)
-    first.anmeldung_abschliessen(GOOD_CODE)
+    first.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     now[0] += 3600 + 1
     second = store(tmp_path, base, wall=lambda: now[0])  # zweite Instanz = zweiter Prozess, gleiche Datei
     results, errors = [], []
@@ -129,7 +130,7 @@ def test_invalid_grant_clears_the_tokens_and_marks_the_login_expired(fake, tmp_p
     server._clock = lambda: now[0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     server.control({"invalid_grant": True})
     now[0] += 3601
     with pytest.raises(oauth.NotLoggedIn):
@@ -147,7 +148,7 @@ def test_an_unreachable_iam_is_not_a_logout(fake, tmp_path):
     server._clock = lambda: now[0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     server.stop()
     now[0] += 3601
     with pytest.raises(oauth.TokenUnavailable):
@@ -171,7 +172,7 @@ def test_a_rate_limited_or_failing_iam_is_not_a_logout(fake, tmp_path):
 
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     tokens._post = lambda *a, **k: Response(status[0])
     now[0] += 3601
     for code in (429, 408, 500, 503):
@@ -190,7 +191,7 @@ def test_other_client_errors_on_refresh_are_not_a_logout(fake, tmp_path, status,
     server._clock = lambda: now[0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     before = (tmp_path / "vicare.json").read_bytes()
 
     class Response:
@@ -214,7 +215,7 @@ def test_invalid_grant_with_400_or_401_is_a_logout(fake, tmp_path, status):
     server._clock = lambda: now[0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
 
     class Response:
         status_code = status
@@ -235,7 +236,7 @@ def test_a_malformed_token_response_is_not_a_logout(fake, tmp_path):
     server._clock = lambda: now[0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
 
     class Garbage:
         status_code = 200
@@ -254,7 +255,7 @@ def test_force_refresh_renews_a_fresh_token(fake, tmp_path):
     server, base = fake
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     first = tokens.access_token()
     assert tokens.access_token() == first and server.tokens_issued == 1
     assert tokens.access_token(force_refresh=True) != first and server.tokens_issued == 2
@@ -266,12 +267,12 @@ def test_a_refresh_during_a_new_login_keeps_the_pending_login_alive(fake, tmp_pa
     server, base = fake
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     tokens.anmeldung_beginnen(GUTE_PARAMS)  # erneute Anmeldung, das alte Token ist noch gueltig
     before = tokens.access_token()
     assert tokens.access_token(force_refresh=True) != before  # die Erneuerung laeuft dazwischen
     assert "pending" in json.loads((tmp_path / "vicare.json").read_text())
-    assert tokens.anmeldung_abschliessen(GOOD_CODE) is None
+    assert tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO) is None
     assert tokens.logged_in() and "pending" not in json.loads((tmp_path / "vicare.json").read_text())
 
 
@@ -296,7 +297,7 @@ def test_a_pending_login_survives_a_revoked_refresh_token(tmp_path):
     with pytest.raises(oauth.NotLoggedIn):
         tokens.access_token(force_refresh=True)
     assert tokens.expired() and "pending" in json.loads((tmp_path / "vicare.json").read_text())
-    assert tokens.anmeldung_abschliessen("code-vom-portal") is None
+    assert tokens.anmeldung_abschliessen("code-vom-portal", **EIN_KONTO) is None
     assert tokens.logged_in() and not tokens.expired()
 
 
@@ -333,7 +334,7 @@ def test_a_login_with_a_token_lifetime_beyond_float_range_is_not_stored(tmp_path
     tokens = _tokens_with_stub(tmp_path, {"access_token": "a2", "refresh_token": "r2", "expires_in": huge})
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.TokenUnavailable):
-        tokens.anmeldung_abschliessen("code")
+        tokens.anmeldung_abschliessen("code", **EIN_KONTO)
     assert not tokens.logged_in()
 
 
@@ -353,7 +354,7 @@ def test_a_pending_login_with_a_creation_time_beyond_float_range_is_refused(tmp_
     data["pending"]["created"] = huge
     tokens._save(data)
     with pytest.raises(oauth.NotLoggedIn):
-        tokens.anmeldung_abschliessen("code")
+        tokens.anmeldung_abschliessen("code", **EIN_KONTO)
 
 
 def _antwort_text(expires_in: str) -> str:
@@ -390,7 +391,7 @@ def test_a_login_with_a_token_lifetime_of_zero_or_less_is_not_stored(tmp_path, c
         tokens, _ = _tokens_mit_antwort(tmp_path, _antwort_text(lebensdauer))
         tokens.anmeldung_beginnen(GUTE_PARAMS)
         with pytest.raises(oauth.TokenUnavailable):
-            tokens.anmeldung_abschliessen("code")
+            tokens.anmeldung_abschliessen("code", **EIN_KONTO)
         assert not tokens.logged_in(), lebensdauer
     assert "unbrauchbare Antwort" in caplog.text
 
@@ -398,11 +399,11 @@ def test_a_login_with_a_token_lifetime_of_zero_or_less_is_not_stored(tmp_path, c
 def test_a_token_lifetime_of_one_second_is_taken_and_a_missing_one_means_an_hour(tmp_path):
     tokens, _ = _tokens_mit_antwort(tmp_path, '{"access_token": "a2", "refresh_token": "r2", "expires_in": 1}')
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("code")
+    tokens.anmeldung_abschliessen("code", **EIN_KONTO)
     assert json.loads((tmp_path / "vicare.json").read_text())["expires_at"] == 5001.0
     tokens, _ = _tokens_mit_antwort(tmp_path, '{"access_token": "a3", "refresh_token": "r3"}')
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen("code")
+    tokens.anmeldung_abschliessen("code", **EIN_KONTO)
     assert json.loads((tmp_path / "vicare.json").read_text())["expires_at"] == 8600.0
 
 
@@ -426,7 +427,7 @@ def test_a_login_with_expires_in_as_nan_or_infinity_is_not_stored(tmp_path, capl
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     caplog.set_level(logging.WARNING)
     with pytest.raises(oauth.TokenUnavailable):
-        tokens.anmeldung_abschliessen("code")
+        tokens.anmeldung_abschliessen("code", **EIN_KONTO)
     assert "unbrauchbare Antwort" in caplog.text and post.call_count == 1
     assert not tokens.logged_in()
     assert "access_token" not in json.loads((tmp_path / "vicare.json").read_text())  # nur der vorbereitete Zustand
@@ -451,7 +452,7 @@ def test_created_as_nan_or_infinity_in_the_token_file_makes_the_pending_login_vo
         json.dumps(daten).replace('"created": 0', '"created": ' + nicht_endlich))
     assert '"created": ' + nicht_endlich in (tmp_path / "vicare.json").read_text()
     with pytest.raises(oauth.NotLoggedIn):
-        tokens.anmeldung_abschliessen("code")
+        tokens.anmeldung_abschliessen("code", **EIN_KONTO)
     assert post.call_count == 0 and not tokens.logged_in()
 
 
@@ -470,7 +471,7 @@ def test_no_secret_reaches_logs_or_exception_texts(fake, tmp_path, caplog):
     tokens = store(tmp_path, base, wall=lambda: now[0])
     ergebnis = tokens.anmeldung_beginnen(GUTE_PARAMS)
     verifier = json.loads((tmp_path / "vicare.json").read_text())["pending"]["verifier"]
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     stored = json.loads((tmp_path / "vicare.json").read_text())
     secrets_seen = [verifier, stored["access_token"], stored["refresh_token"]]
     server.control({"invalid_grant": True})
@@ -479,7 +480,7 @@ def test_no_secret_reaches_logs_or_exception_texts(fake, tmp_path, caplog):
         tokens.access_token()
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.LoginRejected) as rejected:
-        tokens.anmeldung_abschliessen(GOOD_CODE)
+        tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     texts = [caplog.text, str(error.value), rejected.value.text, str(ergebnis)]
     for secret in secrets_seen:
         assert all(secret not in text for text in texts)
@@ -490,7 +491,7 @@ def test_forget_removes_everything_and_the_test_endpoints_need_the_flag(fake, tm
     server, base = fake
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     tokens.forget()
     assert not tokens.logged_in() and not (tmp_path / "vicare.json").exists()
     monkeypatch.setenv("SHG_VICARE_IAM_BASE", "http://evil.test")
@@ -629,7 +630,7 @@ def test_finish_takes_redirect_and_client_from_the_open_login_and_exchanges_the_
     tokens = store(tmp_path, base, post=post)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     verifier = json.loads((tmp_path / "vicare.json").read_text())["pending"]["verifier"]
-    assert tokens.anmeldung_abschliessen(GOOD_CODE) is None
+    assert tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO) is None
     assert tokens.logged_in() and tokens.access_token()
     assert sent[0]["redirect_uri"] == PORTAL_REDIRECT and sent[0]["client_id"] == GUTE_PARAMS["client_id"]
     assert sent[0]["code_verifier"] == verifier and sent[0]["code"] == GOOD_CODE
@@ -641,11 +642,11 @@ def test_finish_without_an_open_login_or_after_the_deadline_is_refused(fake, tmp
     now = [1000.0]
     tokens = store(tmp_path, base, wall=lambda: now[0])
     with pytest.raises(oauth.NotLoggedIn):
-        tokens.anmeldung_abschliessen(GOOD_CODE)
+        tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     now[0] += oauth.PENDING_SECONDS + 1
     with pytest.raises(oauth.NotLoggedIn):
-        tokens.anmeldung_abschliessen(GOOD_CODE)
+        tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     assert not tokens.logged_in()
 
 
@@ -654,9 +655,9 @@ def test_the_open_login_is_used_once_even_when_the_exchange_fails(fake, tmp_path
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.LoginRejected):
-        tokens.anmeldung_abschliessen("falscher-code")
+        tokens.anmeldung_abschliessen("falscher-code", **EIN_KONTO)
     with pytest.raises(oauth.NotLoggedIn):
-        tokens.anmeldung_abschliessen(GOOD_CODE)
+        tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
 
 
 def test_the_open_login_is_gone_also_when_the_iam_is_unreachable(tmp_path):
@@ -666,7 +667,7 @@ def test_the_open_login_is_gone_also_when_the_iam_is_unreachable(tmp_path):
     tokens = store(tmp_path, "http://iam.test", post=post)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.TokenUnavailable):
-        tokens.anmeldung_abschliessen(GOOD_CODE)
+        tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     assert "pending" not in json.loads((tmp_path / "vicare.json").read_text())
 
 
@@ -674,11 +675,11 @@ def test_a_failed_new_login_keeps_an_existing_one(fake, tmp_path):
     server, base = fake
     tokens = store(tmp_path, base)
     tokens.anmeldung_beginnen(GUTE_PARAMS)
-    tokens.anmeldung_abschliessen(GOOD_CODE)
+    tokens.anmeldung_abschliessen(GOOD_CODE, **EIN_KONTO)
     alt = tokens.access_token()
     tokens.anmeldung_beginnen(GUTE_PARAMS)
     with pytest.raises(oauth.LoginRejected):
-        tokens.anmeldung_abschliessen("falscher-code")
+        tokens.anmeldung_abschliessen("falscher-code", **EIN_KONTO)
     assert tokens.logged_in() and tokens.access_token() == alt
 
 
@@ -689,5 +690,5 @@ def test_state_verifier_and_url_never_reach_the_log(fake, tmp_path, caplog):
     url = tokens.anmeldung_beginnen(GUTE_PARAMS)["authorize_url"]
     verifier = json.loads((tmp_path / "vicare.json").read_text())["pending"]["verifier"]
     with pytest.raises(oauth.LoginRejected):
-        tokens.anmeldung_abschliessen("falscher-code")
+        tokens.anmeldung_abschliessen("falscher-code", **EIN_KONTO)
     assert _abfrage(url)["state"] not in caplog.text and verifier not in caplog.text and url not in caplog.text

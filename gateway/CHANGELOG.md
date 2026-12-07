@@ -2,6 +2,13 @@
 
 ## Unveröffentlicht
 
+- Viessmann-Anmeldung: Das Gateway bindet die gespeicherte Anmeldung lokal an die Anlage und ersetzt sie nur durch ein Konto,
+  das diese Anlage sieht (bei noch ungebundener alter Anmeldung müssen das bisherige und das neue Konto die Anlage der
+  lokal gespeicherten Konfiguration sehen); sonst meldet es `fremdes_konto` und die Anmeldung bleibt unverändert. Lehnt die API
+  das bisherige Zugangstoken ab, erneuert das Gateway es einmal und prüft erneut; nur ein vom Hersteller widerrufenes Konto
+  gilt als beendet, sonst bleibt die bisherige Anmeldung (`anlage_nicht_erreichbar`). Vor Abschluss der Einrichtung (noch keine
+  Anlage in der lokalen Konfiguration) ersetzt ein Konto die ungebundene Anmeldung frei, wenn es jede Anlage sieht, die das
+  bisherige Konto sieht (dasselbe Konto, erneut angemeldet); ein Konto mit anderen Anlagen bleibt `fremdes_konto`.
 - Eine Kälteschutz-Auslösung ohne Eingriff übersteht einen Neustart des Gateways, bis der Gerätekern die Meldung an den
   Server gesendet hat (nicht nur bis zur Übergabe an den Gerätekern, etwa nach einem Stromausfall während der
   Auslösung): Der Eintrag wird erst nach dem Versand gestrichen. Nach einem Neustart zwischen Versand und Streichen
