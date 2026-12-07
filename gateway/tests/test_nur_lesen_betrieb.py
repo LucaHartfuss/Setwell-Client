@@ -351,13 +351,15 @@ def test_pilot_with_an_active_subscription_reports_and_flags_the_frost_protectio
 
 def test_pilot_with_an_inactive_subscription_before_the_end_reports_the_frost_protection(world, gesperrt, schreibaufrufe):
     """Abo-Abfrage `inaktiv`: Notbetrieb bis zum Fristende, der lokale Check laeuft weiter; die Telemetrie schickt nur
-    Raumwerte, ohne Kennzeichen (die Meldung ist dann der einzige Hinweis an den Server)."""
+    Raumwerte, dazu das Kennzeichen `kaelteschutz` (wie im Lesebetrieb nach dem Ende)."""
     _einrichten(world, _pilot("inaktiv"))
     assert world.result.store.state.abo_inactive_since is not None
     _viertelstunden(world, 4, FROST)
     assert _kaelteschutz(world) == "frost"
     assert len(_kaelteschutz_meldungen(world)) == 1
-    assert world.link.of("telemetry") and set(_kennzeichen(world)) == {"fehlt"}
+    assert world.link.of("telemetry") and _kennzeichen(world)[-1] == "frost"
+    assert "fehlt" not in _kennzeichen(world)
+    assert "room_target" not in world.link.of("telemetry")[-1]  # nur Raumwerte, nicht das volle Paket
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 

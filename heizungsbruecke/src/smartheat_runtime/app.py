@@ -577,7 +577,10 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
     state = rt.store.state
     # Nur Raumwerte senden: ausser Betrieb und in der Testphase ohne Setwell, sobald das Freiabo abgelaufen ist. Der Server
     # braucht dann den Fuehler, um den Kreis nach dem Ende ohne Wechsel in den Zustand zu setzen, den das Ende verlangt.
-    nur_raeume = (kreiszustand.ausser_betrieb(rt) or rt.lesebetrieb
+    # Ein Kreis, der ohne Abo lesen darf (Schreibsperre, gehuellter Treiber), meldet das Kaelteschutz-Kennzeichen schon
+    # in der Frist, nicht erst nach dem Ende: Zweck ist die Kaelte-Meldung an den Besitzer (ohne gebuchten Dienst, S-11).
+    liest = rt.lesebetrieb or (rt.lesebetrieb_moeglich and state.abo_inactive_since is not None)
+    nur_raeume = (kreiszustand.ausser_betrieb(rt) or liest
                   or (testphase.aktiv(rt) and state.abo_inactive_since is not None))
     if (state.abo_inactive_since is not None and not nur_raeume) or rt.mqtt_client is None:
         return
@@ -596,8 +599,8 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
             failsafe_active=False if ausser else state.delivery.notbetrieb,
             kreis=rt.config.kreis, nur_raeume=True,
             # Lesebetrieb ohne Abo: dazu die Kennzeichen, damit die Kaelte-Meldung des Servers weiterlaeuft
-            kennzeichen=rt.lesebetrieb, kaelteschutz=state.kaelteschutz_art or telemetry.KAELTESCHUTZ_AUS,
-            testphase_ohne=rt.lesebetrieb or testphase.aktiv(rt),
+            kennzeichen=liest, kaelteschutz=state.kaelteschutz_art or telemetry.KAELTESCHUTZ_AUS,
+            testphase_ohne=liest or testphase.aktiv(rt),
         )  # Schutz-Telemetrie: nur Raumwerte fuer die Frostnaehe, keine Hebel- und Regelungsdaten
         return
     datenfehler = state.delivery.datenfehler
