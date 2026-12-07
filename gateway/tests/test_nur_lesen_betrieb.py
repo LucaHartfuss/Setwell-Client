@@ -363,6 +363,27 @@ def test_pilot_with_an_inactive_subscription_before_the_end_reports_the_frost_pr
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 
+@pytest.mark.parametrize("zustand", ZUSTAENDE, ids=["in_betrieb", "ohne_feld", "testphase_ohne"])
+def test_a_restart_when_locked_within_the_grace_period_still_sends_the_telemetry(world, gesperrt, schreibaufrufe, zustand):
+    """Neustart unter Sperre, Abo inaktiv, vor dem Fristende: die MQTT-Verbindung steht, die Telemetrie schickt nur
+    Raumwerte und das Kennzeichen `kaelteschutz`; geschrieben und gesetzt wird nichts."""
+    _frist_beginnt_vor(world, tage=10)
+    dokument = _dokument(zustand)
+    dokument["kreise"][0]["abo"] = "inaktiv"
+    _einrichten(world, dokument)
+    world.start_runtime()  # der Neustart
+    world.connect()
+    rt = world.result
+    assert rt.store.state.abo_inactive_since is not None and not entitlement.ist_beendet(world.paths.entitlement(1))
+    assert rt.mqtt_client is not None
+    vorher = len(world.link.of("telemetry"))
+    _viertelstunden(world, 4, FROST)
+    neu = world.link.of("telemetry")[vorher:]
+    assert neu and neu[-1].get("kaelteschutz") == "frost"
+    assert "room_actual" in neu[-1] and "room_target" not in neu[-1]
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
 def test_pilot_with_an_inactive_subscription_reports_the_deviation_trigger_before_the_end(world, gesperrt):
     _einrichten(world, _pilot("inaktiv"))
     _viertelstunden(world, 16, 17.5)
