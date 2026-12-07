@@ -24,6 +24,7 @@ class Paths:
     rastung = property(lambda self: self.data / "device" / "sicherheitssatz.json")  # = device_dir / rastung.DATEI
     agent_state = property(lambda self: self.data / "agent_state.json")
     wlan_gesehen = property(lambda self: self.data / "wlan_gesehen.json")  # zuletzt gemeldeter Stand von host/wlan_wechsel.json
+    schutz_offen = property(lambda self: self.data / "schutz_offen.json")  # Kreise mit Ausloesung, die noch auf die Verbindung warten
     runtime_dir = property(lambda self: self.data / "runtime")
     inventur = property(lambda self: self.data / "inventur.json")
     #: Sicherung im Format vor der Kreisordnung; die Laufzeit liest sie nie, nur ihr Vorhandensein stoppt den Start
