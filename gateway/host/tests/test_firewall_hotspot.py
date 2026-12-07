@@ -42,7 +42,8 @@ REGELN = {
         f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 53 meta mark set {MARKE} accept',
         # 443 geht bis zum Host (input), dort verweigert ihn eine schnelle Ablehnung; ein `reject` gibt es nicht in prerouting
         f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 443 accept',
-        f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 80 accept',
+        # Geraeteseite: die Marke laesst die Haupttabelle tcp 80 vor DNAT durch (sonst verwirft sie es, nftables.conf)
+        f'iifname "wlan0" ip daddr {ADRESSE} tcp dport 80 meta mark set {MARKE} accept',
         'iifname "wlan0" drop',
     ],
     "forward": [
@@ -186,7 +187,7 @@ def test_accepts_from_the_hotspot_are_exactly_the_intended_ones():
     assert sum("udp dport 67" in r for r in alle) == 2
     assert sum("udp dport 53" in r for r in alle) == 2 and sum("tcp dport 53" in r for r in alle) == 2
     assert sum("tcp dport 443 accept" in r for r in alle) == 1
-    assert sum("tcp dport 80 accept" in r for r in alle) == 1
+    assert sum("tcp dport 80 meta mark set" in r for r in alle) == 1
     assert sum("tcp dport 8080" in r for r in alle) == 1 and sum("tcp sport 8080" in r for r in alle) == 1
     assert not any("saddr" in r or "udp dport 68" in r for r in alle)
 
@@ -293,7 +294,7 @@ def test_dhcp_is_open_only_to_the_hotspot_address_and_the_broadcast_and_marks_on
     assert _verdikt("prerouting", _paket("255.255.255.255", "udp", 67, 68)) == "accept"
     assert _verdikt("prerouting", _paket(STATION, "udp", 67, 68)) == "drop"
     marken = [r for r in _kette(_text(), "prerouting") if f"mark set {MARKE}" in r]
-    assert len(marken) == 3
+    assert len(marken) == 4  # DHCP, DNS udp und tcp, tcp 80 (Geraeteseite)
     for regel in marken:
         assert f"ip daddr {ADRESSE} " in regel or "{ 10.213.47.1, 255.255.255.255 } udp sport 68 udp dport 67" in regel
 
@@ -328,10 +329,10 @@ def test_dhcp_reaches_the_host_only_by_mark_and_the_main_table_accepts_exactly_t
     marken = [r for r in regeln if "mark" in r]
     assert sorted(marken) == sorted([f'iifname "wlan0" meta mark {MARKE} udp dport {d} accept' for d in (67, 53)] + [
         f'iifname "wlan0" meta mark {MARKE} tcp dport 53 accept'])
-    # Die Marke steht in der Hotspot-Tabelle nur an den Regeln fuer DHCP und DNS in prerouting
+    # Die Marke steht in der Hotspot-Tabelle nur an den Regeln fuer DHCP, DNS und die Geraeteseite (tcp 80) in prerouting
     setzt = [r for r in _kette(_text(), "prerouting") if f"mark set {MARKE}" in r]
-    assert [("udp dport 67" in r, "udp dport 53" in r, "tcp dport 53" in r) for r in setzt] == [
-        (True, False, False), (False, True, False), (False, False, True)]
+    assert [("udp dport 67" in r, "udp dport 53" in r, "tcp dport 53" in r, "tcp dport 80" in r) for r in setzt] == [
+        (True, False, False, False), (False, True, False, False), (False, False, True, False), (False, False, False, True)]
     assert "tcp" not in setzt[0]
     # Die Haupttabelle ist sonst unveraendert offen: kein weiterer Zugang fuer wlan0
     assert "wlan0" not in " ".join(r for r in regeln if r not in marken)

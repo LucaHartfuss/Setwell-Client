@@ -2,6 +2,11 @@
 
 ## Unveröffentlicht
 
+- Die Geräteseite antwortet nur noch im eigenen Hotspot: ein Absender im Heimnetz bekommt keine Antwort (die Verbindung
+  wird ohne Antwort geschlossen). Die Passwort-Anmeldung (`/anmelden`), die Startseite mit Link und QR-Code zur Anmeldung
+  beim Hersteller, `/healthz` auf Port 80 und der Seitenanteil von `SHG_DIAG_HOSTNAMES` entfallen (der Gesundheitsserver
+  auf 8081 behält ihn); Status, Übernahmemaske und WLAN-Wahl bleiben im Hotspot.
+
 - Geräteseite im Hotspot: Das Captive-Fenster von Android und iOS ruft die Seite als fremde Seite (`Sec-Fetch-Site:
   cross-site`) ab; das Laden der Seite per GET im offenen Hotspot gilt deshalb nicht mehr als Fremdaufruf (nur als
   Navigation, nur im Hotspot; jedes Absenden behält Token und Origin-Prüfung).
@@ -13,7 +18,7 @@
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
   braucht (Gesamtfrist ab Beginn; das Schließen des Hotspots zählt mit, wird aber nicht gekürzt); danach gilt „Netz nicht
   gefunden“, die Altprofile kommen zurück.
-- Die lokale Seite des Gateways (Geräteseite, Hotspot, Anmeldung) heißt im Browser-Tab und in ihren Texten „Setwell“
+- Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
