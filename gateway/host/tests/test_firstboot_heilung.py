@@ -99,16 +99,16 @@ def test_nach_jedem_geladenen_archiv_wird_synchronisiert_bevor_der_merker_steht(
         ereignisse.append(("sync", _merker(root)))
 
     _lauf(root, FakeCompose(), werkein, load=lambda a: ereignisse.append(("laden", a.stem[:1])), sync=sync)
-    # erster Docker-Start, dann je Archiv: laden, sync (der Merker des Archivs ist noch nicht da)
-    assert ereignisse == [("sync", []), ("laden", "a"), ("sync", []), ("laden", "b"), ("sync", [ARCHIV_A])]
+    # erster Docker-Start, Merker "laden-offen" gesichert, dann je Archiv: laden, sync (der Merker des Archivs fehlt noch)
+    assert ereignisse == [("sync", []), ("sync", []), ("laden", "a"), ("sync", []), ("laden", "b"), ("sync", [ARCHIV_A])]
 
 
 def test_der_erste_docker_start_wird_nur_einmal_synchronisiert(root, werkein):
     zaehler = []
     _lauf(root, FakeCompose(), werkein, sync=lambda: zaehler.append(1))
-    assert len(zaehler) == 3  # erster Start und zwei Archive
+    assert len(zaehler) == 4  # erster Start, Lade-Merker und zwei Archive
     _lauf(root, FakeCompose(), werkein, sync=lambda: zaehler.append(1))
-    assert len(zaehler) == 3  # nichts neu zu sichern
+    assert len(zaehler) == 4  # nichts neu zu sichern
 
 
 def test_ein_gescheitertes_laden_synchronisiert_nicht_und_schreibt_keinen_merker(root, werkein):
@@ -119,11 +119,167 @@ def test_ein_gescheitertes_laden_synchronisiert_nicht_und_schreibt_keinen_merker
 
     with pytest.raises(bundles.LoadError):
         _lauf(root, FakeCompose(), werkein, load=kaputt, sync=lambda: zaehler.append(1))
-    assert zaehler == [1] and _merker(root) == []  # nur der erste Docker-Start
+    assert zaehler == [1, 1] and _merker(root) == []  # nur erster Docker-Start und Lade-Merker, nichts nach dem Laden
 
 
 def test_run_synchronisiert_standardmaessig_mit_os_sync():
     assert inspect.signature(firstboot.run).parameters["sync"].default is os.sync
+
+
+# --- Merker "laden-offen" und Anstoss der Heilung -----------------------------------------------------------------------
+
+
+def _host(root, name):
+    datei = root / "host" / name
+    return datei.read_text().strip() if datei.exists() else None
+
+
+def _setze(root, name, text):
+    datei = root / "host" / name
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    datei.write_text(text + "\n")
+
+
+def _z10(root, alter_boot="boot-alt"):
+    """Z10: Archiv A geladen, B fehlt (Schnitt waehrend des Ladens), der Merker des alten Boots steht."""
+    _setze(root, "geladen/" + ARCHIV_A, "geladen")
+    _setze(root, "laden-offen", alter_boot)
+
+
+def test_z10_merker_eines_vorigen_boots_loest_exit_76_aus_ohne_laden_und_up(root, werkein):
+    _z10(root)
+    geladen, compose = [], FakeCompose()
+    code = _lauf(root, compose, werkein, boot_id=lambda: "boot-neu", load=geladen.append)
+    assert code == firstboot.EXIT_HEILEN == 76
+    assert geladen == [] and compose.ups == []
+    assert _host(root, "heilgrund") == "boot-neu laden-offen boot-alt"
+    assert _host(root, "laden-offen") == "boot-alt"  # bleibt, bis die Heilung oder der Lauf ihn aufraeumt
+
+
+def test_merker_desselben_boots_ist_kein_ausloeser(root, werkein):
+    _z10(root, alter_boot="boot-neu")
+    geladen = []
+    code = _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu", load=geladen.append)
+    assert code == 0 and [a.stem[0] for a in geladen] == ["b"]
+    assert _host(root, "heilgrund") is None and _host(root, "laden-offen") is None
+
+
+SYSTEM = {"version": "0.3.1", "phase": "installiere", "slot_alt": "A", "seit": None, "grund": None, "ablehnen": None}
+
+
+@pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.3.1"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
+def test_ein_offener_updater_auftrag_haelt_die_heilung_an_der_merker_bleibt(root, werkein, zustand, caplog):
+    updater.State(current="0.3.0", **zustand).save(root / "updater" / "state.json")
+    _z10(root)
+    with caplog.at_level(logging.INFO):
+        code = _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu")
+    assert code == 0 and _host(root, "heilgrund") is None
+    assert _host(root, "laden-offen") == "boot-alt"  # auch nach dem Laden: der Auftrag gehoert dem Updater
+    assert any("laden-offen" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("zaehler, heilmerker", [("2", None), ("3", None), (None, "heilung"), (None, "heilung-neustart")])
+def test_ausgeschoepfte_heilung_meldet_fehler_ohne_76_und_loescht_den_merker(root, werkein, caplog, zaehler, heilmerker):
+    _z10(root)
+    if zaehler:
+        _setze(root, "speicherheilungen", zaehler)
+    if heilmerker:
+        _setze(root, heilmerker, "boot-neu")
+    with caplog.at_level(logging.ERROR):
+        code = _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu")
+    assert code == 0 and _host(root, "heilgrund") is None
+    assert "FEHLER: Docker-Speicher verdaechtig, Heilung ausgeschoepft" in caplog.text
+    assert _host(root, "laden-offen") is None  # sonst heilte jeder Folgeboot neu
+
+
+def test_zaehler_eins_oder_heilmerker_eines_alten_boots_sperren_nicht(root, werkein):
+    _z10(root)
+    _setze(root, "speicherheilungen", "1")
+    _setze(root, "heilung", "boot-vorvorher")
+    _setze(root, "heilung-neustart", "boot-vorvorher")
+    assert _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu") == firstboot.EXIT_HEILEN
+
+
+def test_der_zaehler_der_speicherheilungen_faellt_nach_der_phase_gestartet(root, werkein):
+    _setze(root, "speicherheilungen", "1")
+    _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu")
+    assert _host(root, "speicherheilungen") is None
+
+
+def test_der_zaehler_bleibt_stehen_wenn_nichts_gestartet_wurde(root, werkein):
+    updater.State(current="0.3.0", in_progress={"version": "0.3.1"}).save(root / "updater" / "state.json")
+    _setze(root, "speicherheilungen", "1")
+    _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu")
+    assert _host(root, "speicherheilungen") == "1"
+
+
+def test_merker_und_sync_stehen_vor_dem_ersten_load(root, werkein):
+    ereignisse = []
+
+    def sync():
+        ereignisse.append(("sync", _host(root, "laden-offen")))
+
+    _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-1", sync=sync,
+          load=lambda a: ereignisse.append(("laden", _host(root, "laden-offen"))))
+    erstes_laden = next(i for i, e in enumerate(ereignisse) if e[0] == "laden")
+    assert ("sync", "boot-1") in ereignisse[:erstes_laden]  # Merker steht und ist gesichert, bevor geladen wird
+    assert [e for e in ereignisse if e[0] == "laden"] == [("laden", "boot-1"), ("laden", "boot-1")]
+
+
+def test_merker_steht_auch_im_zweig_image_fehlt_alle_neu_laden(root, werkein):
+    for digest in (ARCHIV_A, ARCHIV_B):
+        _setze(root, "geladen/" + digest, "geladen")
+    antworten = iter([False] + [True] * 10)
+
+    class OhneImage(FakeCompose):
+        def has_image(self, ref):
+            return next(antworten)
+
+    ereignisse, syncs = [], []
+    _lauf(root, OhneImage(), werkein, boot_id=lambda: "boot-1", sync=lambda: syncs.append(_host(root, "laden-offen")),
+          load=lambda a: ereignisse.append((_host(root, "laden-offen"), len(syncs))))
+    assert [e[0] for e in ereignisse] == ["boot-1", "boot-1"]
+    assert "boot-1" in syncs[:ereignisse[0][1]]  # gesichert vor dem ersten load
+
+
+def test_der_merker_faellt_erst_nach_dem_sync_des_letzten_load(root, werkein):
+    ereignisse = []
+
+    def sync():
+        ereignisse.append(("sync", _host(root, "laden-offen")))
+
+    _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-1", sync=sync, load=lambda a: ereignisse.append(("laden",)))
+    assert ereignisse[-1] == ("sync", "boot-1")  # das sync nach dem letzten load sieht den Merker noch
+    assert _host(root, "laden-offen") is None
+    assert _host(root, "geladen/" + ARCHIV_B) == "geladen"  # Lade-Merker stehen, bevor der Merker faellt
+
+
+def test_ohne_zu_ladendes_archiv_kein_merker(root, werkein):
+    for digest in (ARCHIV_A, ARCHIV_B):
+        _setze(root, "geladen/" + digest, "geladen")
+    syncs = []
+    _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-1", sync=lambda: syncs.append(_host(root, "laden-offen")))
+    assert set(syncs) <= {None} and _host(root, "laden-offen") is None
+
+
+def test_ein_gescheitertes_laden_laesst_den_merker_stehen(root, werkein):
+    def kaputt(archiv):
+        raise bundles.LoadError("boom")
+
+    with pytest.raises(bundles.LoadError):
+        _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-1", load=kaputt)
+    assert _host(root, "laden-offen") == "boot-1"
+    # der Wiederholungslauf im selben Boot (30 s) ist kein Ausloeser
+    assert _lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-1") == 0
+
+
+def test_fehlende_images_nach_dem_laden_loeschen_auch_den_merker(root, werkein):
+    class OhneImage(FakeCompose):
+        def has_image(self, ref):
+            return False
+
+    assert _lauf(root, OhneImage(), werkein, boot_id=lambda: "boot-1") == 1
+    assert _host(root, "laden-offen") is None
 
 
 # --- Heilung ------------------------------------------------------------------------------------------------------------

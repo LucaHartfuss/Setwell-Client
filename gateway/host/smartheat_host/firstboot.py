@@ -16,6 +16,10 @@ Zwei Schritte, zwei Units (R10: der Updater darf nicht hinter dem Laden der Arch
   Fehler); erkennt er dabei keinen Dienst, startet er nichts und endet mit Exit 1 (`up` ohne Liste startete alles). Die
   Phase `gestartet` steht nur nach einem tatsaechlichen `up` (voll oder Teilstart), nicht wenn der Updater uebernimmt;
   mit Geraet schreibt er vorher `host/zigbee_adapter` (Eigenschaft der udev-Regel) und startet alles. Ein offener
+  Merker `host/laden-offen` (Boot-Kennung) steht ab vor dem ersten `load` bis nach dem sync des letzten; findet ihn ein
+  spaeterer Boot, endet der Schritt vor jedem load und up mit Exit 76 (`host/heilgrund`), ausser bei offenem Updater-Auftrag
+  oder ausgeschoepfter Heilung (`host/speicherheilungen` >= 2, Heilmerker dieses Boots: Meldung FEHLER, Lauf wie sonst). Ein
+  offener
   Updater-Auftrag (in_progress oder ein Systemwechsel `system`, auch erst waehrend des Ladens eroeffnet) oder ein
   Bundle-Wechsel gehoert dem Updater: dann nur laden, nicht starten.
 - `zigbee` (smartheat-zigbee.service, von der udev-Regel beim Einstecken des Sticks gezogen, auch beim Kaltstart): unter
@@ -51,6 +55,7 @@ from smartheat_host import bundles, updater
 
 logger = logging.getLogger(__name__)
 EXIT_RETRY = 75
+EXIT_HEILEN = 76  # `start` verlangt die Heilung des Docker-Speichers: Unit-Anstoss (OnFailure), kein Wiederholen im 30-s-Takt
 WERKSEINSTELLUNG = Path("/opt/smartheat/werkseinstellung")
 CONTAINER_UID = 1000  # die Laufzeit und Mosquitto/Zigbee2MQTT schreiben als uid 1000
 #: (Ordner unter SHG_ROOT, Modus, Besitzer-uid, Besitzer-gid); die Reihenfolge legt Eltern vor Kindern an. Bind-Quellen der
@@ -204,6 +209,28 @@ def _phase(root: Path, boot: str, name: str) -> None:
         logger.warning("Startphase %s nicht festgehalten: %s", name, error)
 
 
+def _lesen(datei: Path) -> str | None:
+    """Erste Zeile einer Merkerdatei; None, wenn sie fehlt, nicht lesbar oder leer ist."""
+    try:
+        zeilen = datei.read_text().split()
+    except OSError:
+        return None
+    return zeilen[0] if zeilen else None
+
+
+def _heilung_ausgeschoepft(root: Path, boot: str) -> bool:
+    """Die Heilung ist ausgeschoepft: `host/speicherheilungen` >= 2 (ein unlesbarer Zaehler gilt vorsorglich als erreicht) oder
+    ein Heilmerker (`heilung`, `heilung-neustart`) traegt die Kennung dieses Boots."""
+    zaehler = _lesen(root / "host" / "speicherheilungen")
+    if zaehler is not None:
+        try:
+            if int(zaehler) >= 2:
+                return True
+        except ValueError:
+            return True
+    return any(_lesen(root / "host" / name) == boot for name in ("heilung", "heilung-neustart"))
+
+
 def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Callable[[Path], None] = bundles.docker_load,
         path_exists: Callable[[str], bool] = os.path.exists, sync: Callable[[], None] = os.sync,
         boot_id: Callable[[], str] = _boot_id, adapter: Callable[[], str | None] | None = None) -> int:
@@ -214,6 +241,22 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
     state = updater.State.load(root / "updater" / "state.json")
     version = None if state.in_progress or state.system else state.current
     text = (bundles.BundleStore(root).dir(version) / "docker-compose.yml").read_text() if version is not None else ""
+    offen = root / "host" / "laden-offen"
+    fremder_merker = False
+    alter_boot = _lesen(offen)
+    if alter_boot and alter_boot != boot:
+        # Ein voriger Boot brach waehrend des Ladens ab: der Docker-Speicher kann Schichten ohne Daten halten (Z10), die ein
+        # erneutes Laden nicht ersetzt. Vor jedem load und up: die Heilung setzt den Speicher zurueck.
+        if state.in_progress or state.system:
+            fremder_merker = True  # der Updater hat den Stack, eine Heilung stoerte seinen Auftrag; der Merker bleibt
+            logger.warning("laden-offen eines vorigen Boots, aber ein Updater-Auftrag ist offen: keine Heilung, Merker bleibt")
+        elif _heilung_ausgeschoepft(root, boot):
+            logger.error("FEHLER: Docker-Speicher verdaechtig, Heilung ausgeschoepft")
+            offen.unlink(missing_ok=True)  # sonst heilte jeder Folgeboot neu: `gestartet` setzt den Zaehler zurueck
+        else:
+            dateien.schreiben_text(root / "host" / "heilgrund", f"{boot} laden-offen {alter_boot}\n", modus=dateien.LESBAR)
+            logger.error("laden-offen aus Boot %s: Docker-Speicher wird zurueckgesetzt (Exit %d)", alter_boot, EXIT_HEILEN)
+            return EXIT_HEILEN
     bereit = root / "host" / "dockerbereit"
     if not bereit.exists():
         # Docker hat seinen Speicher frisch angelegt: auf den Datentraeger, bevor ein Stromausfall ihn halb geschrieben laesst
@@ -226,15 +269,20 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
         for alter_merker in (root / "host" / "geladen").glob("*"):
             alter_merker.unlink(missing_ok=True)
     neue_merker = []
-    for archive in archives:
+    zu_laden = [archive for archive in archives if not (root / "host" / "geladen" / archive.stem).exists()]
+    if zu_laden and not fremder_merker:
+        # Vor dem ersten load gesichert: ein Schnitt mitten im Laden hinterlaesst ihn dem naechsten Boot als Befund
+        dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
+        sync()
+    for archive in zu_laden:
         merker = root / "host" / "geladen" / archive.stem
-        if merker.exists():
-            continue
         load(archive)
         sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
         dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
         neue_merker.append(merker)
         logger.info("Image geladen: %s", archive.name)
+    if zu_laden and not fremder_merker:
+        offen.unlink(missing_ok=True)  # erst nach dem sync des letzten load und nach allen Lade-Merkern
     fehlen = [ref for ref in images if not compose.has_image(ref)]
     if fehlen:
         # Ein Archiv traegt kein Image unter seinem Namen: die Merker dieses Laufs gelten erst, wenn die Images da sind
@@ -271,6 +319,7 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
                     compose.up(version, dienste)
                 logger.info("Bundle %s gestartet", version)
                 _phase(root, boot, "gestartet")  # nur nach einem tatsaechlichen `up`
+                (root / "host" / "speicherheilungen").unlink(missing_ok=True)  # ein gesunder Start loest die Obergrenze
     return 0
 
 
