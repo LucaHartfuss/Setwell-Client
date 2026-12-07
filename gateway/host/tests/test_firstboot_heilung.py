@@ -687,6 +687,7 @@ def test_die_sperre_umschliesst_stopp_und_start(heil):
 
 @pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
 def test_ein_auftrag_unter_der_sperre_verweigert_und_laesst_laden_offen_stehen(heil, caplog, zustand):
+    heil.ergebnis = "success"
     _setze(heil.root, "laden-offen", "boot-alt")
     _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
     updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
@@ -708,6 +709,7 @@ def test_der_auftrag_wird_unter_der_sperre_erneut_geprueft(heil):
                 updater.State(current="0.3.0", in_progress={"version": "0.4.0"}).save(heil.root / "updater" / "state.json")
                 yield
 
+    heil.ergebnis = "success"
     heil.compose = Wettlauf(heil.ereignisse)
     _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
     assert heil.heilen() == 0
@@ -781,12 +783,26 @@ def test_bei_gescheitertem_docker_heilt_stufe_2_auch_bei_offenem_auftrag(heil, z
 
 @pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
 def test_ein_heilgrund_dieses_boots_verweigert_bei_offenem_auftrag_der_merker_bleibt(heil, zustand):
+    heil.ergebnis = "success"
     _setze(heil.root, "laden-offen", "boot-alt")
     _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
     updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
     assert heil.heilen() == 0
     assert heil.systemctl.docker_aufrufe() == [] and _zaehler(heil) is None
     assert _host(heil.root, "laden-offen") == "boot-alt"
+
+
+@pytest.mark.parametrize("zustand", [{"in_progress": {"version": "0.4.0"}}, {"system": SYSTEM}], ids=["in_progress", "system"])
+def test_ein_heilgrund_dieses_boots_heilt_bei_gescheitertem_docker_trotz_offenem_auftrag(heil, zustand):
+    """Ein Auftrag entsteht im Fenster vor der Sperre, heilen verweigert, firstboot startet neu, Docker scheitert im selben
+    Boot: der zweite Aufruf darf nicht erneut verweigern, der Updater braucht Docker."""
+    heil.ergebnis = "start-limit-hit"
+    _setze(heil.root, "laden-offen", "boot-alt")
+    _setze(heil.root, "heilgrund", "boot-1 laden-offen boot-alt")
+    updater.State(current="0.3.0", **zustand).save(heil.root / "updater" / "state.json")
+    assert heil.heilen() == 0
+    assert heil.systemctl.docker_aufrufe() == AUFRUFE and _zaehler(heil) == "1"
+    assert _host(heil.root, "heilung") == "boot-1" and _host(heil.root, "laden-offen") is None
 
 
 def test_ein_heilgrund_eines_anderen_boots_zaehlt_nicht_als_weg_laden_offen(heil):
