@@ -1,9 +1,17 @@
 # Changelog SmartHeat-Gateway
 
-## Unveröffentlicht
+## 1.1.1
 
 - Bricht der Strom beim ersten Laden der Programmpakete ab, erkennt das Gateway den halb beschriebenen Speicher beim
   nächsten Start, setzt ihn selbst zurück und läuft danach wieder; Einstellungen und Daten bleiben erhalten.
+- Das Gateway startet auch ohne eingesteckten Zigbee-Stick vollständig. Wird der Stick später eingesteckt, startet der
+  Funk von selbst nach.
+- Neue Leuchtanzeige: Ist das Gateway 15 Minuten nach dem Einschalten noch nicht betriebsbereit, zeigt die LED das an,
+  statt weiter „startet“ zu melden.
+- Der Einrichtungs-Hotspot öffnet erst, wenn das Gateway betriebsbereit ist; so verbindet sich das Handy nicht mit
+  einem Gerät, das noch startet.
+- Das Passwort auf dem Etikett besteht nur noch aus Kleinbuchstaben und Ziffern (13 Zeichen) und lässt sich am Handy
+  ohne Umschalttaste eingeben. Betrifft neu bespielte Geräte.
 
 ## 1.1.0
 
