@@ -696,6 +696,31 @@ def test_verbinden_misserfolg_laesst_kein_profil_zurueck_auch_nicht_ohne_autocon
     assert not profil(pfade).exists()
 
 
+def test_profile_loeschen_entfernt_alle_profile_und_die_sicherung(funk, pfade):
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    (ordner / ".sicherung.neu").mkdir()  # Rest einer unterbrochenen Sicherung
+    (ordner / "Heim.psk").write_text("[Security]\nPassphrase=heimheim\n")
+    (ordner / "Offen.open").write_text("")
+    funk.profile_loeschen()
+    assert sorted(p.name for p in ordner.iterdir()) == []
+
+
+def test_profile_loeschen_ohne_ordner_ist_kein_fehler(funk, pfade):
+    assert not pfade["iwd_ordner"].exists()
+    funk.profile_loeschen()
+
+
+def test_nach_dem_loeschen_spielt_der_start_keine_alten_profile_zurueck(funk, pfade):
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    funk.profile_loeschen()
+    funk.profile_zurueckspielen()
+    assert list(ordner.iterdir()) == []
+
+
 def test_profil_ersetzen_legt_das_profil_ohne_autoconnect_false_ab(funk, pfade):
     funk.verbinden(SSID, PASSWORT)
     funk.profil_ersetzen(SSID, PASSWORT)

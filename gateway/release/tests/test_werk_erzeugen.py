@@ -34,8 +34,10 @@ def test_datei_besteht_den_leser_und_das_passwort_passt(tmp_path):
     assert daten["hostname"] == "setwell-p-0001"
     assert daten["bespielt"] == "2026-11-24"
     assert daten["hardware"] == "Raspberry Pi 5"
-    assert anmeldung.pruefe(daten["passwort"], PASSWORT)
-    assert not anmeldung.pruefe(daten["passwort"], PASSWORT + "x")
+    eintrag = daten["passwort"]
+    salz = base64.b64decode(eintrag["salz"], validate=True)
+    assert eintrag == anmeldung.passwort_eintrag(PASSWORT, salz)  # Hash mit dem festen scrypt-Verfahren nachgerechnet
+    assert eintrag["hash"] != anmeldung.passwort_eintrag(PASSWORT + "x", salz)["hash"]
 
 
 def test_datei_traegt_den_pmk_des_hotspots_aus_passwort_und_ssid(tmp_path):
@@ -208,7 +210,7 @@ def test_handweg_zeigt_erzeugtes_passwort_das_zur_datei_passt(tmp_path, capsys):
     assert len(passwort) == werk_erzeugen.PASSWORT_LAENGE == 12
     assert set(passwort) <= set(werk_erzeugen.PASSWORT_ZEICHEN)
     daten = werk.lesen(ziel)
-    assert anmeldung.pruefe(daten["passwort"], passwort)
+    assert daten["passwort"] == anmeldung.passwort_eintrag(passwort, base64.b64decode(daten["passwort"]["salz"]))
     assert base64.b64decode(daten["pmk"]) == hashlib.pbkdf2_hmac("sha1", passwort.encode(), b"Setwell-0001", 4096, 32)
     assert "nirgends gespeichert" in ausgabe.out
     assert passwort not in ziel.read_text()

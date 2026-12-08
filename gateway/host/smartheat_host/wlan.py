@@ -47,6 +47,8 @@ STAND_ALTER_MAX_S = 300  # agent_state.json: aelter gilt als uebernommen
 #: Adresse des Geraets im Hotspot (dnsmasq: DHCP .10 bis .50, Router und DNS = diese Adresse, alle Namen zeigen
 #: hierher; die Captive-Portal-Erkennung laeuft ueber diesen DNS und die Umleitung der Geraeteseite).
 HOTSPOT_ADRESSE = "10.213.47.1/24"
+DHCP_VON = 10  # erste und letzte vergebene Adresse des Hotspots, gezaehlt ab der Netzadresse; die Geraeteseite im Container
+DHCP_BIS = 50  # nennt den Bereich (diagnose.HOTSPOT_DHCP_VON/BIS), ein Vertragstest haelt beide gleich
 
 FUNK_HOTSPOT = "hotspot"  # Zugangspunkt offen
 FUNK_CLIENT = "client"  # Suche nach dem gespeicherten WLAN bzw. Verbindung

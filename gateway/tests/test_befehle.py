@@ -14,8 +14,8 @@ from urllib.parse import urlencode
 
 import pytest
 from befehle_sicht import registrierte_befehle
-from configs import SENSOR, THERMOSTAT, bedienung, dokumente_schreiben, konfiguration
-from conftest import ANMELDE_PARAMETER
+from configs import SENSOR, THERMOSTAT, bedienung, dokumente_schreiben, konfiguration, leer
+from conftest import ANMELDE_PARAMETER, VICARE_PARAMETER
 from fake_vicare.server import GOOD_CODE
 from fake_z2m import FakeZigbee2Mqtt
 from fakes import FakeBus, SofortHintergrund
@@ -28,6 +28,7 @@ from smartheat_device.hintergrund import HINTERGRUND_NAME
 from smartheat_gateway import befehle
 from smartheat_gateway.drivers.base import DriverError
 from smartheat_gateway.drivers.simulation import SimulationDriver
+from smartheat_gateway.drivers.vicare_cloud.api import ViCareApi
 from smartheat_gateway.drivers.vicare_cloud.driver import ViCareCloudDriver
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.quota import QuotaExhausted
@@ -656,6 +657,104 @@ def test_driver_login_finish_with_a_wrong_code_or_without_an_open_login_is_refus
     with pytest.raises(DriverError) as verbraucht:  # die offene Anmeldung ist mit dem Fehlversuch verbraucht
         befehle.driver_login(ctx, {**finish, "code": GOOD_CODE})
     assert verbraucht.value.grund == "login_fehlgeschlagen"
+
+
+def _vicare_datei(ctx) -> dict:
+    return json.loads((ctx.paths.driver_secrets_dir / "vicare.json").read_text())
+
+
+def _anmeldung_ueber_befehl(ctx):
+    """begin und finish ueber den Befehl, wie ihn der Server schickt: der Treiber entsteht ohne Parameter des Servers."""
+    befehle.driver_login(ctx, {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER})
+    return befehle.driver_login(ctx, {"phase": "finish", "driver_id": "vicare_cloud", "code": GOOD_CODE})
+
+
+def test_driver_login_finish_of_a_configured_unbound_plant_takes_the_installation_from_the_local_configuration(vicare_kontext):
+    ctx, server, clock = vicare_kontext  # angemeldet mit lebendem Token, ohne Bindung (Stand vor der Bindung)
+    alt = _vicare_datei(ctx)
+    assert "bindung" not in alt
+    assert _anmeldung_ueber_befehl(ctx) == Done({})  # dasselbe Konto sieht die Anlage: kein fremdes Konto
+    neu = _vicare_datei(ctx)
+    assert neu["access_token"] != alt["access_token"]
+    assert neu["bindung"] == {"installation_id": VICARE_PARAMETER["installation_id"],
+                              "gateway_serial": VICARE_PARAMETER["gateway_serial"]}
+
+
+def test_driver_login_finish_of_a_configured_plant_refuses_a_foreign_account_and_keeps_the_file(vicare_kontext, monkeypatch):
+    ctx, server, clock = vicare_kontext
+    alt = _vicare_datei(ctx)["access_token"]
+    echt = ViCareApi.installations_fuer
+
+    def sicht(self, access_token):
+        if access_token == alt:
+            return echt(self, access_token)
+        return [{"installation_id": 2099999, "gateway_serial": "7637415000009999", "device_id": "0",
+                 "device_type": "heating", "model_id": "x"}]
+
+    monkeypatch.setattr(ViCareApi, "installations_fuer", sicht)
+    befehle.driver_login(ctx, {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER})
+    erwartet = {k: v for k, v in _vicare_datei(ctx).items() if k != "pending"}
+    with pytest.raises(DriverError) as fremd:
+        befehle.driver_login(ctx, {"phase": "finish", "driver_id": "vicare_cloud", "code": GOOD_CODE})
+    assert fremd.value.grund == "fremdes_konto"
+    assert _vicare_datei(ctx) == erwartet
+
+
+def test_driver_login_finish_without_a_configured_plant_replaces_freely(vicare_kontext, monkeypatch):
+    ctx, server, clock = vicare_kontext
+    ctx.konfiguration = lambda: leer()  # Ersteinrichtung: noch nichts eingerichtet
+    alt = _vicare_datei(ctx)["access_token"]
+    echt = ViCareApi.installations_fuer  # das falsche Konto der Einrichtung sieht keine Anlage
+    monkeypatch.setattr(ViCareApi, "installations_fuer",
+                        lambda self, token: [] if token == alt else echt(self, token))
+    assert _anmeldung_ueber_befehl(ctx) == Done({})
+    neu = _vicare_datei(ctx)
+    assert neu["access_token"] != alt and "bindung" not in neu
+
+
+def _fremdes_konto_sieht(monkeypatch, alt, anlagen):
+    echt = ViCareApi.installations_fuer
+    monkeypatch.setattr(ViCareApi, "installations_fuer",
+                        lambda self, token: echt(self, token) if token == alt else anlagen)
+
+
+def test_driver_login_finish_before_the_setup_with_the_same_account_replaces_without_a_binding(vicare_kontext):
+    ctx, server, clock = vicare_kontext
+    ctx.konfiguration = lambda: leer()  # Einrichtung nicht abgeschlossen; der alte Token sieht die Anlage
+    alt = _vicare_datei(ctx)
+    assert _anmeldung_ueber_befehl(ctx) == Done({})
+    neu = _vicare_datei(ctx)
+    assert neu["access_token"] != alt["access_token"] and "bindung" not in neu
+
+
+def test_driver_login_finish_before_the_setup_refuses_an_account_with_another_installation(vicare_kontext, monkeypatch):
+    ctx, server, clock = vicare_kontext
+    ctx.konfiguration = lambda: leer()
+    _fremdes_konto_sieht(monkeypatch, _vicare_datei(ctx)["access_token"],
+                         [{"installation_id": 2099999, "gateway_serial": "7637415000009999", "device_id": "0",
+                           "device_type": "heating", "model_id": "x"}])
+    befehle.driver_login(ctx, {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER})
+    erwartet = {k: v for k, v in _vicare_datei(ctx).items() if k != "pending"}
+    with pytest.raises(DriverError) as fremd:
+        befehle.driver_login(ctx, {"phase": "finish", "driver_id": "vicare_cloud", "code": GOOD_CODE})
+    assert fremd.value.grund == "fremdes_konto" and _vicare_datei(ctx) == erwartet
+
+
+def test_driver_login_finish_before_the_setup_refuses_an_account_seeing_only_part_of_the_old_installations(
+        vicare_kontext, monkeypatch):
+    ctx, server, clock = vicare_kontext
+    ctx.konfiguration = lambda: leer()
+    alt = _vicare_datei(ctx)["access_token"]
+    echt = ViCareApi.installations_fuer
+    zweite = {"installation_id": 2099999, "gateway_serial": "7637415000009999", "device_id": "0",
+              "device_type": "heating", "model_id": "x"}
+    monkeypatch.setattr(ViCareApi, "installations_fuer",  # das alte Konto sieht zwei Anlagen, das neue nur die erste
+                        lambda self, token: [*echt(self, token), zweite] if token == alt else echt(self, token))
+    befehle.driver_login(ctx, {"phase": "begin", "driver_id": "vicare_cloud", **ANMELDE_PARAMETER})
+    erwartet = {k: v for k, v in _vicare_datei(ctx).items() if k != "pending"}
+    with pytest.raises(DriverError) as teil:
+        befehle.driver_login(ctx, {"phase": "finish", "driver_id": "vicare_cloud", "code": GOOD_CODE})
+    assert teil.value.grund == "fremdes_konto" and _vicare_datei(ctx) == erwartet
 
 
 def test_inventory_samples_every_15_minutes_and_returns_the_series(vicare_kontext):
