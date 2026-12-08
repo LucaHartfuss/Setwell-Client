@@ -64,7 +64,6 @@ from smartheat_core import dateien
 from smartheat_host import bundles, updater
 
 logger = logging.getLogger(__name__)
-EXIT_RETRY = 75
 EXIT_HEILEN = 76  # `start` verlangt die Heilung des Docker-Speichers: Unit-Anstoss (OnFailure), kein Wiederholen im 30-s-Takt
 MAX_SPEICHERHEILUNGEN = 2  # Heilungen des Docker-Speichers ohne dazwischen erreichte Phase `gestartet`
 WERKSEINSTELLUNG = Path("/opt/smartheat/werkseinstellung")

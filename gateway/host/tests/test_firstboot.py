@@ -204,7 +204,7 @@ def root_voll(tmp_path):
 def test_ohne_stick_wird_geladen_alles_ausser_zigbee2mqtt_gestartet_und_mit_exit_0_beendet(root_voll, werkein):
     loaded, compose = [], FakeCompose()
     code = _lauf(root_voll, compose, werkein, load=lambda p: loaded.append(p.stem), path_exists=lambda p: False)
-    assert code == 0 and code != firstboot.EXIT_RETRY
+    assert code == 0
     assert loaded == [ARCHIV_A, ARCHIV_B] and len(_merker(root_voll)) == 2
     assert compose.ups == ["0.3.0"] and compose.dienste == [OHNE_Z2M] and compose.up_unter_sperre == [True]
     assert not (root_voll / "host" / "zigbee_adapter").exists()
