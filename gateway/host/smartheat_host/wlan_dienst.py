@@ -56,7 +56,7 @@ class Dienst:
 
     def __init__(self, funk: Funk, uebergabe: Uebergabe, server: UebergabeServer, adressen: Callable[[], tuple[list[str], list[str]]],
                  uebernommen: Callable[[], bool], uebernommen_ausdruecklich: Callable[[], bool],
-                 probestart: Callable[[], bool], werk: Callable[[], dict | None],
+                 laufzeit_lebt: Callable[[], bool], probestart: Callable[[], bool], werk: Callable[[], dict | None],
                  profil_gespeichert: Callable[[], bool], led_datei: str | Path = LED_DATEI,
                  wechsel_datei: str | Path | None = None, uhr: Callable[[], float] = time.monotonic):
         self._funk = funk
@@ -65,6 +65,7 @@ class Dienst:
         self._adressen = adressen
         self._uebernommen = uebernommen
         self._uebernommen_ausdruecklich = uebernommen_ausdruecklich
+        self._laufzeit_lebt = laufzeit_lebt
         self._probestart = probestart
         self._werk = werk
         self._profil_gespeichert = profil_gespeichert
@@ -139,6 +140,7 @@ class Dienst:
         eingabe = wlan.Eingabe(
             sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),
             profil_gespeichert=self._profil_gespeichert(), uebernommen=self._uebernommen(), probestart=self._probestart(),
+            laufzeit_lebt=self._laufzeit_lebt(),
             versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
         self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
         if self._uebergabe.entscheidung_melden(entscheidung) and self._uebernommen_ausdruecklich():
@@ -279,6 +281,7 @@ def main() -> None:  # pragma: no cover - systemd-Einstieg
         adressen=lambda: adressen_beider(laeufer),
         uebernommen=lambda: wlan.uebernommen_lesen(root / "data" / "agent_state.json"),
         uebernommen_ausdruecklich=lambda: wlan.uebernommen_ausdruecklich(root / "data" / "agent_state.json"),
+        laufzeit_lebt=lambda: wlan.laufzeit_lebt(root / "data" / "agent_state.json"),
         probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert,
         wechsel_datei=root / "host" / WECHSEL_DATEI)
     signal.signal(signal.SIGTERM, lambda *_: dienst.anhalten())

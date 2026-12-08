@@ -11,7 +11,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeGuard
@@ -70,6 +70,10 @@ class NotLoggedIn(Exception):
 
 class TokenUnavailable(Exception):
     """Das IAM ist nicht erreichbar; die Anmeldung gilt weiter."""
+
+
+class ForeignAccount(Exception):
+    """Das neue Konto sieht die lokal gebundene Anlage nicht: die Anmeldung wird verworfen, die Token-Datei bleibt."""
 
 
 class LoginRejected(Exception):
@@ -161,9 +165,28 @@ class TokenStore:
         return {"state_hash": hashlib.sha256(state.encode()).hexdigest(),
                 "authorize_url": f"{iam_base()}{AUTHORIZE_PATH}?{query}"}
 
-    def anmeldung_abschliessen(self, code: str) -> None:
+    def anmeldung_abschliessen(self, code: str, *, sichten: Callable[[str], list[dict]],
+                               sichten_alt: Callable[[str], list[dict]],
+                               kandidat: tuple[int, str] | None = None) -> None:
         """Tauscht den Code gegen Tokens; `client_id` und `redirect_uri` stammen aus der offenen Anmeldung, die in jedem
-        Fall verbraucht ist (auch bei Ablehnung oder unerreichbarem IAM). Eine bestehende Anmeldung bleibt dabei erhalten."""
+        Fall verbraucht ist (auch bei Ablehnung oder unerreichbarem IAM). Eine bestehende Anmeldung bleibt dabei erhalten.
+
+        Bindung (`bindung`: installation_id und gateway_serial, lokal festgehalten): `sichten` und `sichten_alt` sind
+        Pflicht (kein Aufrufer ueberspringt die Pruefung) und liefern die Anlagen eines Kontos zu einem Zugangstoken
+        (TokenUnavailable bei nicht erreichbarer API, NotLoggedIn bei einem abgelehnten Token). Die Pruefung laeuft vor
+        dem Schreiben; bei ForeignAccount bleibt die Datei unveraendert (ausser einem erneuerten alten Token).
+        - Gebunden: das neue Konto muss die gebundene Anlage sehen; der Kandidat (Anlage der lokal gespeicherten
+          Konfiguration, nie ein Wert der Nutzlast des Servers) zaehlt nie.
+        - Ungebunden, aber mit altem Token: der Kandidat muss vom neuen UND vom alten Konto gesehen werden, dann wird
+          ersetzt und gebunden; bei fehlender Sicht ForeignAccount. Ohne Kandidat (Einrichtung nicht abgeschlossen) ist
+          Ersetzen frei (ohne Bindung), wenn das alte Konto keine Anlage sieht (falsches Konto angemeldet, nichts erkannt)
+          ODER das neue Konto jede Anlage sieht, die das alte sieht (gleiche Paare aus installation_id und gateway_serial:
+          der Kunde meldet sich mit demselben Konto neu an; ein fremdes Konto sieht die Anlagen des Kunden nicht);
+          sonst ForeignAccount.
+        - Lehnt die API den alten Zugangstoken ab (401), wird er einmal erneuert und das Konto erneut gesichtet; tot
+          ist es nur, wenn das Erneuern invalid_grant liefert. Ein zweites 401 nach frischem Token: TokenUnavailable.
+        - Ungebunden ohne alten Token oder mit nachweislich ungueltigem (invalid_grant beim Erneuern): Ersetzen ist frei,
+          gebunden wird, wenn das neue Konto den Kandidaten sieht."""
         with self._locked():
             data = self._load()
             pending = data.pop("pending", None)
@@ -176,7 +199,76 @@ class TokenStore:
                 "redirect_uri": pending["redirect_uri"], "code_verifier": pending["verifier"]})
             if body is None:
                 raise LoginRejected()
-            self._save(self._with_tokens({"client_id": pending["client_id"]}, body))
+            neu = self._with_tokens({"client_id": pending["client_id"]}, body)
+            if "bindung" in data:
+                bindung = self._bindung(data["bindung"])
+                if bindung is None or not self._sieht(sichten(body["access_token"]), bindung):
+                    logger.warning("Anmeldung verworfen: das neue Konto sieht die gebundene Anlage nicht")
+                    raise ForeignAccount()
+                neu["bindung"] = data["bindung"]
+            else:
+                alt, erneuert = self._alter_zugang(data)
+                alt_anlagen: list[dict] | None = None  # None: kein verwertbares altes Konto
+                if alt is not None:
+                    try:
+                        alt_anlagen = sichten_alt(alt)
+                    except NotLoggedIn:
+                        # Ein 401 beweist nicht, dass das Konto tot ist (Uhr, Teilausfall der API): nur ein abgelehntes
+                        # Erneuern (invalid_grant) tut das. Ein 401 auf ein eben erneuertes Token bleibt offen.
+                        if erneuert:
+                            raise TokenUnavailable() from None
+                        frisch, _ = self._alter_zugang(data, erneuern=True)
+                        if frisch is not None:
+                            try:
+                                alt_anlagen = sichten_alt(frisch)
+                            except NotLoggedIn:
+                                raise TokenUnavailable() from None
+                if kandidat is None:
+                    # Ohne Anlage der Konfiguration (Einrichtung noch nicht fertig) gibt es nichts zu binden: frei ist
+                    # nur ein Konto, das jede Anlage des alten Kontos sieht (ein fremdes Konto sieht die des Kunden nicht).
+                    alt_paare = self._paare(alt_anlagen or [])
+                    if alt_paare and not alt_paare <= self._paare(sichten(body["access_token"])):
+                        logger.warning("Anmeldung verworfen: das neue Konto sieht nicht alle Anlagen des bisherigen Kontos")
+                        raise ForeignAccount()
+                else:
+                    neu_sieht = self._sieht(sichten(body["access_token"]), kandidat)
+                    if alt_anlagen is not None and not (self._sieht(alt_anlagen, kandidat) and neu_sieht):
+                        logger.warning("Anmeldung verworfen: bisheriges und neues Konto sehen nicht dieselbe Anlage der Konfiguration")
+                        raise ForeignAccount()
+                    if neu_sieht:
+                        neu["bindung"] = {"installation_id": kandidat[0], "gateway_serial": kandidat[1]}
+            self._save(neu)
+
+    def _alter_zugang(self, data: dict, *, erneuern: bool = False) -> tuple[str | None, bool]:
+        """(Zugangstoken der bisherigen Anmeldung, ob er eben erneuert wurde): erneuert und gespeichert (unter der Sperre),
+        wenn noetig oder verlangt. Token None, wenn es keine Anmeldung gibt oder sie nachweislich ungueltig ist
+        (invalid_grant beim Erneuern). TokenUnavailable, wenn offen."""
+        if not data.get("refresh_token"):
+            return None, False
+        if not erneuern and self._fresh(data):
+            return data["access_token"], False
+        body = self._token_request({"grant_type": "refresh_token", "client_id": data.get("client_id"),
+                                    "refresh_token": data["refresh_token"]}, revoked_only=True)
+        if body is None:
+            return None, False
+        self._save(self._with_tokens(data, body))
+        return body["access_token"], True
+
+    @staticmethod
+    def _bindung(wert: object) -> tuple[int, str] | None:
+        if (isinstance(wert, dict) and type(wert.get("installation_id")) is int
+                and isinstance(wert.get("gateway_serial"), str) and wert["gateway_serial"]):
+            return wert["installation_id"], wert["gateway_serial"]
+        return None
+
+    @staticmethod
+    def _sieht(anlagen: list[dict], gesucht: tuple[int, str]) -> bool:
+        """Beide Teile der Kennung muessen in demselben Eintrag stehen."""
+        return any(a.get("installation_id") == gesucht[0] and a.get("gateway_serial") == gesucht[1] for a in anlagen)
+
+    @staticmethod
+    def _paare(anlagen: list[dict]) -> set[tuple]:
+        return {(a.get("installation_id"), a.get("gateway_serial")) for a in anlagen}
 
     def _offen(self, pending: object) -> TypeGuard[dict]:
         return (isinstance(pending, dict) and all(isinstance(pending.get(k), str)
@@ -203,7 +295,8 @@ class TokenStore:
             if body is None:
                 # Ein vorbereiteter PKCE-Zustand bleibt, die laufende Anmeldung im Portal gelingt noch
                 kept = {"pending": data["pending"]} if isinstance(data.get("pending"), dict) else {}
-                self._save({"client_id": data.get("client_id"), "abgelaufen": True, **kept})
+                bindung = {"bindung": data["bindung"]} if "bindung" in data else {}  # das Konto bleibt gebunden
+                self._save({"client_id": data.get("client_id"), "abgelaufen": True, **kept, **bindung})
                 raise NotLoggedIn("Die Anmeldung bei Viessmann ist abgelaufen.")
             data = self._with_tokens(data, body)
             self._save(data)

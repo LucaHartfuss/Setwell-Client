@@ -285,7 +285,7 @@ COMMANDS: dict[str, Command] = {
     "driver_login": Command(
         ("phase", "driver_id", "client_id", "redirect_uri", "scope", "code"),
         ("state_hash", "authorize_url"), 120,
-        ("treiber_unbekannt", "login_nicht_noetig", "login_fehlgeschlagen", "anlage_nicht_erreichbar"),
+        ("treiber_unbekannt", "login_nicht_noetig", "login_fehlgeschlagen", "anlage_nicht_erreichbar", "fremdes_konto"),
     ),
     "inventory": Command(("stunden",), (), None,
                          (*_DRIVER_ERRORS, "nicht_eingerichtet", "keine_bestaetigung", "ha_nicht_erreichbar"),

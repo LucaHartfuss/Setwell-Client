@@ -181,7 +181,7 @@ sed -e 's|@PILOT_SSH@|tcp dport 22 accept|' $SRC/nftables.conf >/tmp/nftables-ha
 nft -f /tmp/nftables-haupt.conf || setup_fail "Haupttabelle laedt nicht"
 erwartet_ja kontrolle_tcp22_ohne_hotspot_tabelle_offen tcp_von_phone $HOTSPOT_IP 22
 erwartet_ja kontrolle_haus_ohne_tabelle_erreichbar tcp_von_phone $HAUS_IP 9000
-erwartet_ja kontrolle_tcp80_ohne_hotspot_tabelle tcp_von_phone $HOTSPOT_IP 80
+erwartet_nein tcp80_ohne_hotspot_tabelle_zu tcp_von_phone $HOTSPOT_IP 80
 erwartet_ja kontrolle_ipv6_tcp22_ohne_tabelle_offen tcp_von_phone $HOTSPOT_IP6 22
 
 # Kontrollen der Absender-Sperre: ohne die Hotspot-Tabelle kommen gefaelschte Absender an der Messtafel an (eth0-Ersatz, Bridge
@@ -222,13 +222,15 @@ erwartet_nein bus_direkt_nicht tcp_von_phone "$BUS_IP" 1883
 erwartet_nein ipv6_tcp22_nicht tcp_von_phone $HOTSPOT_IP6 22
 erwartet_nein haus_nicht tcp_von_phone $HAUS_IP 9000
 erwartet_nein tcp8080_an_hotspot_adresse_nicht tcp_von_phone $HOTSPOT_IP 8080
-# Der Rest des Geraets bleibt unberuehrt: vom Hausnetz aus kommt tcp 22 (Pilot-SSH) und tcp 80 weiter an
+# Der Rest des Geraets bleibt unberuehrt: vom Hausnetz aus kommt tcp 22 (Pilot-SSH) weiter an, tcp 80
+# (Geraeteseite) nur mit der Marke der Hotspot-Tabelle
 erwartet_ja haus_tcp22_bleibt_offen ip netns exec haus timeout 6 python3 /tmp/probe.py tcp 192.168.77.1 22
-erwartet_ja haus_tcp80_bleibt_offen ip netns exec haus timeout 6 python3 /tmp/probe.py tcp 192.168.77.1 80
+erwartet_nein haus_tcp80_nicht ip netns exec haus timeout 6 python3 /tmp/probe.py tcp 192.168.77.1 80
 
 # Tabelle loeschen: der Hotspot-Zustand ist weg (SSH wieder wie in der Haupttabelle)
 erwartet_ja tabelle_loeschbar nft delete table inet smartheat_hotspot
 erwartet_ja nach_loeschen_tcp22_wie_zuvor tcp_von_phone $HOTSPOT_IP 22
 erwartet_ja nach_loeschen_haus_wie_zuvor tcp_von_phone $HAUS_IP 9000
+erwartet_nein nach_loeschen_tcp80_zu tcp_von_phone $HOTSPOT_IP 80
 erwartet_ja nach_loeschen_ipv6_wie_zuvor tcp_von_phone $HOTSPOT_IP6 22
 echo "FERTIG"
