@@ -104,6 +104,33 @@ for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststa
             smartheat-updater smartheat-waechter docker; do
   [ -L "$WANTS/$unit.service" ] || fail "$unit nicht aktiviert"
 done
+# Docker-Unit: die Kopie in /etc (host/systemd/docker.service) ersetzt die des Pakets. Sie wartet nicht auf das Netz, ruft bei
+# Scheitern die Heilung des Speichers und raeumt den BuildKit-Cache vor dem Start. Alles uebrige muss der Unit des Pakets
+# gleichen (ohne Kommentare, Leerzeilen, OnFailure=, ExecStartPre= und network-online.target): aendert ein Paket-Update etwa
+# ExecStart, faellt das hier beim Bau auf, statt unbemerkt von der Kopie ueberdeckt zu werden.
+DOCKER_UNIT="$R/etc/systemd/system/docker.service"
+DOCKER_UNIT_PAKET="$R/usr/lib/systemd/system/docker.service"
+unit_norm() {
+  sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e '/^OnFailure=/d' -e '/^ExecStartPre=/d' \
+      -e 's/=network-online\.target /=/' -e 's/ network-online\.target//g' "$1"
+}
+if [ ! -f "$DOCKER_UNIT" ]; then
+  fail "etc/systemd/system/docker.service fehlt (Kopie der Paket-Unit ohne network-online.target, mit Heilung)"
+else
+  grep -q 'network-online\.target' <(grep -E '^(After|Wants|Requires)=' "$DOCKER_UNIT") \
+    && fail "docker.service wartet auf network-online.target (Docker braucht kein Netz)"
+  grep -qx 'OnFailure=smartheat-dockerheilung.service' "$DOCKER_UNIT" \
+    || fail "docker.service ohne OnFailure=smartheat-dockerheilung.service"
+  grep -qx 'ExecStartPre=/bin/rm -rf /var/lib/docker/buildkit' "$DOCKER_UNIT" \
+    || fail "docker.service ohne ExecStartPre=/bin/rm -rf /var/lib/docker/buildkit"
+  if [ ! -f "$DOCKER_UNIT_PAKET" ]; then
+    fail "usr/lib/systemd/system/docker.service fehlt (Paket-Unit als Vergleich)"
+  elif ! diff <(unit_norm "$DOCKER_UNIT") <(unit_norm "$DOCKER_UNIT_PAKET") >/dev/null; then
+    fail "docker.service weicht von der Unit des Pakets ab (ExecStart oder anderes ausser OnFailure, ExecStartPre, network-online)"
+  fi
+fi
+[ -f "$R/etc/systemd/system/smartheat-dockerheilung.service" ] \
+  || fail "etc/systemd/system/smartheat-dockerheilung.service fehlt (Heilung des Docker-Speichers)"
 # Probestart-Frist (ohne Updater schaltet sie 20 min nach dem Start zurueck, GW 6.3): Timer aktiviert, Programme root-eigen
 [ -L "$R/etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer" ] \
   || fail "smartheat-probestart-frist.timer nicht aktiviert"

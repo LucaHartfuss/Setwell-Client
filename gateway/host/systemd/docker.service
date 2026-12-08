@@ -1,0 +1,49 @@
+# Kopie der Unit aus docker-ce 29.9.2 (/usr/lib/systemd/system/docker.service), in drei Punkten geaendert:
+# - ohne network-online.target in After= und Wants=: Docker braucht kein Netz, und ohne Netz (kein Kabel, noch kein
+#   WLAN) startete er sonst nicht, und mit ihm kein Stack.
+# - OnFailure= startet die Heilung des Speichers, wenn Docker nach den Startversuchen aufgibt (Stromausfall mitten im
+#   Laden kann seine Datenbanken zerschiessen).
+# - ExecStartPre loescht den BuildKit-Cache (nur Cache, dockerd legt ihn beim Start neu an): seine Datenbanken
+#   beschaedigt ein Stromausfall besonders leicht und sie lassen dockerd nicht starten.
+# Diese Datei in /etc ersetzt die des Pakets: rootfs_checks.sh vergleicht sie beim Bau mit der Paket-Unit, damit eine
+# Aenderung der Pakete (andere Optionen bei ExecStart) nicht unbemerkt bleibt.
+[Unit]
+Description=Docker Application Container Engine
+Documentation=https://docs.docker.com
+After=nss-lookup.target docker.socket firewalld.service containerd.service time-set.target
+Wants=containerd.service
+Requires=docker.socket
+OnFailure=smartheat-dockerheilung.service
+StartLimitBurst=3
+StartLimitIntervalSec=60
+
+[Service]
+Type=notify
+# the default is not to use systemd for cgroups because the delegate issues still
+# exists and systemd currently does not support the cgroup feature set required
+# for containers run by docker
+ExecStartPre=/bin/rm -rf /var/lib/docker/buildkit
+ExecStart=/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+ExecReload=/bin/kill -s HUP $MAINPID
+TimeoutStartSec=0
+RestartSec=2
+Restart=always
+
+# Having non-zero Limit*s causes performance problems due to accounting overhead
+# in the kernel. We recommend using cgroups to do container-local accounting.
+LimitNPROC=infinity
+LimitCORE=infinity
+
+# Comment TasksMax if your systemd version does not support it.
+# Only systemd 226 and above support this option.
+TasksMax=infinity
+
+# set delegate yes so that systemd does not reset the cgroups of docker containers
+Delegate=yes
+
+# kill only the docker process, not all processes in the cgroup
+KillMode=process
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target
