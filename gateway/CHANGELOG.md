@@ -1,9 +1,10 @@
 # Changelog SmartHeat-Gateway
 
-## Unveröffentlicht
+## 1.1.2
 
-- Nach einem Stromausfall verbindet sich das Gateway wieder selbst mit dem gespeicherten WLAN; bleibt die Verbindung
-  nach dem Start aus, stößt es sie selbst an.
+- Nach einem Stromausfall verbindet sich das Gateway wieder selbst mit dem gespeicherten WLAN, auch beim ersten Start
+  nach der Einrichtung. Hängt die Verbindung nach dem Start, setzt das Gateway den WLAN-Funk nach etwa 45 Sekunden
+  selbst zurück, statt nach zehn Minuten wieder den Einrichtungs-Hotspot zu öffnen.
 
 ## 1.1.1
 
