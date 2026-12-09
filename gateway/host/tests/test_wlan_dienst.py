@@ -49,6 +49,24 @@ class FunkAttrappe:
         self.zurueckgespielt = 0
         self.zurueckspielen_fehler = None
         self.ereignisse = []
+        self.anstoesse = []  # "neustart" und "verbinden" in der Reihenfolge der Aufrufe
+        self.anstoss_fehler = None
+        self.heilen_fehler = None
+
+    def profile_heilen(self):
+        self.ereignisse.append("heilen")
+        if self.heilen_fehler is not None:
+            raise self.heilen_fehler
+
+    def iwd_neustarten(self):
+        self.anstoesse.append("neustart")
+        if self.anstoss_fehler is not None:
+            raise self.anstoss_fehler
+
+    def gespeichertes_netz_verbinden(self):
+        self.anstoesse.append("verbinden")
+        if self.anstoss_fehler is not None:
+            raise self.anstoss_fehler
 
     @property
     def hotspot_offen(self):
@@ -640,7 +658,83 @@ def test_mit_ausdruecklichem_uebernommen_zaehlt_ein_wechsel(welt):
 def test_starten_spielt_die_profile_zurueck_bevor_aufgeraeumt_und_der_socket_geoeffnet_wird(welt):
     welt.server.oeffnen = lambda: welt.funk.ereignisse.append("socket")
     welt.dienst.starten()
-    assert welt.funk.ereignisse == ["zurueckspielen", "schliessen", "socket"]
+    assert welt.funk.ereignisse == ["zurueckspielen", "heilen", "schliessen", "socket"]
+
+
+def test_starten_laeuft_nach_einem_fehler_bei_der_selbstheilung_weiter_und_loggt_einen_festen_text(welt, caplog):
+    caplog.set_level(logging.WARNING)
+    welt.funk.heilen_fehler = OSError(f"kaputt {SSID}")
+    welt.dienst.starten()
+    assert welt.server.geoeffnet == 1 and welt.funk.schliessen_aufrufe == 1
+    assert "Profile nicht geheilt: OSError" in caplog.text
+    assert not any(geheim in caplog.text for geheim in GEHEIM)
+
+
+# --- Aktiver Anstoss nach dem Start: gespeichertes WLAN, keine Verbindung ---
+
+def test_mit_profil_ohne_wlan_stoesst_der_dienst_fruehestens_45_s_nach_dem_start_den_neustart_von_iwd_an(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S - 1)
+    assert welt.funk.anstoesse == []
+    welt.weiter(1)
+    assert welt.funk.anstoesse == ["neustart"]
+
+
+def test_weitere_anstoesse_sind_ein_connect_und_hoechstens_alle_zwei_minuten(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S)
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S - 1)
+    assert welt.funk.anstoesse == ["neustart"]
+    welt.weiter(1)
+    assert welt.funk.anstoesse == ["neustart", "verbinden"]
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
+    assert welt.funk.anstoesse == ["neustart", "verbinden", "verbinden"]
+
+
+def test_ohne_profil_kein_anstoss(welt):
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S + 1)
+    assert welt.funk.anstoesse == []
+
+
+def test_mit_wlan_adresse_kein_anstoss(welt):
+    welt.gespeichert = True
+    welt.wlan = ["192.168.1.7/24"]
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S + 1)
+    assert welt.funk.anstoesse == []
+
+
+def test_bei_offenem_hotspot_kein_anstoss(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.PROFIL_WARTEN_S + 10)  # vorher liefen die Anstoesse; jetzt steht der Hotspot
+    assert welt.funk.offen
+    vorher = list(welt.funk.anstoesse)
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S + 1)
+    assert welt.funk.anstoesse == vorher
+
+
+def test_ein_stehender_verbindungsversuch_haelt_den_anstoss_zurueck(welt, monkeypatch):
+    welt.gespeichert = True
+    monkeypatch.setattr(type(welt.uebergabe), "versuch_steht_an", property(lambda self: True))
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S + 1)
+    assert welt.funk.anstoesse == []
+
+
+def test_ein_fehler_des_anstosses_wird_nur_geloggt_und_der_naechste_ist_ein_connect(welt, caplog):
+    caplog.set_level(logging.INFO)
+    welt.gespeichert = True
+    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S)
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
+    assert welt.funk.anstoesse == ["neustart", "verbinden"]
+    assert "Anstoss zum WLAN gescheitert: OSError" in caplog.text
+    assert not any(geheim in caplog.text for geheim in GEHEIM)
 
 
 def test_starten_laeuft_nach_einem_fehler_beim_zurueckspielen_weiter_und_loggt_einen_festen_text(welt, caplog):

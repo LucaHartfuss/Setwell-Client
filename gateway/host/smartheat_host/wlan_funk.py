@@ -81,6 +81,7 @@ _NETZZEILE = re.compile(r"^\s*(?:>\s+)?(.+?)\s{2,}(?:open|psk|8021x|wep)\s+\S+\s
 _IW_SSID = re.compile(r"^\s*SSID:\s?(.*)$")
 _IW_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|(.)", re.DOTALL)
 _HEX = frozenset("0123456789abcdefABCDEF")
+_AUTOCONNECT_AUS = re.compile(r"^\s*AutoConnect\s*=\s*false\s*$", re.IGNORECASE)
 _IWD_ROH = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- ")
 
 
@@ -224,6 +225,40 @@ def profil_dateiname(ssid: str) -> str:
     if ssid and all(z in _IWD_ROH for z in ssid):
         return f"{ssid}.psk"
     return f"={ssid.encode('utf-8').hex()}.psk"
+
+
+def ssid_aus_profilname(name: str) -> str | None:
+    """Umkehrung von `profil_dateiname` (nur `.psk`); None, wenn der Name keine gueltige SSID ergibt."""
+    if not name.endswith(".psk"):
+        return None
+    stamm = name[:-len(".psk")]
+    if not stamm.startswith("="):
+        return stamm if stamm and all(z in _IWD_ROH for z in stamm) else None
+    try:
+        ssid = bytes.fromhex(stamm[1:]).decode("utf-8")
+    except ValueError:
+        return None
+    return ssid or None
+
+
+def _ohne_autoconnect_false(text: str) -> str | None:
+    """Das Profil ohne die Zeile `AutoConnect=false` (ein dadurch leerer Abschnitt `[Settings]` entfaellt); None, wenn die
+    Zeile fehlt."""
+    zeilen = text.splitlines()
+    rest = [z for z in zeilen if not _AUTOCONNECT_AUS.match(z)]
+    if len(rest) == len(zeilen):
+        return None
+    neu: list[str] = []
+    for i, zeile in enumerate(rest):
+        folgt = rest[i + 1].strip() if i + 1 < len(rest) else ""
+        if zeile.strip() == "[Settings]" and (not folgt or folgt.startswith("[")):
+            continue
+        if not zeile.strip() and neu and not neu[-1].strip():
+            continue
+        neu.append(zeile)
+    while neu and not neu[-1].strip():
+        neu.pop()
+    return "\n".join(neu) + "\n"
 
 
 def _ssid_ascii(ssid: str) -> bool:
@@ -533,6 +568,7 @@ class FunkAnbindung:
                 # Das Netz ist belegt erreichbar: das Profil darf ab jetzt selbst verbinden, bevor die Sicherung faellt (sonst
                 # bliebe `AutoConnect=false` stehen, wenn `profil_ersetzen` scheitert oder der Strom ausfaellt).
                 self._profil_schreiben(ssid, passwort, autoconnect=True)
+                self._autoconnect_in_iwd(ssid)
                 self._sicherung_leeren()  # der Kandidat bleibt, die Altprofile sind bewusst ersetzt
         except OSError:
             log.error("Sicherung nicht aufgeloest")
@@ -544,6 +580,7 @@ class FunkAnbindung:
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
         self._profil_schreiben(ssid, passwort, autoconnect=True)  # ab jetzt darf iwd selbst verbinden (Neustart)
+        self._autoconnect_in_iwd(ssid)
         neu = profil_dateiname(ssid)
         for datei in self._iwd.glob("*.psk"):
             if datei.name != neu:
@@ -562,6 +599,45 @@ class FunkAnbindung:
         if not autoconnect:
             inhalt += "\n[Settings]\nAutoConnect=false\n"
         dateien.schreiben_text(self._iwd / profil_dateiname(ssid), inhalt, modus=dateien.PRIVAT)
+
+    def _autoconnect_in_iwd(self, ssid: str) -> None:
+        """iwd hat das Netz mit `AutoConnect=false` geladen und koennte den Wert aus dem Speicher zurueckschreiben: iwd selbst
+        umstellen, nicht nur die Datei. Ein Fehlschlag wird nur gelogt (die Datei steht schon richtig)."""
+        try:
+            self._befehl(["iwctl", "known-networks", ssid, "set-property", "AutoConnect", "yes"])
+        except OSError:
+            log.warning("AutoConnect in iwd nicht umgestellt")
+
+    def profile_heilen(self) -> None:
+        """Beim Start ohne `.sicherung` (kein Versuch laeuft): ein Profil mit der Zeile `AutoConnect=false` ist ein Rest des
+        Kandidaten (iwd schrieb den Wert zurueck, oder der Strom fiel zwischen Erfolg und Neuschreiben aus). Es wird ohne die
+        Zeile atomar neu geschrieben; sonst verbindet iwd nach dem Start nie selbst. `OSError`, wenn eine Datei bleibt."""
+        if (self._iwd / SICHERUNG).exists() or not self._iwd.is_dir():
+            return
+        fehler = False
+        for datei in sorted(self._iwd.glob("*.psk")):
+            try:
+                neu = _ohne_autoconnect_false(datei.read_text())
+                if neu is not None:
+                    dateien.schreiben_text(datei, neu, modus=dateien.PRIVAT)
+                    log.warning("Profil ohne AutoConnect=false neu geschrieben")
+            except (OSError, UnicodeDecodeError):
+                fehler = True
+        if fehler:
+            raise OSError("Profile nicht geheilt")
+
+    def iwd_neustarten(self) -> None:
+        self._befehl(["systemctl", "restart", "iwd"])
+
+    def gespeichertes_netz_verbinden(self) -> None:
+        """Verbindet mit dem gespeicherten Netz (SSID aus dem Dateinamen des Profils). `OSError` ohne Profil oder bei einer
+        Ablehnung; der Text nennt nie die SSID."""
+        ssid = next((s for s in map(ssid_aus_profilname, sorted(d.name for d in self._iwd.glob("*.psk"))) if s), None)
+        if ssid is None:
+            raise OSError("Kein Profil zum Verbinden")
+        rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
+        if rc != 0:
+            raise OSError(f"iwctl connect fehlgeschlagen ({_connect_kategorie(ausgabe)})")
 
     # --- Profilsicherung: `<iwd>/.sicherung` vorhanden = ein Versuch laeuft oder wurde unterbrochen ---
 

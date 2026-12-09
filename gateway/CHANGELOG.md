@@ -1,5 +1,10 @@
 # Changelog SmartHeat-Gateway
 
+## Unveröffentlicht
+
+- Nach einem Stromausfall verbindet sich das Gateway wieder selbst mit dem gespeicherten WLAN; bleibt die Verbindung
+  nach dem Start aus, stößt es sie selbst an.
+
 ## 1.1.1
 
 - Bricht der Strom beim ersten Laden der Programmpakete ab, erkennt das Gateway den halb beschriebenen Speicher beim

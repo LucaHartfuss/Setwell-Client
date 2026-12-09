@@ -47,6 +47,9 @@ class Funk(Protocol):
     def hotspot_tabelle_da(self) -> bool: ...
     def hotspot_schliessen_still(self) -> bool: ...
     def profile_zurueckspielen(self) -> None: ...
+    def profile_heilen(self) -> None: ...
+    def iwd_neustarten(self) -> None: ...
+    def gespeichertes_netz_verbinden(self) -> None: ...
     def ergebnis_abholen(self) -> str | None: ...
 
 
@@ -81,6 +84,8 @@ class Dienst:
         self._led_stand: bool | None = None
         self._led_zeit = 0.0
         self._tabelle_ok = False  # die Absender-Sperre des Hotspots war beim letzten Takt geladen
+        self._anstoss_naechster = wlan.ANSTOSS_NACH_START_S  # Sekunde (seit dem Start) des naechsten Anstosses zum WLAN
+        self._iwd_neu_gestartet = False  # der erste Anstoss startet iwd neu, jeder weitere verbindet nur
         uebergabe.hotspot_ist_quelle(self._hotspot_aktiv)
         self._halt = False
 
@@ -98,6 +103,10 @@ class Dienst:
             self._funk.profile_zurueckspielen()
         except OSError as fehler:
             log.warning("Profile nicht zurueckgespielt: %s", type(fehler).__name__)
+        try:
+            self._funk.profile_heilen()
+        except OSError as fehler:
+            log.warning("Profile nicht geheilt: %s", type(fehler).__name__)
         self._schliessen()
         self._server.oeffnen()
 
@@ -168,9 +177,29 @@ class Dienst:
             self._schliessen()
             # ein Schliessen, das nicht gelingt, nicht alle 2 s wiederholen (nft, networkd, Adresse, iwd)
             self._schliessen_pause_bis = None if not self._schliessen_offen else self._uhr() + OEFFNEN_PAUSE_S
+        if entscheidung.funk == wlan.FUNK_CLIENT:
+            self._wlan_anstossen(eingabe)
         self._led_schreiben()
 
     # --- Funk ---
+
+    def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
+        """Nach dem Start verbindet iwd nicht in jedem Fall selbst mit dem gespeicherten Netz (Stromschnitt kurz nach der
+        Einrichtung): ohne Verbindung wird sie angestossen, erst iwd neu starten, danach nur noch das Netz anwaehlen. Nie bei
+        offenem Hotspot, laufendem Versuch oder ohne Profil; ein Fehler wird nur gelogt."""
+        sekunden = eingabe.sekunden
+        if (not eingabe.profil_gespeichert or eingabe.wlan_adresse or self._funk.hotspot_offen or self._schliessen_offen
+                or self._uebergabe.versuch_steht_an or sekunden < self._anstoss_naechster):
+            return
+        self._anstoss_naechster = sekunden + wlan.ANSTOSS_ABSTAND_S
+        try:
+            if self._iwd_neu_gestartet:
+                self._funk.gespeichertes_netz_verbinden()
+            else:
+                self._iwd_neu_gestartet = True
+                self._funk.iwd_neustarten()
+        except OSError as fehler:
+            log.warning("Anstoss zum WLAN gescheitert: %s", type(fehler).__name__)
 
     def _oeffnen(self) -> None:
         if self._funk.hotspot_offen and self._funk.hotspot_lebt():
