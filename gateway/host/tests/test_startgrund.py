@@ -242,6 +242,74 @@ def test_scheitert_nur_die_diagnose_holt_der_wiederholungslauf_sie_ohne_doppelza
     assert startgrund.erfassen(root, boot=BOOT) is None
 
 
+def test_der_wiederholungslauf_mit_defekter_vorher_datei_ist_ungeordnet_und_zaehlt_nicht_doppelt(root):
+    """Ohne belegbaren Boot davor wird nie `geordnet` geraten, auch nicht mit frischem Merker."""
+    _gezaehlt(root, BOOT, 2)
+    (root / "host" / "neustarts.vorher").write_text("kaputt\n")
+    _merker(root, VORIGER)
+    assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "ungeordnet", "neustarts": 2, "boot": BOOT}
+    assert (root / "host" / "neustarts").read_text() == f"2 {BOOT}\n"
+    assert (root / "host" / "neustarts.vorher").read_text() == "kaputt\n"
+
+
+@pytest.mark.parametrize("vorher_stand, erwartet", [(1, "ungeordnet"), (3, "ungeordnet"), (5, "ungeordnet"), (2, "geordnet")])
+def test_der_wiederholungslauf_traut_nur_einem_vorher_zaehler_von_hauptzaehler_minus_eins(root, vorher_stand, erwartet):
+    _gezaehlt(root, BOOT, 3)
+    (root / "host" / "neustarts.vorher").write_text(f"{vorher_stand} {VORIGER}\n")
+    _merker(root, VORIGER)
+    assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": erwartet, "neustarts": 3, "boot": BOOT}
+    assert (root / "host" / "neustarts").read_text() == f"3 {BOOT}\n"
+
+
+def test_der_wiederholungslauf_an_der_obergrenze_bleibt_ungeordnet_und_der_zaehler_an_der_grenze(root):
+    """Gesaettigt ist haupt == vorher: der Boot davor ist nicht mehr belegbar, der Zaehler wandert nicht."""
+    grenze = startgrund.GRENZE_NEUSTARTS
+    _gezaehlt(root, BOOT, grenze)
+    (root / "host" / "neustarts.vorher").write_text(f"{grenze} {VORIGER}\n")
+    _merker(root, VORIGER)
+    assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "ungeordnet", "neustarts": grenze, "boot": BOOT}
+    assert (root / "host" / "neustarts").read_text() == f"{grenze} {BOOT}\n"
+    assert (root / "host" / "neustarts.vorher").read_text() == f"{grenze} {VORIGER}\n"
+
+
+def test_eine_fifo_als_diagnose_blockiert_den_start_nicht_und_wird_ersetzt(root):
+    import threading
+    diag = root / "host" / "diag-start.json"
+    os.mkfifo(diag)
+    ergebnis: list = []
+    lauf = threading.Thread(target=lambda: ergebnis.append(startgrund.erfassen(root, boot=BOOT)), daemon=True)
+    lauf.start()
+    lauf.join(5)
+    if lauf.is_alive():  # Leser freigeben, damit der Faden nicht haengen bleibt
+        with open(diag, "wb", buffering=0):
+            pass
+        lauf.join(5)
+        pytest.fail("erfassen blockiert an einer FIFO als diag-start.json")
+    assert ergebnis == [{"start_grund": "ungeordnet", "neustarts": 1, "boot": BOOT}]
+    assert stat.S_ISREG(diag.stat().st_mode) and _diag(root) == ergebnis[0]
+
+
+def test_eine_uebergrosse_diagnose_gilt_als_fremd_und_wird_ersetzt(root):
+    diag = root / "host" / "diag-start.json"
+    diag.write_text(json.dumps({"start_grund": "geordnet", "neustarts": 7, "boot": BOOT, "x": "y" * 100_000}))
+    assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "ungeordnet", "neustarts": 1, "boot": BOOT}
+    assert _diag(root)["neustarts"] == 1
+
+
+def test_bekannte_grenze_stromschnitt_vor_der_ablage_zaehlt_den_boot_nicht_und_der_folgestart_meldet_geordnet(root):
+    """Dokumentierte Grenze, keine gewuenschte Eigenschaft: Endet Boot N+1 vor der Ablage (kein `erfassen`), fehlt er im
+    Zaehler, und der Merker von Boot N gilt dem Folgestart N+2 noch als der des zuletzt gezaehlten Boots."""
+    erster, zweiter, dritter = BOOT, VORIGER, DRITTER
+    assert startgrund.erfassen(root, boot=erster)["neustarts"] == 1  # Boot N wird gezaehlt
+    assert startgrund.merker_schreiben(root, boot=erster)  # geordnetes Herunterfahren von Boot N
+    # Boot N+1 (zweiter) laeuft ohne `erfassen`: Stromschnitt in den ersten Sekunden
+    assert (root / "host" / "herunterfahren").read_text() == f"{erster}\n"
+    ergebnis = startgrund.erfassen(root, boot=dritter)  # Boot N+2
+    assert ergebnis["start_grund"] == "geordnet"  # Grenze: war in Wahrheit ein Stromschnitt nach dem Start von N+1
+    assert ergebnis["neustarts"] == 2  # N+1 fehlt im Zaehler
+    assert zweiter not in (root / "host" / "neustarts").read_text()
+
+
 def test_eine_diagnose_eines_fremden_boots_wird_ersetzt(root):
     (root / "host" / "diag-start.json").write_text(json.dumps({"start_grund": "geordnet", "neustarts": 7, "boot": VORIGER}))
     assert startgrund.erfassen(root, boot=BOOT)["neustarts"] == 1
