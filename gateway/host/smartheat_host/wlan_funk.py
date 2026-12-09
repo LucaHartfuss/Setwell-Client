@@ -228,17 +228,19 @@ def profil_dateiname(ssid: str) -> str:
 
 
 def ssid_aus_profilname(name: str) -> str | None:
-    """Umkehrung von `profil_dateiname` (nur `.psk`); None, wenn der Name keine gueltige SSID ergibt."""
+    """Umkehrung von `profil_dateiname` (nur `.psk`); None, wenn der Name keine gueltige SSID ergibt. Eine SSID mit fuehrendem
+    `-` ist keine: `iwctl` laese sie als Option; iwd verbindet so ein Netz weiter selbst (AutoConnect)."""
     if not name.endswith(".psk"):
         return None
     stamm = name[:-len(".psk")]
     if not stamm.startswith("="):
-        return stamm if stamm and all(z in _IWD_ROH for z in stamm) else None
-    try:
-        ssid = bytes.fromhex(stamm[1:]).decode("utf-8")
-    except ValueError:
-        return None
-    return ssid or None
+        ssid = stamm if stamm and all(z in _IWD_ROH for z in stamm) else None
+    else:
+        try:
+            ssid = bytes.fromhex(stamm[1:]).decode("utf-8")
+        except ValueError:
+            return None
+    return None if not ssid or ssid.startswith("-") else ssid
 
 
 def _ohne_autoconnect_false(text: str) -> str | None:
@@ -602,7 +604,11 @@ class FunkAnbindung:
 
     def _autoconnect_in_iwd(self, ssid: str) -> None:
         """iwd hat das Netz mit `AutoConnect=false` geladen und koennte den Wert aus dem Speicher zurueckschreiben: iwd selbst
-        umstellen, nicht nur die Datei. Ein Fehlschlag wird nur gelogt (die Datei steht schon richtig)."""
+        umstellen, nicht nur die Datei. Ein Fehlschlag wird nur gelogt (die Datei steht schon richtig). Eine SSID mit
+        fuehrendem `-` geht nie an `iwctl` (es laese sie als Option)."""
+        if ssid.startswith("-"):
+            log.warning("AutoConnect in iwd nicht umgestellt")
+            return
         try:
             self._befehl(["iwctl", "known-networks", ssid, "set-property", "AutoConnect", "yes"])
         except OSError:

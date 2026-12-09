@@ -177,6 +177,9 @@ class Dienst:
             self._schliessen()
             # ein Schliessen, das nicht gelingt, nicht alle 2 s wiederholen (nft, networkd, Adresse, iwd)
             self._schliessen_pause_bis = None if not self._schliessen_offen else self._uhr() + OEFFNEN_PAUSE_S
+            if not self._schliessen_offen:
+                # iwd ist eben erst wieder gestartet: nicht im selben Takt gegen es anstossen, sondern erst nach der Wartezeit
+                self._anstoss_naechster = eingabe.sekunden + wlan.ANSTOSS_NACH_START_S
         if entscheidung.funk == wlan.FUNK_CLIENT:
             self._wlan_anstossen(eingabe)
         self._led_schreiben()
@@ -186,18 +189,19 @@ class Dienst:
     def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
         """Nach dem Start verbindet iwd nicht in jedem Fall selbst mit dem gespeicherten Netz (Stromschnitt kurz nach der
         Einrichtung): ohne Verbindung wird sie angestossen, erst iwd neu starten, danach nur noch das Netz anwaehlen. Nie bei
-        offenem Hotspot, laufendem Versuch oder ohne Profil; ein Fehler wird nur gelogt."""
+        offenem Hotspot, laufendem Versuch, ohne Profil oder mit Adresse am Kabel (das Netz steht, der Funk wird nicht
+        gebraucht); ein Fehler wird nur gelogt, ein gescheiterter Neustart wird beim naechsten Anstoss wiederholt."""
         sekunden = eingabe.sekunden
-        if (not eingabe.profil_gespeichert or eingabe.wlan_adresse or self._funk.hotspot_offen or self._schliessen_offen
-                or self._uebergabe.versuch_steht_an or sekunden < self._anstoss_naechster):
+        if (not eingabe.profil_gespeichert or eingabe.wlan_adresse or eingabe.kabel_adresse or self._funk.hotspot_offen
+                or self._schliessen_offen or self._uebergabe.versuch_steht_an or sekunden < self._anstoss_naechster):
             return
         self._anstoss_naechster = sekunden + wlan.ANSTOSS_ABSTAND_S
         try:
             if self._iwd_neu_gestartet:
                 self._funk.gespeichertes_netz_verbinden()
             else:
-                self._iwd_neu_gestartet = True
                 self._funk.iwd_neustarten()
+                self._iwd_neu_gestartet = True
         except OSError as fehler:
             log.warning("Anstoss zum WLAN gescheitert: %s", type(fehler).__name__)
 

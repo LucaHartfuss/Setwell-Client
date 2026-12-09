@@ -18,6 +18,7 @@ from smartheat_host.wlan_funk import (
     SystemLaeufer,
     dhcp_ereignis,
     profil_dateiname,
+    ssid_aus_profilname,
 )
 
 SSID = "Heimnetz Mueller"
@@ -731,6 +732,17 @@ def test_scheitert_die_umstellung_in_iwd_bleibt_der_erfolg_und_das_log_ist_ohne_
     assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
     assert "AutoConnect in iwd nicht umgestellt" in caplog.text
     assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
+    assert not sicherung(pfade).exists()  # der Erfolg loest die Sicherung trotzdem auf
+
+
+def test_autoconnect_in_iwd_nie_fuer_eine_ssid_mit_fuehrendem_minus(funk, laeufer, pfade, caplog):
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    funk.profil_ersetzen("-Netz", PASSWORT)
+    assert not any("set-property" in aufruf for aufruf in laeufer.aufrufe)
+    assert profil(pfade, "-Netz").exists()
+    assert "AutoConnect in iwd nicht umgestellt" in caplog.text
+    assert "-Netz" not in caplog.text
 
 
 # --- Start nach Stromschnitt: Selbstheilung und aktiver Anstoss ---
@@ -779,6 +791,24 @@ def test_profile_heilen_behaelt_andere_einstellungen_und_heilt_hex_dateinamen(fu
     assert hexname.read_text() == "[Security]\nPassphrase=x\n\n[Settings]\nAlwaysRandomizeAddress=true\n"
 
 
+def test_profile_heilen_heilt_auch_eine_datei_mit_crlf_zeilenenden(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_bytes(KANDIDAT_PROFIL.replace("\n", "\r\n").encode())
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+
+
+def test_profile_heilen_mit_unlesbarer_datei_wirft_oserror_und_heilt_die_uebrigen(funk, pfade, caplog):
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    (pfade["iwd_ordner"] / "Aaa.psk").mkdir()  # nicht lesbar als Datei (auch unter root)
+    profil(pfade).write_text(KANDIDAT_PROFIL)
+    with pytest.raises(OSError, match="Profile nicht geheilt"):
+        funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
+
+
 def test_iwd_neustarten_ruft_systemctl_restart(funk, laeufer):
     funk.iwd_neustarten()
     assert laeufer.aufrufe == [["systemctl", "restart", "iwd"]]
@@ -803,6 +833,40 @@ def test_gespeichertes_netz_verbinden_ohne_profil_wirft_oserror(funk, laeufer, p
     with pytest.raises(OSError, match="Profil"):
         funk.gespeichertes_netz_verbinden()
     assert laeufer.aufrufe == []
+
+
+@pytest.mark.parametrize("name", [
+    "-Netz.psk",  # fuehrendes Minus: iwctl nahm es als Option
+    f"={b'-Netz'.hex()}.psk",
+    "=zz12.psk",  # kein Hex
+    "=abc.psk",  # ungerade Hex-Laenge
+    "=ff.psk",  # kein UTF-8
+    "=.psk", ".psk", "Netz.open",
+])
+def test_ssid_aus_profilname_liefert_keine_ssid_die_iwctl_als_option_lesen_koennte_oder_ungueltig_ist(name):
+    assert ssid_aus_profilname(name) is None
+
+
+def test_ssid_aus_profilname_kehrt_profil_dateiname_um():
+    for ssid in (SSID, "Café Netz", "a-b"):
+        assert ssid_aus_profilname(profil_dateiname(ssid)) == ssid
+
+
+def test_gespeichertes_netz_verbinden_uebergibt_eine_ssid_mit_fuehrendem_minus_nie_an_iwctl(funk, laeufer, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade, "-Netz").write_text(PROFIL_OHNE)
+    with pytest.raises(OSError, match="Profil") as fehler:
+        funk.gespeichertes_netz_verbinden()
+    assert laeufer.aufrufe == []
+    assert "-Netz" not in str(fehler.value)
+
+
+def test_gespeichertes_netz_verbinden_nimmt_das_naechste_gueltige_profil_statt_der_minus_ssid(funk, laeufer, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade, "-Netz").write_text(PROFIL_OHNE)
+    profil(pfade).write_text(PROFIL_OHNE)
+    funk.gespeichertes_netz_verbinden()
+    assert laeufer.aufrufe == [["iwctl", "station", "wlan0", "connect", SSID]]
 
 
 def test_gespeichertes_netz_verbinden_scheitert_ohne_ssid_im_fehlertext(funk, laeufer, pfade):

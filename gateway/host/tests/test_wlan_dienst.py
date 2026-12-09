@@ -728,13 +728,72 @@ def test_ein_stehender_verbindungsversuch_haelt_den_anstoss_zurueck(welt, monkey
 def test_ein_fehler_des_anstosses_wird_nur_geloggt_und_der_naechste_ist_ein_connect(welt, caplog):
     caplog.set_level(logging.INFO)
     welt.gespeichert = True
-    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
     welt.dienst.takt()
     welt.weiter(wlan.ANSTOSS_NACH_START_S)
+    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
     welt.weiter(wlan.ANSTOSS_ABSTAND_S)
     assert welt.funk.anstoesse == ["neustart", "verbinden"]
     assert "Anstoss zum WLAN gescheitert: OSError" in caplog.text
     assert not any(geheim in caplog.text for geheim in GEHEIM)
+
+
+def test_scheitert_der_erste_anstoss_startet_der_naechste_iwd_erneut_neu(welt, caplog):
+    caplog.set_level(logging.INFO)
+    welt.gespeichert = True
+    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S)
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
+    assert welt.funk.anstoesse == ["neustart", "neustart"]
+    welt.funk.anstoss_fehler = None
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
+    assert welt.funk.anstoesse == ["neustart", "neustart", "neustart", "verbinden"]
+    assert not any(geheim in caplog.text for geheim in GEHEIM)
+
+
+def test_bei_noch_offenem_hotspot_kein_anstoss_auch_nach_der_wartezeit(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.funk.offen = True
+    welt.dienst._schliessen_pause_bis = welt.t + 1000  # das Schliessen ruht (Pause nach einem Fehlschlag), der Hotspot bleibt offen
+    welt.weiter(wlan.ANSTOSS_NACH_START_S + 1)
+    assert welt.funk.hotspot_offen and not welt.dienst._schliessen_offen
+    assert welt.funk.anstoesse == []
+
+
+def test_nach_einem_misslungenen_schliessen_kein_anstoss_auch_nach_der_wartezeit(welt):
+    welt.gespeichert = True
+    welt.funk.schliessen_ok = False
+    welt.funk.offen = True
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S + 1)
+    assert not welt.funk.hotspot_offen and welt.dienst._schliessen_offen
+    assert welt.funk.anstoesse == []
+
+
+def test_mit_adresse_am_kabel_kein_anstoss(welt):
+    welt.gespeichert = True
+    welt.kabel = ["192.168.0.5/24"]
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S + 1)
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S + 1)
+    assert welt.funk.anstoesse == []
+
+
+def test_nach_dem_schliessen_des_hotspots_folgt_der_anstoss_erst_nach_der_wartezeit(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.PROFIL_WARTEN_S + 10)
+    assert welt.funk.offen
+    vorher = list(welt.funk.anstoesse)
+    welt.weiter(wlan.PROFIL_FENSTER_S + 10)  # das Fenster endet: Hotspot zu, Soll wieder Client
+    assert not welt.funk.offen
+    assert welt.funk.anstoesse == vorher  # nicht im selben Takt gegen das frisch gestartete iwd
+    welt.weiter(wlan.ANSTOSS_NACH_START_S - 1)
+    assert welt.funk.anstoesse == vorher
+    welt.weiter(1)
+    assert len(welt.funk.anstoesse) == len(vorher) + 1
 
 
 def test_starten_laeuft_nach_einem_fehler_beim_zurueckspielen_weiter_und_loggt_einen_festen_text(welt, caplog):
