@@ -14,6 +14,7 @@ import logging
 import os
 import signal
 import time
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -115,7 +116,9 @@ class Dienst:
                 try:
                     self.takt()
                 except Exception as fehler:  # Fangnetz: ein unerwarteter Fehler beendet den Dienst nicht, der naechste Takt folgt
-                    log.error("Takt abgebrochen: %s", type(fehler).__name__)
+                    # Typname und Stack (nur Datei, Zeile, Funktion), nie der Meldungstext: er koennte SSID oder Passwort tragen
+                    log.error("Takt abgebrochen: %s\n%s", type(fehler).__name__,
+                              "".join(traceback.format_tb(fehler.__traceback__)).rstrip())
                 if self._halt:
                     break
                 self._server.bedienen(TAKT_S)

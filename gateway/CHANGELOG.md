@@ -2,6 +2,15 @@
 
 ## Unveröffentlicht
 
+- Das Gateway holt sich nach einem Fehlstart der Ablage oder des Werks selbst wieder: beide Dienste versuchen es alle
+  10 s neu, statt bis zum nächsten Neustart auszubleiben.
+- Der Hoststatus bleibt nicht mehr stehen, wenn die Namensauflösung hängt (er wartet höchstens 5 s darauf, „DNS“ gilt dann
+  als nicht erreichbar) oder die Statusdatei nicht geschrieben werden kann (Warnung im Log, nächster Versuch nach 60 s).
+- Der Hoststatus meldet, ob die Firewall des Geräts läuft (wahr, falsch oder unbekannt); die Angabe steht nur in der
+  Statusdatei, die Diagnoseseite zeigt sie noch nicht.
+- Bricht im WLAN-Dienst ein Takt ab, steht im Log nun auch der Ort des Fehlers (Stack ohne Meldungstext, damit kein
+  Netzname oder Passwort ins Log gelangt).
+
 - Viessmann-Anmeldung: Das Gateway bindet die gespeicherte Anmeldung lokal an die Anlage und ersetzt sie nur durch ein Konto,
   das diese Anlage sieht (bei noch ungebundener alter Anmeldung müssen das bisherige und das neue Konto die Anlage der
   lokal gespeicherten Konfiguration sehen); sonst meldet es `fremdes_konto` und die Anmeldung bleibt unverändert. Lehnt die API

@@ -88,7 +88,7 @@ def test_der_zigbee_nachstart_ist_eine_oneshot_unit_hinter_docker_und_erststart_
 def test_die_ablage_ist_schnell_und_laeuft_vor_den_anderen_in_der_kette():
     ablage = _eintraege("smartheat-ablage.service")
     assert ablage["Type"] == ["oneshot"] and ablage["RemainAfterExit"] == ["yes"]
-    assert "Restart" not in ablage and "After" not in ablage and "Before" not in ablage  # keine eigene Wartekette
+    assert "After" not in ablage and "Before" not in ablage  # keine eigene Wartekette (Neustart nach Fehlschlag: eigener Test)
     assert ablage["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "ablage"]
     for name in ("smartheat-updater.service", "smartheat-hoststatus.service", "smartheat-firstboot.service",
                  "smartheat-led.service", "smartheat-werk.service"):
@@ -259,3 +259,14 @@ def test_logind_ignoriert_den_einschaltknopf():
     text = (SYSTEMD.parent / "logind" / "smartheat.conf").read_text().splitlines()
     assert text[0] == "[Login]"
     assert "HandlePowerKey=ignore" in text and "HandlePowerKeyLongPress=ignore" in text
+
+
+@pytest.mark.parametrize("name", ["smartheat-ablage.service", "smartheat-werk.service"])
+def test_ablage_und_werk_starten_nach_einem_fehlschlag_alle_zehn_sekunden_neu(name):
+    """Beide Oneshot-Units hielten sonst nach dem ersten Fehlschlag bis zum naechsten Boot nichts mehr bereit; das
+    Startlimit (Abschnitt [Unit]) darf die Wiederholung nie beenden."""
+    eintraege = _eintraege(name)
+    assert eintraege["Restart"] == ["on-failure"] and eintraege["RestartSec"] == ["10"]
+    abschnitte = re.split(r"^\[(\w+)\]$", (SYSTEMD / name).read_text(), flags=re.M)
+    unit = abschnitte[abschnitte.index("Unit") + 1]
+    assert "StartLimitIntervalSec=0" in unit.splitlines()

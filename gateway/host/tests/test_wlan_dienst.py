@@ -455,6 +455,18 @@ def test_ein_fehler_im_takt_beendet_die_schleife_nicht(welt, monkeypatch, caplog
     assert len(aufrufe) == 2 and "RuntimeError" in caplog.text and PASSWORT not in caplog.text
 
 
+def test_ein_fehler_im_takt_loggt_den_stack_aber_nie_den_meldungstext(welt, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    def takt():
+        raise RuntimeError(PASSWORT)
+
+    monkeypatch.setattr(welt.dienst, "takt", takt)
+    welt.server.bei_bedienen = lambda n: welt.dienst.anhalten()
+    welt.dienst.lauf()
+    assert "in takt" in caplog.text and 'File "' in caplog.text and PASSWORT not in caplog.text
+
+
 def test_beenden_schliesst_socket_und_hotspot_und_loescht_die_led_datei(welt):
     hotspot_oeffnen(welt)
     welt.dienst.beenden()
