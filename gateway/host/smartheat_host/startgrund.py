@@ -18,6 +18,7 @@ eines anderen Boots ist `geordnet`, ein leerer, defekter oder vom selben Boot st
 Lesen oder Loeschen, ist der Grund `unbekannt`. Ohne Merker wird nie `geordnet` geraten. Scheitert das Schreiben, bleibt nur
 `{"start_grund": "unbekannt"}` ohne Zaehler. Die uebrigen Codes (`strom`, `waechter_hw`, `absturz`, `laufzeit`) gehoeren dem
 Server bzw. spaeteren Quellen und sind hier nur zugelassen."""
+import contextlib
 import logging
 import os
 import re
@@ -87,19 +88,14 @@ def _update_phase(root: Path) -> bool:
 def _merker_auswerten(pfad: Path, boot: str) -> str:
     """Liest und loescht den Merker: `geordnet`, `ungeordnet` (fehlt, leer, defekt, selbes Boot) oder `unbekannt`."""
     try:
-        if pfad.is_symlink():
-            inhalt = ""
-        else:
-            inhalt = pfad.read_text(encoding="ascii")
+        inhalt = "" if pfad.is_symlink() else pfad.read_text(encoding="ascii")
     except FileNotFoundError:
         return "ungeordnet"
     except UnicodeDecodeError:
         inhalt = ""
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             pfad.unlink()
-        except OSError:
-            pass
         return "unbekannt"
     try:
         pfad.unlink()
@@ -127,7 +123,7 @@ def erfassen(root: Path, *, boot: str | None = None) -> dict | None:
         if gute is not None:
             dateien.schreiben_text(host / "neustarts.vorher", f"{gute[0]} {gute[1]}\n", modus=dateien.LESBAR)
         dateien.schreiben_text(host / "neustarts", f"{neustarts} {boot}\n", modus=dateien.LESBAR)
-        ergebnis = {"start_grund": grund, "neustarts": neustarts}
+        ergebnis = {"start_grund": grund if grund in START_GRUENDE else "unbekannt", "neustarts": neustarts}
         dateien.schreiben_json(host / "diag-start.json", ergebnis, modus=dateien.LESBAR)
         return ergebnis
     except Exception as fehler:  # Beobachtung: nie den Start aufhalten

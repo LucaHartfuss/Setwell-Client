@@ -7,8 +7,8 @@ import stat
 from pathlib import Path
 
 import pytest
-
 from smartheat_core import dateien
+
 from smartheat_host import firstboot, startgrund, updater
 
 BOOT = "11111111-1111-4111-8111-111111111111"
@@ -209,8 +209,8 @@ def test_die_diagnose_nennt_nur_feste_codes_und_zahlen(root):
     ergebnis = startgrund.erfassen(root, boot=BOOT)
     assert set(ergebnis) == {"start_grund", "neustarts"}
     assert ergebnis["start_grund"] in startgrund.START_GRUENDE and isinstance(ergebnis["neustarts"], int)
-    assert startgrund.START_GRUENDE == {"strom", "ungeordnet", "geordnet", "update", "waechter_hw", "absturz", "laufzeit",
-                                        "unbekannt"}
+    zugelassen = {"strom", "ungeordnet", "geordnet", "update", "waechter_hw", "absturz", "laufzeit", "unbekannt"}
+    assert zugelassen == startgrund.START_GRUENDE
 
 
 # --- Merker schreiben (Unit beim Herunterfahren) --------------------------------------------------------------------
