@@ -1001,6 +1001,32 @@ def test_gescheitertes_oeffnen_zaehlt_nicht(welt):
     assert "hotspot_grund" not in welt.zaehler.als_dict()
 
 
+def test_oeffnen_scheitert_und_gelingt_nach_der_pause_zaehlt_genau_einmal(welt):
+    welt.funk.oeffnen_fehler = OSError("kein Funk")
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 0
+    welt.funk.oeffnen_fehler = None
+    welt.weiter(OEFFNEN_PAUSE_S + 1)
+    assert welt.funk.offen
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 1
+    assert welt.zaehler.als_dict()["hotspot_grund"] == "einrichtung"
+    welt.weiter(5)
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 1
+
+
+def test_fehlschlag_passwort_falsch_laeuft_bis_zum_hotspot_grund_in_zaehler_und_diagnosedatei(welt):
+    hotspot_oeffnen(welt)
+    welt.funk.verbinden_ergebnis = wlan.VERSUCH_PASSWORT_FALSCH
+    assert welt.anfrage(art="speichern", ssid=SSID, passwort=PASSWORT)["ok"]
+    assert welt.anfrage(art="verbinden")["ok"]
+    welt.weiter(1)
+    assert welt.funk.offen and len(welt.funk.oeffnen_aufrufe) == 2
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 2
+    assert welt.zaehler.als_dict()["hotspot_grund"] == "passwort_falsch"
+    assert diag_inhalt(welt)["hotspot_grund"] == "passwort_falsch"
+
+
 def test_anstoss_zaehlt_und_setzt_den_grund_haengt(welt):
     welt.gespeichert = True
     welt.dienst.takt()

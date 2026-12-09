@@ -1410,6 +1410,22 @@ def test_zaehler_verbunden_aber_ohne_adresse_ist_der_untergrund_keine_adresse(zf
     assert zaehler.als_dict()["wlan_fehlschlaege"] == 1
 
 
+def test_zaehler_gesamtfrist_waehrend_der_adresssuche_behaelt_den_untergrund_keine_adresse(laeufer, pfade, zaehler):
+    zeit = Zeit()
+    antwort = laeufer.ausfuehren
+
+    def langsam(argv, frist_s):
+        if argv[3:4] == ["connect"]:
+            zeit.jetzt += wlan.VERBINDUNG_MAX_S  # verbunden, aber die Gesamtfrist ist beim ersten Adressbefehl abgelaufen
+        return antwort(argv, frist_s)
+
+    laeufer.ausfuehren = langsam
+    funk = FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, zaehler=zaehler, **pfade)
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
+    assert zaehler.als_dict()["wlan_grund"] == "keine_adresse"
+
+
 def test_zaehler_der_untergrund_haengt_nicht_am_naechsten_versuch(zfunk, laeufer, zaehler):
     laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
     zfunk.verbinden(SSID, PASSWORT)

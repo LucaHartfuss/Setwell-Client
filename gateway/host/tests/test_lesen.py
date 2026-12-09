@@ -34,6 +34,10 @@ def test_kaputte_oder_zu_grosse_datei_ist_none(tmp_path, inhalt):
     assert lesen.frisch_json(_datei(tmp_path, inhalt), JETZT, 60) is None
 
 
+def test_ein_gueltiges_objekt_ueber_64_kib_ist_none(tmp_path):
+    assert lesen.frisch_json(_datei(tmp_path, {"a": "x" * 70000}), JETZT, 60) is None
+
+
 def test_fehlende_datei_verzeichnis_und_symlink_sind_none(tmp_path):
     assert lesen.frisch_json(tmp_path / "fehlt.json", JETZT, 60) is None
     assert lesen.frisch_json(tmp_path, JETZT, 60) is None

@@ -114,7 +114,7 @@ def test_netzweg_nimmt_bei_zwei_standardrouten_die_mit_der_kleinsten_metrik(tmp_
 def test_netzweg_haelt_kaputte_zeilen_aus(tmp_path):
     pfad = tmp_path / "route"
     pfad.write_text(KOPF + "eth0\t00000000\n\x00\xff\nwlan0\t00000000\t0102A8C0\t0003\t0\t0\tx\t0\n")
-    assert diag.netzweg(pfad) in {"unbekannt", "wlan"}
+    assert diag.netzweg(pfad) == "unbekannt"
 
 
 def test_schreiben_legt_die_datei_lesbar_an_und_meldet_erfolg(tmp_path):

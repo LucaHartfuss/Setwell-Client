@@ -762,9 +762,12 @@ class FunkAnbindung:
         for versuch in range(CONNECT_VERSUCHE):
             rc, ausgabe = self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
             if rc == 0:
+                # Verbunden, aber ohne IPv4: fuer die Entscheidung weiter netz_fehlt. Der Untergrund steht schon vor dem
+                # Warten, damit er auch bleibt, wenn die Gesamtfrist waehrend der Adresssuche ablaeuft.
+                self._untergrund = "keine_adresse"
                 if self._auf_adresse_warten():
+                    self._untergrund = None
                     return wlan.VERSUCH_ERFOLG
-                self._untergrund = "keine_adresse"  # verbunden, aber ohne IPv4: fuer die Entscheidung weiter netz_fehlt
                 return wlan.VERSUCH_NETZ_FEHLT
             kategorie = _connect_kategorie(ausgabe)
             log.info("Antwort von iwctl connect: %s", kategorie)  # feste Kategorie, nie der Text (kann SSID oder MAC nennen)

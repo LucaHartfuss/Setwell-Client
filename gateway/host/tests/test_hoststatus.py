@@ -231,10 +231,8 @@ def test_diag_geraet_stick_ok_fehlt_unbekannt(tmp_path, monkeypatch):
     (tmp_path / "zigbee").symlink_to(tmp_path / "ttyACM0")  # Link ohne Ziel: Stick weg
     assert _diag(tmp_path)["stick"] == "fehlt"
 
-    def verweigert(pfad):
-        raise PermissionError("nein")
-
-    monkeypatch.setattr(hoststatus.os, "stat", verweigert)
+    (tmp_path / "zigbee").unlink()
+    (tmp_path / "zigbee").symlink_to(tmp_path / "zigbee")  # Linkschleife: stat scheitert mit ELOOP, nicht mit "fehlt"
     assert _diag(tmp_path)["stick"] == "unbekannt"
 
 
@@ -250,6 +248,49 @@ def test_diag_geraet_nennt_nur_codes(tmp_path):
     (tmp_path / "zigbee").write_text("")
     text = json.dumps(_diag(tmp_path))
     assert str(tmp_path) not in text
+
+
+def test_takt_schreibt_status_auch_wenn_diag_geraet_beliebig_wirft(tmp_path, monkeypatch):
+    def kaputt(root):
+        raise RuntimeError("geheim")
+
+    monkeypatch.setattr(hoststatus, "diag_geraet", kaputt)
+    monkeypatch.setattr(hoststatus, "collect", lambda **kw: {"netz": True})
+    hoststatus.takt(tmp_path, None)
+    assert json.loads((tmp_path / "host" / "status.json").read_text()) == {"netz": True}
+    assert not (tmp_path / "host" / "diag-geraet.json").exists()
+
+
+def test_takt_loggt_beim_diag_fehler_nur_den_typnamen(tmp_path, monkeypatch, caplog):
+    def kaputt(root):
+        raise RuntimeError("geheim")
+
+    monkeypatch.setattr(hoststatus, "diag_geraet", kaputt)
+    monkeypatch.setattr(hoststatus, "collect", lambda **kw: {"netz": True})
+    with caplog.at_level(logging.WARNING):
+        hoststatus.takt(tmp_path, None)
+    assert "RuntimeError" in caplog.text and "geheim" not in caplog.text
+
+
+def test_takt_schreibt_beide_dateien(tmp_path, monkeypatch):
+    monkeypatch.setattr(hoststatus, "diag_geraet", lambda root: {"led": "x", "stick": "ok", "netzweg": "kabel"})
+    monkeypatch.setattr(hoststatus, "collect", lambda **kw: {"netz": True})
+    hoststatus.takt(tmp_path, None)
+    assert json.loads((tmp_path / "host" / "diag-geraet.json").read_text())["stick"] == "ok"
+
+
+def test_write_nennt_beim_fehlschlag_den_richtigen_dateinamen_ohne_pfad(tmp_path, caplog):
+    ordner = tmp_path / "ro"
+    ordner.mkdir()
+    ordner.chmod(0o500)
+    try:
+        if os.access(ordner, os.W_OK):
+            pytest.skip("laeuft als root")
+        with caplog.at_level(logging.WARNING):
+            hoststatus.write(ordner / "host" / "diag-geraet.json", {"led": "x"})
+    finally:
+        ordner.chmod(0o700)
+    assert "diag-geraet.json nicht geschrieben" in caplog.text and str(tmp_path) not in caplog.text
 
 
 def test_die_diagnosedatei_liegt_lesbar_im_hostordner(tmp_path):

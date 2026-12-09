@@ -4,6 +4,8 @@
 
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund
   (nur feste Codes, kein Netzname, kein Passwort) und legt sie für die Diagnose ab.
+- Der WLAN-Dienst schreibt neue Journalzeilen: beim Start des Dienstes, bei jedem Anstoß (Neustart von iwd) und bei jeder
+  Hotspot-Öffnung samt Grund (nur feste Codes, kein Netzname, kein Passwort).
 - Der Hoststatus nennt den Grund eines DNS-Fehlers (Frist, Auflösung, sonstiger Fehler, kein Host) und legt LED-Muster,
   Zigbee-Stick und Netzweg (Kabel oder WLAN) für die Diagnose ab.
 - Das Gateway holt sich nach einem Fehlstart der Ablage oder des Werks selbst wieder: beide Dienste versuchen es alle

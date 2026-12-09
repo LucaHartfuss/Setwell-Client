@@ -134,15 +134,24 @@ def write(path: Path, data: dict) -> None:
     try:
         dateien.schreiben_json(path, data, modus=dateien.LESBAR)
     except OSError as fehler:
-        log.warning("status.json nicht geschrieben: %s", type(fehler).__name__)
+        log.warning("%s nicht geschrieben: %s", path.name, type(fehler).__name__)
+
+
+def takt(root: Path, api_host: str | None) -> None:
+    """Ein Durchlauf: erst status.json, dann die Diagnose. Die Diagnose ist nachrangig: jede Ausnahme in ihr (geloggt wird nur
+    der Typname) laesst den Dienst und den naechsten status.json-Takt unberuehrt."""
+    write(root / "host" / "status.json", collect(api_host=api_host))
+    try:
+        write(root / "host" / "diag-geraet.json", diag_geraet(root))
+    except Exception as fehler:
+        log.warning("diag-geraet.json nicht geschrieben: %s", type(fehler).__name__)
 
 
 def main() -> None:  # pragma: no cover - systemd-Einstieg
     root = Path(os.environ.get("SHG_ROOT", "/var/lib/smartheat"))
     api_host = urllib.parse.urlsplit(os.environ.get("SHG_DEVICE_API_URL", "")).hostname
     while True:
-        write(root / "host" / "status.json", collect(api_host=api_host))
-        write(root / "host" / "diag-geraet.json", diag_geraet(root))
+        takt(root, api_host)
         time.sleep(PERIOD_SECONDS)
 
 
