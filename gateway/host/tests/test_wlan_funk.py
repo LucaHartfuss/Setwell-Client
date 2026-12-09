@@ -9,7 +9,7 @@ import time
 import pytest
 from smartheat_core import dateien
 
-from smartheat_host import wlan
+from smartheat_host import diag, wlan
 from smartheat_host.wlan_funk import (
     NFT_HOTSPOT_DATEI,
     FunkAnbindung,
@@ -1361,3 +1361,78 @@ def test_ohne_merker_und_ohne_altlast_kein_reload(funk, verlauf, laeufer, pfade)
     assert funk.hotspot_schliessen_still() is True
     assert RELOAD not in verlauf
     assert not (pfade["arbeitsordner"] / MERKER).exists()
+
+
+# --- Diagnosezaehler ---
+
+@pytest.fixture
+def zaehler():
+    return diag.WlanZaehler()
+
+
+@pytest.fixture
+def zfunk(laeufer, pfade, zaehler):
+    zeit = Zeit()
+    return FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, zaehler=zaehler, **pfade)
+
+
+def test_zaehler_erfolg_zaehlt_nur_den_versuch(zfunk, zaehler):
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zfunk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
+    assert zaehler.als_dict() == {"wlan_versuche": 1, "wlan_fehlschlaege": 0, "wlan_anstoesse": 0, "hotspot_oeffnungen": 0}
+
+
+def test_zaehler_ungueltige_werte_zaehlen_keinen_versuch(zfunk, zaehler):
+    with pytest.raises(ValueError):
+        zfunk.verbinden("", PASSWORT)
+    assert zaehler.als_dict()["wlan_versuche"] == 0
+
+
+def test_zaehler_passwort_falsch(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Operation failed\n")
+    zfunk.verbinden(SSID, PASSWORT)
+    daten = zaehler.als_dict()
+    assert (daten["wlan_versuche"], daten["wlan_fehlschlaege"], daten["wlan_grund"]) == (1, 1, "passwort_falsch")
+
+
+def test_zaehler_netz_nicht_gefunden(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Not found\n")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zaehler.als_dict()["wlan_grund"] == "netz_fehlt"
+    assert zaehler.als_dict()["wlan_fehlschlaege"] == 1
+
+
+def test_zaehler_verbunden_aber_ohne_adresse_ist_der_untergrund_keine_adresse(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zfunk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT  # die Entscheidung bleibt bei netz_fehlt
+    assert zaehler.als_dict()["wlan_grund"] == "keine_adresse"
+    assert zaehler.als_dict()["wlan_fehlschlaege"] == 1
+
+
+def test_zaehler_der_untergrund_haengt_nicht_am_naechsten_versuch(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
+    zfunk.verbinden(SSID, PASSWORT)
+    laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="3: wlan0 inet 192.168.2.31/24 brd x\n")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Not found\n")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zaehler.als_dict()["wlan_grund"] == "netz_fehlt"
+
+
+def test_zaehler_netz_nicht_im_scan_ist_netz_fehlt(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen(*GET_NETWORKS_ABFRAGE, ausgabe="")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zaehler.als_dict()["wlan_grund"] == "netz_fehlt"
+
+
+def test_zaehler_ausnahme_in_verbinden_ist_funk_fehler(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="was ganz anderes\n")
+    with pytest.raises(OSError):
+        zfunk.verbinden(SSID, PASSWORT)
+    daten = zaehler.als_dict()
+    assert (daten["wlan_versuche"], daten["wlan_fehlschlaege"], daten["wlan_grund"]) == (1, 1, "funk_fehler")
+
+
+def test_zaehler_ohne_zaehler_arbeitet_die_anbindung_wie_zuvor(funk):
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG

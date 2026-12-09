@@ -97,6 +97,9 @@ class Entscheidung:
     grund: str  # lesbar, ohne SSID, MAC und Passwort
     profil_ersetzen: bool = False  # nur beim Erfolg eines Versuchs
     verbindungsfehler: str | None = None  # VERSUCH_PASSWORT_FALSCH oder VERSUCH_NETZ_FEHLT, solange er gilt
+    #: Code der Diagnose, nur bei `funk == FUNK_HOTSPOT`: passwort_falsch, netz_fehlt (Fehlschlag oder Fenster mit
+    #: gespeichertem WLAN), kein_profil (Fenster ohne Profil nach der Uebernahme), einrichtung (ohne Profil, nicht uebernommen)
+    hotspot_grund: str | None = None
 
 
 def _phase(zustand: Zustand, eingabe: Eingabe) -> str:
@@ -148,8 +151,8 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return zustand, Entscheidung(FUNK_CLIENT if client else FUNK_NICHTS, grund,
                                      profil_ersetzen=eingabe.versuch == VERSUCH_ERFOLG, verbindungsfehler=fehler)
 
-    def hotspot(grund: str) -> tuple[Zustand, Entscheidung]:
-        return zustand, Entscheidung(FUNK_HOTSPOT, grund, verbindungsfehler=fehler)
+    def hotspot(grund: str, code: str) -> tuple[Zustand, Entscheidung]:
+        return zustand, Entscheidung(FUNK_HOTSPOT, grund, verbindungsfehler=fehler, hotspot_grund=code)
 
     if eingabe.kabel_adresse:
         return ohne_hotspot("Kabel hat Vorrang, der Hotspot bleibt zu")
@@ -165,11 +168,15 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return ohne_hotspot("Laufzeit fehlt: kein Hotspot")
     if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis and not netz:  # mit Netz: nichts mehr zu oeffnen
         return hotspot(f"Verbindung fehlgeschlagen: {_FEHLSCHLAEGE[fehler]}; Hotspot offen" if fehler in _FEHLSCHLAEGE
-                       else "Verbindung fehlgeschlagen; Hotspot offen")
+                       else "Verbindung fehlgeschlagen; Hotspot offen", fehler if fehler in _FEHLSCHLAEGE else "unbekannt")
     if netz:
         return ohne_hotspot("Netz vorhanden")
     if phase == "fenster":
-        return hotspot("Kein Netz: Hotspot offen")
+        if eingabe.profil_gespeichert:
+            code = VERSUCH_NETZ_FEHLT
+        else:
+            code = "kein_profil" if eingabe.uebernommen else "einrichtung"
+        return hotspot("Kein Netz: Hotspot offen", code)
     if phase == "suche":
         return ohne_hotspot("Kein Netz: Suche nach dem WLAN, Hotspot zu", suche=True)
     return ohne_hotspot("Kein Netz: wartet auf das Fenster des Hotspots")

@@ -38,7 +38,7 @@ from typing import Protocol
 
 from smartheat_core import dateien
 
-from smartheat_host import wlan
+from smartheat_host import diag, wlan
 from smartheat_host.wlan_uebergabe import passwort_pruefen, ssid_pruefen
 
 log = logging.getLogger(__name__)
@@ -296,8 +296,11 @@ class FunkAnbindung:
 
     def __init__(self, laeufer: Laeufer, arbeitsordner: str | Path = ARBEITSORDNER,
                  networkd_datei: str | Path = NETWORKD_DATEI, iwd_ordner: str | Path = IWD_ORDNER,
-                 uhr: Callable[[], float] = time.monotonic, schlafen: Callable[[float], None] = time.sleep):
+                 uhr: Callable[[], float] = time.monotonic, schlafen: Callable[[float], None] = time.sleep,
+                 zaehler: diag.WlanZaehler | None = None):
         self._laeufer = laeufer
+        self._zaehler = zaehler if zaehler is not None else diag.WlanZaehler()
+        self._untergrund: str | None = None  # feinerer Grund des letzten Misserfolgs (nur fuer die Diagnose)
         self._arbeit = Path(arbeitsordner)
         # systemd legt den Ordner mit dem Modus aller Laufzeitordner der Unit an und mit der Gruppe des Containers;
         # Konfigurationen, Leases und Profilsicherungen duerfen nur root sehen.
@@ -564,6 +567,8 @@ class FunkAnbindung:
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
         self._ergebnis = None
+        self._untergrund = None
+        self._zaehler.versuch()
         beginn = self._uhr()
         try:
             self.profile_zurueckspielen()  # Rest eines frueheren Versuchs zuerst auf den Altstand
@@ -580,10 +585,13 @@ class FunkAnbindung:
             finally:
                 self._deckel = None
         except Exception:
+            self._zaehler.fehlschlag("funk_fehler")
             with contextlib.suppress(OSError):  # bleibt der Ordner, spielt ihn der naechste Start oder Versuch zurueck
                 self.profile_zurueckspielen()
             log.error("Verbindungsversuch nicht moeglich")
             raise OSError("Verbindungsversuch nicht moeglich") from None
+        if ergebnis != wlan.VERSUCH_ERFOLG:
+            self._zaehler.fehlschlag(self._untergrund or ergebnis)
         try:
             if ergebnis != wlan.VERSUCH_ERFOLG:
                 self.profile_zurueckspielen()
@@ -754,7 +762,10 @@ class FunkAnbindung:
         for versuch in range(CONNECT_VERSUCHE):
             rc, ausgabe = self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
             if rc == 0:
-                return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
+                if self._auf_adresse_warten():
+                    return wlan.VERSUCH_ERFOLG
+                self._untergrund = "keine_adresse"  # verbunden, aber ohne IPv4: fuer die Entscheidung weiter netz_fehlt
+                return wlan.VERSUCH_NETZ_FEHLT
             kategorie = _connect_kategorie(ausgabe)
             log.info("Antwort von iwctl connect: %s", kategorie)  # feste Kategorie, nie der Text (kann SSID oder MAC nennen)
             if kategorie == "not_found":
