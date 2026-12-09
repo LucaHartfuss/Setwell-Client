@@ -136,6 +136,7 @@ class Welt:
         self.uebernommen = False
         self.ausdruecklich = None  # None: wie `uebernommen`; sonst das ausdrueckliche `true` der frischen Datei
         self.probestart = False
+        self.laufzeit = True  # agent_state.json frisch und lesbar
         self.gespeichert = False
         self.werk = WERK
         self.led = tmp_path / "run" / "led_wlan.json"
@@ -147,6 +148,7 @@ class Welt:
             funk=self.funk, uebergabe=self.uebergabe, server=self.server, adressen=self._adressen,
             uebernommen=lambda: self.uebernommen,
             uebernommen_ausdruecklich=lambda: self.uebernommen if self.ausdruecklich is None else self.ausdruecklich,
+            laufzeit_lebt=lambda: self.laufzeit,
             probestart=lambda: self.probestart, werk=lambda: self.werk,
             profil_gespeichert=lambda: self.gespeichert, led_datei=self.led, wechsel_datei=self.wechsel,
             uhr=lambda: self.t)
@@ -198,6 +200,25 @@ def test_start_ohne_netz_wartet_und_oeffnet_dann_den_hotspot(welt):
     welt.weiter(FENSTER_NACH_S)
     assert welt.funk.offen
     assert welt.funk.oeffnen_aufrufe == [("Setwell-0001", PMK.hex())]
+
+
+def test_ohne_lebende_laufzeit_bleibt_der_hotspot_zu(welt):
+    welt.laufzeit = False
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    welt.weiter(FENSTER_NACH_S)
+    assert not welt.funk.offen and welt.funk.oeffnen_aufrufe == []
+
+
+def test_die_wartezeit_des_hotspots_zaehlt_ab_dem_ersten_stand_der_laufzeit(welt):
+    welt.laufzeit = False
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    welt.laufzeit = True
+    welt.weiter(1)
+    assert not welt.funk.offen
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.funk.offen
 
 
 def test_ohne_werkdaten_oeffnet_kein_hotspot_und_der_dienst_laeuft_weiter(welt):

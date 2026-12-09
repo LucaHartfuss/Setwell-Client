@@ -17,9 +17,9 @@ class Lauf:
     """Fuehrt den Zustand mit; `schritt(t, **aenderung)` merkt sich die Eingaben fuer die folgenden Schritte."""
 
     def __init__(self, **eingaben):
-        self.zustand = wlan.Zustand()
+        self.zustand = wlan.Zustand(laufzeit_seit=0.0)  # die Laufzeit lebt seit dem Start, auch wenn der erste Takt spaeter kommt
         self.eingaben = {"kabel": False, "wlan": False, "profil": False, "uebernommen": False, "probestart": False,
-                         "kollision": False}
+                         "kollision": False, "laufzeit": True}
         self.eingaben.update(eingaben)
         self.entscheidung = None
 
@@ -28,7 +28,7 @@ class Lauf:
         e = self.eingaben
         eingabe = wlan.Eingabe(sekunden=t, kabel_adresse=e["kabel"], wlan_adresse=e["wlan"], profil_gespeichert=e["profil"],
                                uebernommen=e["uebernommen"], probestart=e["probestart"], netz_kollision=e["kollision"],
-                               versuch=versuch)
+                               laufzeit_lebt=e["laufzeit"], versuch=versuch)
         self.zustand, self.entscheidung = wlan.schritt(self.zustand, eingabe)
         return self.entscheidung
 
@@ -320,6 +320,68 @@ def test_uebernommen_ausdruecklich_zaehlt_nur_ein_echtes_true_in_frischer_datei(
     pfad.write_text("kaputt{")
     assert wlan.uebernommen_ausdruecklich(pfad, jetzt) is False
     assert wlan.uebernommen_ausdruecklich(tmp_path / "fehlt.json") is False
+
+
+def test_eine_datei_mit_stempel_in_der_zukunft_ist_nicht_frisch(tmp_path):
+    # Wanduhr nach einem Stromabbruch hinter st_mtime (fake-hwclock): negatives Alter ist Zweifel, nicht frisch
+    jetzt = 1_000_000.0
+    pfad = _datei(tmp_path, {"uebernommen": True, "zustand": "startet"})
+    os.utime(pfad, (jetzt + 100, jetzt + 100))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is False
+    assert wlan.uebernommen_ausdruecklich(pfad, lambda: jetzt) is False  # Zweifel: nicht uebernommen
+    pfad.write_text(json.dumps({"uebernommen": False}))
+    os.utime(pfad, (jetzt + 100, jetzt + 100))
+    assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is True  # Zweifel: uebernommen
+
+
+def test_laufzeit_lebt_nur_bei_frischer_lesbarer_datei_mit_objekt(tmp_path):
+    jetzt = 1_000_000.0
+    pfad = _datei(tmp_path, {"zustand": "startet"})
+    os.utime(pfad, (jetzt - 300, jetzt - 300))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is True  # genau 5 min: noch frisch
+    os.utime(pfad, (jetzt - 301, jetzt - 301))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is False
+    assert wlan.laufzeit_lebt(_datei(tmp_path, {}), lambda: time.time()) is True
+    for inhalt in ("kaputt{", "", "[1, 2]", "null", "5"):
+        assert wlan.laufzeit_lebt(_datei(tmp_path, inhalt)) is False, inhalt
+    assert wlan.laufzeit_lebt(tmp_path / "fehlt.json") is False
+    assert wlan.laufzeit_lebt(tmp_path) is False
+    assert wlan.laufzeit_lebt(_datei(tmp_path, '{"x": "' + "a" * 70000 + '"}')) is False
+
+
+def test_ohne_lebende_laufzeit_oeffnet_kein_hotspot_auch_nicht_nach_einem_fehlschlag():
+    for profil in (False, True):
+        lauf = Lauf(profil=profil, laufzeit=False)
+        assert lauf.schritt(0).grund == "Laufzeit fehlt: kein Hotspot"
+        assert all(lauf.funk(t) != H for t in range(60, 4000, 60))
+        assert lauf.funk(4100, versuch=wlan.VERSUCH_PASSWORT_FALSCH) != H
+        assert lauf.funk(4110) != H
+
+
+def test_der_hotspot_wartet_2_min_ab_dem_ersten_stand_der_laufzeit():
+    lauf = Lauf(laufzeit=False)
+    assert lauf.funk(0) != H and lauf.funk(500) != H
+    assert lauf.funk(600, laufzeit=True) != H
+    assert lauf.funk(600 + 2 * MIN - 1) != H
+    assert lauf.funk(600 + 2 * MIN) == H
+
+
+def test_ein_toter_takt_der_laufzeit_setzt_die_wartezeit_zurueck():
+    lauf = Lauf()
+    assert lauf.funk(0) != H and lauf.funk(100) != H
+    assert lauf.funk(200, laufzeit=False) != H
+    assert lauf.funk(300, laufzeit=True) != H
+    assert lauf.funk(300 + 2 * MIN - 1) != H
+    assert lauf.funk(300 + 2 * MIN) == H
+
+
+def test_ein_netz_dazwischen_setzt_die_wartezeit_weiter_zurueck():
+    lauf = Lauf(laufzeit=False)
+    lauf.funk(0)
+    lauf.funk(1000, laufzeit=True)
+    lauf.funk(1050, wlan=True)
+    assert lauf.funk(1100, wlan=False) != H
+    assert lauf.funk(1100 + 2 * MIN) == H
 
 
 def test_ein_erfolg_loescht_den_alten_fehler():
