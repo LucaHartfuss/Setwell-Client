@@ -289,6 +289,23 @@ def test_ein_veralteter_oder_unbekannter_zustand_bleibt_stoerung_auch_mit_alten_
     assert led.state_from_file(_state_mit_feldern(tmp_path, "unbekannt", code_fenster=True)) == "stoerung"
 
 
+def test_soll_liest_den_zustand_unter_dem_wurzelordner_wie_die_led(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "agent_state.json").write_text(json.dumps({"zustand": "regelt"}))
+    assert led.soll(tmp_path, wlan_datei=tmp_path / "led_wlan.json") == "regelt"
+
+
+def test_soll_gibt_dem_hotspot_vorrang_und_nimmt_die_startphasen_des_boots(tmp_path):
+    wlan = tmp_path / "led_wlan.json"
+    wlan.write_text(json.dumps({"hotspot_offen": True}))
+    assert led.soll(tmp_path, wlan_datei=wlan) == "hotspot_offen"
+    (tmp_path / "host").mkdir()
+    (tmp_path / "host" / "startphasen").write_text("boot b1\ngestartet\n")
+    # ohne frischen Stand und mit beendetem Start dieses Boots bleibt es stoerung
+    assert led.soll(tmp_path, wlan_datei=tmp_path / "fehlt.json", boot_id=lambda: "b1") == "stoerung"
+    assert led.soll(tmp_path, wlan_datei=tmp_path / "fehlt.json", boot_id=lambda: "b2", monoton=lambda: 5.0) == "startet"
+
+
 def test_play_spielt_das_muster_hotspot_offen(tmp_path):
     base = tmp_path / "ACT"
     base.mkdir()

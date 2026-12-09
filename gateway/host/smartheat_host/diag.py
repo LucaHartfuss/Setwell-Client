@@ -66,6 +66,33 @@ class WlanZaehler:
         return daten
 
 
+def netzweg(route_file: Path = Path("/proc/net/route")) -> str:
+    """Wie das Gateway ins Netz kommt: `kabel` (eth*/en*), `wlan` (wlan*) oder `unbekannt`. Massgeblich ist die
+    Schnittstelle der Standardroute mit der kleinsten Metrik; ohne Standardroute, ohne lesbare Datei und bei jeder anderen
+    Schnittstelle gilt `unbekannt`."""
+    try:
+        zeilen = route_file.read_text().splitlines()[1:]
+    except (OSError, ValueError):
+        return UNBEKANNT
+    beste: tuple[int, str] | None = None
+    for zeile in zeilen:
+        teile = zeile.split()
+        if len(teile) < 7 or teile[1] != "00000000":
+            continue
+        try:
+            metrik = int(teile[6])
+        except ValueError:
+            continue
+        if beste is None or metrik < beste[0]:
+            beste = (metrik, teile[0])
+    if beste is None:
+        return UNBEKANNT
+    name = beste[1]
+    if name.startswith(("eth", "en")):
+        return "kabel"
+    return "wlan" if name.startswith("wlan") else UNBEKANNT
+
+
 def schreiben(pfad: str | Path, daten: dict) -> bool:
     """Atomar und 0644 (der Container liest als anderer Benutzer). Ein Fehler wird nur mit dem Typnamen gelogt, nie mit
     Pfad oder Meldung; Rueckgabe: ob es gelang."""

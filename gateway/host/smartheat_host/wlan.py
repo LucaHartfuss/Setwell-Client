@@ -200,36 +200,20 @@ def uebernommen_lesen(pfad: Path, jetzt: Callable[[], float] = time.time) -> boo
     """`uebernommen` aus agent_state.json. Nur ein echtes `false` heisst nicht uebernommen; fehlendes Feld, fehlende, kaputte,
     zu grosse oder aelter als 5 min alte Datei (Wanduhr `jetzt`) gelten als uebernommen: im Zweifel kein Fenster nach den ersten
     30 Minuten."""
-    try:
-        daten, info = lesen.read_stat(pfad)
-        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
-            return True
-        return lesen.parse_json(daten).get("uebernommen") is not False
-    except (OSError, ValueError, AttributeError):
-        return True
+    inhalt = lesen.frisch_json(pfad, jetzt(), STAND_ALTER_MAX_S)  # auch ein Stempel in der Zukunft ist Zweifel
+    return not isinstance(inhalt, dict) or inhalt.get("uebernommen") is not False
 
 
 def uebernommen_ausdruecklich(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
     """Nur ein echtes `true` in `uebernommen` einer frischen, lesbaren agent_state.json gilt als uebernommen; jeder Zweifel
     (fehlendes Feld, kaputte, grosse oder alte Datei) ist `False`. Gegenstueck zu `uebernommen_lesen`: das Zaehlen eines
     WLAN-Wechsels (Meldung an den Server) darf nie aus einem Zweifel entstehen."""
-    try:
-        daten, info = lesen.read_stat(pfad)
-        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
-            return False
-        return lesen.parse_json(daten).get("uebernommen") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    inhalt = lesen.frisch_json(pfad, jetzt(), STAND_ALTER_MAX_S)  # auch ein Stempel in der Zukunft ist Zweifel
+    return isinstance(inhalt, dict) and inhalt.get("uebernommen") is True
 
 
 def laufzeit_lebt(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
     """Lebt die Laufzeit? Nur eine frische (hoechstens 5 min nach `st_mtime`, Wanduhr `jetzt`), lesbare agent_state.json mit
     einem JSON-Objekt gilt als lebend; jeder Zweifel (fehlende, kaputte, grosse, alte Datei, kein Objekt) ist `False`: ohne
     Laufzeit bleibt der Hotspot zu."""
-    try:
-        daten, info = lesen.read_stat(pfad)
-        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
-            return False
-        return isinstance(lesen.parse_json(daten), dict)
-    except (OSError, ValueError, AttributeError):
-        return False
+    return isinstance(lesen.frisch_json(pfad, jetzt(), STAND_ALTER_MAX_S), dict)  # Stempel in der Zukunft ist Zweifel

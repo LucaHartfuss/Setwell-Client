@@ -47,13 +47,8 @@ WLAN_STALE_SECONDS = 60
 
 def hotspot_offen(path: Path, now: Callable[[], float] = time.time) -> bool:
     """True nur, wenn die frische Datei `hotspot_offen: true` meldet; fehlende, alte oder kaputte Dateien zaehlen nicht."""
-    try:
-        data, info = lesen.read_stat(path)
-        if not 0 <= now() - info.st_mtime <= WLAN_STALE_SECONDS:  # auch hier gilt ein Stempel in der Zukunft als nicht frisch
-            return False
-        return lesen.parse_json(data).get("hotspot_offen") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    inhalt = lesen.frisch_json(path, now(), WLAN_STALE_SECONDS)
+    return isinstance(inhalt, dict) and inhalt.get("hotspot_offen") is True
 
 
 def start_beendet(startphasen: Path, boot_id: Callable[[], str]) -> bool:
@@ -99,6 +94,14 @@ def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei
     if not (isinstance(zustand, str) and zustand in PATTERNS):
         return "stoerung"
     return zustand
+
+
+def soll(root: Path, wlan_datei: Path = WLAN_DATEI, **optionen) -> str:
+    """Das Muster, das die LED jetzt zeigen soll, gelesen unter dem Wurzelordner `root` (SHG_ROOT) wie im LED-Dienst: Zustand
+    aus data/agent_state.json, Startphasen aus host/startphasen, Hotspot-Meldung aus `wlan_datei`. `optionen` reichen
+    Uhr und Boot-Kennung an `state_from_file` weiter (Tests)."""
+    return state_from_file(root / "data" / "agent_state.json", wlan_datei=wlan_datei,
+                           startphasen=root / "host" / "startphasen", **optionen)
 
 
 def find_led(leds_dir: Path = Path("/sys/class/leds")) -> Path | None:

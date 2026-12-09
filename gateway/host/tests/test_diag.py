@@ -84,6 +84,39 @@ def test_stand_aendert_sich_mit_jedem_ereignis_und_sonst_nicht():
     assert z.stand() != alt
 
 
+KOPF = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+
+
+def _route(tmp_path, *zeilen):
+    pfad = tmp_path / "route"
+    pfad.write_text(KOPF + "".join(f"{i}\t{d}\t0102A8C0\t0003\t0\t0\t{m}\t00000000\n" for i, d, m in zeilen))
+    return pfad
+
+
+@pytest.mark.parametrize(("schnittstelle", "soll"), [("eth0", "kabel"), ("end0", "kabel"), ("enx001122", "kabel"),
+                                                      ("wlan0", "wlan"), ("wlan1", "wlan"), ("usb0", "unbekannt"),
+                                                      ("tun0", "unbekannt"), ("", "unbekannt")])
+def test_netzweg_ordnet_die_schnittstelle_der_standardroute_zu(tmp_path, schnittstelle, soll):
+    assert diag.netzweg(_route(tmp_path, (schnittstelle, "00000000", 100))) == soll
+
+
+def test_netzweg_ohne_standardroute_oder_datei_ist_unbekannt(tmp_path):
+    assert diag.netzweg(_route(tmp_path, ("eth0", "0002A8C0", 0))) == "unbekannt"
+    assert diag.netzweg(_route(tmp_path)) == "unbekannt"
+    assert diag.netzweg(tmp_path / "fehlt") == "unbekannt"
+
+
+def test_netzweg_nimmt_bei_zwei_standardrouten_die_mit_der_kleinsten_metrik(tmp_path):
+    assert diag.netzweg(_route(tmp_path, ("wlan0", "00000000", 600), ("eth0", "00000000", 100))) == "kabel"
+    assert diag.netzweg(_route(tmp_path, ("eth0", "00000000", 700), ("wlan0", "00000000", 300))) == "wlan"
+
+
+def test_netzweg_haelt_kaputte_zeilen_aus(tmp_path):
+    pfad = tmp_path / "route"
+    pfad.write_text(KOPF + "eth0\t00000000\n\x00\xff\nwlan0\t00000000\t0102A8C0\t0003\t0\t0\tx\t0\n")
+    assert diag.netzweg(pfad) in {"unbekannt", "wlan"}
+
+
 def test_schreiben_legt_die_datei_lesbar_an_und_meldet_erfolg(tmp_path):
     ziel = tmp_path / "wlan" / "diag-wlan.json"
     ziel.parent.mkdir()
