@@ -70,7 +70,7 @@ def schreiben(pfad: str | Path, daten: dict) -> bool:
     """Atomar und 0644 (der Container liest als anderer Benutzer). Ein Fehler wird nur mit dem Typnamen gelogt, nie mit
     Pfad oder Meldung; Rueckgabe: ob es gelang."""
     try:
-        dateien.schreiben_json(pfad, daten, modus=dateien.LESBAR)
+        dateien.schreiben_json(Path(pfad), daten, modus=dateien.LESBAR)
     except OSError as fehler:
         log.warning("Diagnosedatei nicht geschrieben: %s", type(fehler).__name__)
         return False

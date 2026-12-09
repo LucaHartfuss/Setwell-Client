@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from smartheat_host import wlan
+from smartheat_host import diag, wlan
+from smartheat_host.diag import WlanZaehler
 from smartheat_host.wlan_dienst import (
+    DIAG_DATEI,
     LED_ERNEUERN_S,
     OEFFNEN_PAUSE_S,
     Dienst,
@@ -154,6 +156,8 @@ class Welt:
         self.werk = WERK
         self.led = tmp_path / "run" / "led_wlan.json"
         self.wechsel = tmp_path / "host" / "wlan_wechsel.json"
+        self.diag = tmp_path / "host" / "wlan" / "diag-wlan.json"
+        self.zaehler = WlanZaehler()
         self.funk = FunkAttrappe()
         self.server = ServerAttrappe()
         self.uebergabe = Uebergabe(self.funk)
@@ -164,7 +168,7 @@ class Welt:
             laufzeit_lebt=lambda: self.laufzeit,
             probestart=lambda: self.probestart, werk=lambda: self.werk,
             profil_gespeichert=lambda: self.gespeichert, led_datei=self.led, wechsel_datei=self.wechsel,
-            uhr=lambda: self.t)
+            uhr=lambda: self.t, zaehler=self.zaehler, diag_datei=self.diag)
 
     def _adressen(self):
         return list(self.kabel), (["192.168.1.7/24"] if self.funk.wlan_adresse else list(self.wlan))
@@ -968,3 +972,97 @@ def test_hotspot_aktiv_ist_falsch_nach_dem_wechsel_ins_client_netz(welt):
     hotspot_oeffnen(welt)
     welt.wlan_wechseln()
     assert _aktiv(welt) is False
+
+
+# --- Diagnosezaehler ---
+
+def diag_inhalt(welt):
+    return json.loads(welt.diag.read_text()) if welt.diag.exists() else None
+
+
+def test_die_diagnosedatei_liegt_im_wlan_ordner_unter_host():
+    assert DIAG_DATEI == "wlan/diag-wlan.json"
+
+
+def test_oeffnen_zaehlt_einmal_mit_grund_und_die_wiederholung_zaehlt_nicht(welt):
+    hotspot_oeffnen(welt)
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 1
+    assert welt.zaehler.als_dict()["hotspot_grund"] == "einrichtung"
+    welt.weiter(5)
+    welt.weiter(5)
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 1
+
+
+def test_gescheitertes_oeffnen_zaehlt_nicht(welt):
+    welt.funk.oeffnen_fehler = OSError("kein Funk")
+    welt.dienst.takt()
+    welt.weiter(FENSTER_NACH_S)
+    assert welt.zaehler.als_dict()["hotspot_oeffnungen"] == 0
+    assert "hotspot_grund" not in welt.zaehler.als_dict()
+
+
+def test_anstoss_zaehlt_und_setzt_den_grund_haengt(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S)
+    assert welt.funk.anstoesse == ["neustart"]
+    assert welt.zaehler.als_dict()["wlan_anstoesse"] == 1
+    assert welt.zaehler.als_dict()["wlan_grund"] == "haengt"
+
+
+def test_die_diagnosedatei_entsteht_mit_den_feldern(welt):
+    hotspot_oeffnen(welt)
+    daten = diag_inhalt(welt)
+    assert daten == {"wlan_versuche": 0, "wlan_fehlschlaege": 0, "wlan_anstoesse": 0, "hotspot_oeffnungen": 1,
+                     "hotspot_grund": "einrichtung"}
+    assert (welt.diag.stat().st_mode & 0o777) == 0o644
+
+
+def test_ohne_diagnosedatei_wird_nichts_geschrieben(welt):
+    dienst = Dienst(
+        funk=welt.funk, uebergabe=welt.uebergabe, server=welt.server, adressen=welt._adressen,
+        uebernommen=lambda: False, uebernommen_ausdruecklich=lambda: False, laufzeit_lebt=lambda: True,
+        probestart=lambda: False, werk=lambda: welt.werk, profil_gespeichert=lambda: False, led_datei=welt.led,
+        uhr=lambda: welt.t)
+    dienst.takt()
+    assert not welt.diag.exists()
+
+
+def test_die_diagnosedatei_wird_nur_bei_aenderung_oder_nach_zwanzig_sekunden_geschrieben(welt, monkeypatch):
+    aufrufe = []
+    echt = diag.schreiben
+    monkeypatch.setattr("smartheat_host.wlan_dienst.diag.schreiben", lambda p, d: aufrufe.append(d) or echt(p, d))
+    welt.dienst.takt()
+    assert len(aufrufe) == 1  # erster Takt
+    welt.weiter(2)
+    welt.weiter(2)
+    assert len(aufrufe) == 1  # unveraendert, noch keine 20 s
+    welt.weiter(LED_ERNEUERN_S)
+    assert len(aufrufe) == 2  # Auffrischung
+    welt.zaehler.versuch()
+    welt.weiter(1)
+    assert len(aufrufe) == 3 and aufrufe[-1]["wlan_versuche"] == 1
+
+
+def test_ein_schreibfehler_der_diagnosedatei_wird_beim_naechsten_takt_wiederholt(welt, monkeypatch):
+    ergebnisse = iter([False, True])
+    aufrufe = []
+    monkeypatch.setattr("smartheat_host.wlan_dienst.diag.schreiben", lambda p, d: aufrufe.append(d) or next(ergebnisse))
+    welt.dienst.takt()
+    welt.weiter(1)
+    assert len(aufrufe) == 2  # der Fehlversuch gilt nicht als geschrieben
+    welt.weiter(1)
+    assert len(aufrufe) == 2
+
+
+def test_diagnose_und_start_loggen_keine_geheimnisse(welt, caplog):
+    caplog.set_level(logging.DEBUG)
+    welt.gespeichert = True
+    welt.dienst.starten()
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S)
+    welt.weiter(wlan.PROFIL_WARTEN_S)
+    assert welt.funk.anstoesse and welt.funk.oeffnen_aufrufe
+    assert "WLAN-Dienst gestartet" in caplog.text
+    for wert in GEHEIM:
+        assert wert not in caplog.text

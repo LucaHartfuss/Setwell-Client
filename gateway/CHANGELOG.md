@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund
+  (nur feste Codes, kein Netzname, kein Passwort) und legt sie für die Diagnose ab.
 - Das Gateway holt sich nach einem Fehlstart der Ablage oder des Werks selbst wieder: beide Dienste versuchen es alle
   10 s neu, statt bis zum nächsten Neustart auszubleiben.
 - Der Hoststatus bleibt nicht mehr stehen, wenn die Namensauflösung hängt (er wartet höchstens 5 s darauf, „DNS“ gilt dann

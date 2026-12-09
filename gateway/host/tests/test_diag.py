@@ -57,9 +57,9 @@ def test_unbekannte_codes_werden_unbekannt_und_nie_durchgereicht(grund):
 
 
 def test_die_codelisten_stehen_wie_in_der_spec():
-    assert diag.WLAN_GRUENDE == frozenset({"passwort_falsch", "netz_fehlt", "keine_adresse", "funk_fehler", "haengt", "unbekannt"})
-    assert diag.HOTSPOT_GRUENDE == frozenset({"einrichtung", "kein_profil", "passwort_falsch", "netz_fehlt",
-                                              "uebernahme_fehler", "unbekannt"})
+    assert {"passwort_falsch", "netz_fehlt", "keine_adresse", "funk_fehler", "haengt", "unbekannt"} == diag.WLAN_GRUENDE
+    assert {"einrichtung", "kein_profil", "passwort_falsch", "netz_fehlt",
+            "uebernahme_fehler", "unbekannt"} == diag.HOTSPOT_GRUENDE
 
 
 def test_die_zaehler_saettigen_an_ihren_grenzen():
