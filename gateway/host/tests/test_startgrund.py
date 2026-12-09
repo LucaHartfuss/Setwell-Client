@@ -3,6 +3,7 @@
 import errno
 import json
 import logging
+import os
 import stat
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def _system(root: Path, phase: str) -> None:
 
 def test_der_erste_start_zaehlt_eins_und_ist_ungeordnet_ohne_merker(root):
     ergebnis = startgrund.erfassen(root, boot=BOOT)
-    assert ergebnis == {"start_grund": "ungeordnet", "neustarts": 1}
+    assert ergebnis == {"start_grund": "ungeordnet", "neustarts": 1, "boot": BOOT}
     assert _diag(root) == ergebnis
     assert stat.S_IMODE((root / "host" / "diag-start.json").stat().st_mode) == dateien.LESBAR
 
@@ -48,18 +49,31 @@ def test_jeder_neue_boot_zaehlt_einmal_weiter_und_haelt_die_letzte_gute_fassung_
     assert (root / "host" / "neustarts.vorher").read_text() == f"1 {VORIGER}\n"
 
 
+def _gezaehlt(root: Path, boot: str, n: int = 1) -> None:
+    """Der Zaehler steht auf `n` mit `boot` als zuletzt gezaehltem Boot."""
+    (root / "host" / "neustarts").write_text(f"{n} {boot}\n")
+
+
+def _merker(root: Path, boot: str) -> Path:
+    pfad = root / "host" / "herunterfahren"
+    pfad.write_text(f"{boot}\n")
+    return pfad
+
+
 def test_derselbe_boot_zaehlt_nicht_noch_einmal_und_laesst_die_diagnose_stehen(root):
     """Die Ablage wiederholt sich nach einem Fehlschlag alle 10 s: ein Start ist ein Boot, nicht ein Lauf."""
-    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
     erste = startgrund.erfassen(root, boot=BOOT)
-    assert erste == {"start_grund": "geordnet", "neustarts": 1}
+    assert erste == {"start_grund": "geordnet", "neustarts": 2, "boot": BOOT}
     assert startgrund.erfassen(root, boot=BOOT) is None
     assert _diag(root) == erste  # der verbrauchte Merker macht den zweiten Lauf nicht zu `ungeordnet`
-    assert (root / "host" / "neustarts").read_text() == f"1 {BOOT}\n"
+    assert (root / "host" / "neustarts").read_text() == f"2 {BOOT}\n"
 
 
-def test_ein_gueltiger_merker_ergibt_geordnet_und_wird_verbraucht(root):
-    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
+def test_ein_merker_des_zuletzt_gezaehlten_boots_ergibt_geordnet_und_wird_verbraucht(root):
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
     assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "geordnet"
     assert not (root / "host" / "herunterfahren").exists()
     assert startgrund.erfassen(root, boot=DRITTER)["start_grund"] == "ungeordnet"  # ein Merker gilt nur fuer einen Start
@@ -67,9 +81,45 @@ def test_ein_gueltiger_merker_ergibt_geordnet_und_wird_verbraucht(root):
 
 @pytest.mark.parametrize("inhalt", ["", "\n", "kaputt\n", f"{BOOT}\n", f"{VORIGER} {VORIGER}\n", "\x00\x01"])
 def test_ein_leerer_defekter_oder_vom_selben_boot_stammender_merker_gilt_nie_als_geordnet(root, inhalt):
+    _gezaehlt(root, VORIGER)
     (root / "host" / "herunterfahren").write_text(inhalt)
     assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "ungeordnet"
     assert not (root / "host" / "herunterfahren").exists()
+
+
+def test_ein_merker_eines_aelteren_boots_als_des_zuletzt_gezaehlten_ist_ungeordnet(root):
+    """N geordnet, der Merker N-1 bleibt liegen (Loeschen scheitert), N+1 endet vor der Ablage (Stromschnitt): N+2 sieht
+    einen veralteten Merker."""
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
+
+    def nie(self, *args, **kwargs):
+        raise OSError(errno.EROFS, "Read-only file system")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "unlink", nie)
+        assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "geordnet"
+    assert (root / "host" / "herunterfahren").exists()
+    assert startgrund.erfassen(root, boot=DRITTER)["start_grund"] == "ungeordnet"  # Merker VORIGER, gezaehlt zuletzt BOOT
+
+
+@pytest.mark.parametrize("zaehler", [None, "Muell"])
+def test_fehlt_oder_ist_der_zaehler_defekt_gilt_auch_ein_frischer_merker_als_ungeordnet(root, zaehler):
+    if zaehler:
+        (root / "host" / "neustarts").write_text(zaehler)
+    _merker(root, VORIGER)
+    assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "ungeordnet"
+
+
+@pytest.mark.parametrize("art", ["fifo", "gross"])
+def test_ein_unsicherer_merker_oder_zaehler_gilt_wie_defekt_und_blockiert_nicht(root, art):
+    for name in ("herunterfahren", "neustarts"):
+        pfad = root / "host" / name
+        if art == "fifo":
+            os.mkfifo(pfad)
+        else:
+            pfad.write_text(f"{VORIGER}\n" + "x" * 100_000)
+    ergebnis = startgrund.erfassen(root, boot=BOOT)
+    assert ergebnis["start_grund"] == "ungeordnet" and ergebnis["neustarts"] == startgrund.GRENZE_NEUSTARTS
 
 
 @pytest.mark.parametrize("phase", ["installiert", "zurueck"])
@@ -90,7 +140,7 @@ def test_eine_phase_eines_laufenden_updaters_belegt_keinen_neustart_von_ihm(root
     ohne Merker `ungeordnet`, mit Merker `geordnet`."""
     _system(root, phase)
     assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "ungeordnet"
-    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
+    _merker(root, BOOT)
     assert startgrund.erfassen(root, boot=DRITTER)["start_grund"] == "geordnet"
 
 
@@ -167,8 +217,40 @@ def test_ein_voller_datentraeger_ergibt_unbekannt_ohne_den_start_zu_stoeren(root
     assert any(r.levelno == logging.WARNING for r in caplog.records)
 
 
-def test_ein_schreibgeschuetzter_datentraeger_ergibt_unbekannt_und_der_merker_bleibt_nicht_als_beleg(root, monkeypatch):
-    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
+def test_ein_voller_datentraeger_laesst_keine_alte_diagnose_stehen(root, monkeypatch):
+    (root / "host" / "diag-start.json").write_text(json.dumps({"start_grund": "geordnet", "neustarts": 7, "boot": VORIGER}))
+    _voll(monkeypatch)
+    assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "unbekannt"}
+    assert not (root / "host" / "diag-start.json").exists()
+
+
+def test_scheitert_nur_die_diagnose_holt_der_wiederholungslauf_sie_ohne_doppelzaehlung_nach(root, monkeypatch):
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
+    with monkeypatch.context() as mp:
+        def kaputt(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        mp.setattr(dateien, "schreiben_json", kaputt)
+        assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "unbekannt"}
+    assert (root / "host" / "neustarts").read_text() == f"2 {BOOT}\n"  # gezaehlt, die Diagnose fehlt
+    nachgeholt = startgrund.erfassen(root, boot=BOOT)
+    assert nachgeholt == {"start_grund": "geordnet", "neustarts": 2, "boot": BOOT}
+    assert _diag(root) == nachgeholt
+    assert (root / "host" / "neustarts").read_text() == f"2 {BOOT}\n"
+    assert (root / "host" / "neustarts.vorher").read_text() == f"1 {VORIGER}\n"
+    assert not (root / "host" / "herunterfahren").exists()
+    assert startgrund.erfassen(root, boot=BOOT) is None
+
+
+def test_eine_diagnose_eines_fremden_boots_wird_ersetzt(root):
+    (root / "host" / "diag-start.json").write_text(json.dumps({"start_grund": "geordnet", "neustarts": 7, "boot": VORIGER}))
+    assert startgrund.erfassen(root, boot=BOOT)["neustarts"] == 1
+    assert _diag(root)["boot"] == BOOT
+
+
+def test_ein_schreibgeschuetzter_datentraeger_ergibt_unbekannt(root, monkeypatch):
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
 
     def nur_lesen(self, *args, **kwargs):
         raise OSError(errno.EROFS, "Read-only file system")
@@ -177,27 +259,36 @@ def test_ein_schreibgeschuetzter_datentraeger_ergibt_unbekannt_und_der_merker_bl
     assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "unbekannt"}
 
 
-def test_ein_merker_der_sich_nicht_verbrauchen_laesst_gibt_nie_geordnet(root, monkeypatch):
-    """Bliebe er liegen, hielte ihn der naechste Start fuer frisch: dieser Start meldet `unbekannt`."""
-    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
+def test_ein_merker_der_sich_nicht_loeschen_laesst_aendert_den_grund_nicht(root, monkeypatch):
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
 
     def nur_lesen(self, *args, **kwargs):
         raise OSError(errno.EROFS, "Read-only file system")
     monkeypatch.setattr(Path, "unlink", nur_lesen)
-    ergebnis = startgrund.erfassen(root, boot=BOOT)
-    assert ergebnis["start_grund"] == "unbekannt" and ergebnis["neustarts"] == 1
+    assert startgrund.erfassen(root, boot=BOOT) == {"start_grund": "geordnet", "neustarts": 2, "boot": BOOT}
+    assert (root / "host" / "herunterfahren").exists()
 
 
-def test_ein_nicht_lesbarer_merker_ist_unbekannt(root, monkeypatch):
-    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
-    echt = Path.read_text
+def test_ein_nicht_lesbarer_merker_ist_ungeordnet(root, monkeypatch):
+    _gezaehlt(root, VORIGER)
+    _merker(root, VORIGER)
+    echt = startgrund.lesen.read_bytes
 
-    def lesen(self, *args, **kwargs):
-        if self.name == "herunterfahren":
+    def lesen(pfad, *args, **kwargs):
+        if pfad.name == "herunterfahren":
             raise OSError(errno.EIO, "Input/output error")
-        return echt(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_text", lesen)
-    assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "unbekannt"
+        return echt(pfad, *args, **kwargs)
+    monkeypatch.setattr(startgrund.lesen, "read_bytes", lesen)
+    assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "ungeordnet"
+
+
+def test_ohne_boot_id_ist_der_start_unbekannt_ohne_zaehler_und_der_merker_scheitert(root, monkeypatch):
+    monkeypatch.setattr(startgrund, "_BOOT_ID_DATEI", root / "gibtsnicht")
+    assert startgrund.erfassen(root) == {"start_grund": "unbekannt"}
+    assert not (root / "host" / "neustarts").exists() and not (root / "host" / "diag-start.json").exists()
+    assert startgrund.merker_schreiben(root) is False
+    assert not (root / "host" / "herunterfahren").exists()
 
 
 def test_ohne_host_ordner_scheitert_nichts(tmp_path):
@@ -207,7 +298,7 @@ def test_ohne_host_ordner_scheitert_nichts(tmp_path):
 
 def test_die_diagnose_nennt_nur_feste_codes_und_zahlen(root):
     ergebnis = startgrund.erfassen(root, boot=BOOT)
-    assert set(ergebnis) == {"start_grund", "neustarts"}
+    assert set(ergebnis) == {"start_grund", "neustarts", "boot"}
     assert ergebnis["start_grund"] in startgrund.START_GRUENDE and isinstance(ergebnis["neustarts"], int)
     zugelassen = {"strom", "ungeordnet", "geordnet", "update", "waechter_hw", "absturz", "laufzeit", "unbekannt"}
     assert zugelassen == startgrund.START_GRUENDE
@@ -224,6 +315,7 @@ def test_der_merker_traegt_die_kennung_dieses_boots_und_ist_lesbar(root):
 
 
 def test_der_merker_beim_naechsten_start_ergibt_geordnet(root):
+    startgrund.erfassen(root, boot=VORIGER)
     startgrund.merker_schreiben(root, boot=VORIGER)
     assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "geordnet"
 

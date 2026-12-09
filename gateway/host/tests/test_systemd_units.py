@@ -12,7 +12,7 @@ SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 UNITS = sorted(p.name for p in SYSTEMD.glob("smartheat-*.service"))
 GATEWAY_ENV = "EnvironmentFile=/opt/smartheat/gateway.env"
 MIT_ROOT = ("smartheat-ablage", "smartheat-werk", "smartheat-firstboot", "smartheat-updater", "smartheat-hoststatus",
-            "smartheat-led", "smartheat-waechter", "smartheat-wlan", "smartheat-zigbee")
+            "smartheat-led", "smartheat-waechter", "smartheat-wlan", "smartheat-zigbee", "smartheat-herunterfahren")
 
 
 def _eintraege(name: str) -> dict[str, list[str]]:
