@@ -57,7 +57,7 @@ bash "$SRC/install.sh" "${ARGS[@]}" >/tmp/run2.log 2>&1 || fail "zweiter Lauf"
 snapshot >/tmp/after
 diff /tmp/before /tmp/after >/dev/null || { diff /tmp/before /tmp/after; fail "zweiter Lauf hat etwas geaendert"; }
 grep -q "Nichts zu tun" /tmp/run2.log || fail "zweiter Lauf meldet Aenderungen"
-for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk probestart-frist dockerneuanlauf; do
+for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk herunterfahren probestart-frist dockerneuanlauf; do
   # Nur die fehlende Docker-Abhaengigkeit (Container ohne Docker) wird ausgefiltert, Syntaxfehler nicht: docker.service fehlt
   # ohne die eigene Kopie, mit ihr fehlt docker.socket (die Kopie verlangt ihn, das Paket docker.io bringt ihn im Image).
   systemd-analyze verify "/etc/systemd/system/smartheat-$unit.service" 2>&1 | grep -v "^$" | grep -vi "docker.service" \
@@ -218,7 +218,7 @@ done
 # steht diese implizite Regel hier als Drop-in explizit. Ein Gegenbeispiel (After=multi-user.target bei
 # WantedBy=multi-user.target) muss den Test ausloesen, sonst taugt er nichts.
 mkdir -p /etc/systemd/system/multi-user.target.wants /etc/systemd/system/multi-user.target.d
-for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk; do
+for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk herunterfahren; do
   ln -sf "/etc/systemd/system/smartheat-$unit.service" "/etc/systemd/system/multi-user.target.wants/smartheat-$unit.service"
 done
 cycle_check() {  # Ausgabe von verify fuer multi-user.target mit der impliziten Reihenfolge fuer die Units $*
@@ -226,7 +226,7 @@ cycle_check() {  # Ausgabe von verify fuer multi-user.target mit der impliziten 
   systemd-analyze verify --man=no multi-user.target 2>&1
 }
 cycle_check smartheat-updater.service smartheat-led.service smartheat-hoststatus.service smartheat-wlan.service smartheat-waechter.service \
-  smartheat-firewall.service smartheat-firstboot.service smartheat-ablage.service smartheat-werk.service >/tmp/cycle.log
+  smartheat-firewall.service smartheat-firstboot.service smartheat-ablage.service smartheat-werk.service smartheat-herunterfahren.service >/tmp/cycle.log
 if grep -qi 'ordering cycle' /tmp/cycle.log; then grep -i cycle /tmp/cycle.log; fail "Ordnungszyklus in den Gateway-Units"; fi
 sed 's|^After=local-fs.target|After=multi-user.target|' /etc/systemd/system/smartheat-led.service \
   >/etc/systemd/system/smartheat-cycle.service
@@ -262,6 +262,7 @@ grep -q "^systemctl enable --now docker.service smartheat-updater.service" /tmp/
 grep -q "^systemctl enable --now .*smartheat-waechter.service" /tmp/stub.log || fail "Waechter nicht aktiviert"
 grep -q "smartheat-knopf" /tmp/stub.log && fail "Knopf-Dienst aktiviert, den es nicht mehr gibt"
 grep -q "^systemctl enable --now smartheat-ablage.service smartheat-werk.service" /tmp/stub.log || fail "Ablage und Werk nicht aktiviert"
+grep -q "^systemctl enable --now .*smartheat-herunterfahren.service" /tmp/stub.log || fail "Merker des Herunterfahrens nicht aktiviert"
 grep -q "probestart-frist" /tmp/stub.log && fail "Probestart-Frist ausserhalb des Images aktiviert (kein A/B-System)"
 cmp -s "$SRC/docker-daemon.json" /etc/docker/daemon.json || fail "docker daemon.json (Speicherweg fuer den Erststart) fehlt"
 touch "$STICK"
@@ -285,7 +286,7 @@ IMAGE_ROOT=/var/lib/smartheat-img
 IMAGE_ARGS=(--image --no-docker --device-api-url https://api.example.test --root "$IMAGE_ROOT" --bundle "$SIGNED_BUNDLE")
 bash "$SRC/install.sh" "${IMAGE_ARGS[@]}" >/tmp/run-image.log 2>&1 || { cat /tmp/run-image.log; fail "Lauf mit --image"; }
 [ ! -e "$IMAGE_ROOT" ] || fail "--image hat $IMAGE_ROOT angelegt"
-for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan; do
+for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan smartheat-herunterfahren; do
   [ -L "/etc/systemd/system/multi-user.target.wants/$unit.service" ] || fail "$unit mit --image nicht aktiviert"
 done
 [ -L /etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer ] \

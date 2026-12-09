@@ -218,7 +218,7 @@ activate() {
   udevadm trigger --subsystem-match=tty
   systemctl restart systemd-journald
   systemctl enable --now smartheat-ablage.service smartheat-werk.service smartheat-firewall.service \
-    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service
+    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service smartheat-herunterfahren.service
   # Oneshot mit RemainAfterExit: geaenderte Regeln (z. B. Pilot-SSH an/aus) greifen erst nach einem Neustart der Unit.
   if [ "$FIREWALL_CHANGED" = 1 ]; then systemctl restart smartheat-firewall.service; fi
   # smartheat-firstboot hat Requires=docker.service: nur mit Docker aktivieren (sonst bricht enable --now ab).
@@ -236,7 +236,8 @@ activate() {
 enable_offline() {
   [ "$IMAGE" = 1 ] || return 0
   systemctl enable smartheat-ablage.service smartheat-werk.service smartheat-firewall.service \
-    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service smartheat-probestart-frist.timer
+    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service smartheat-herunterfahren.service \
+    smartheat-probestart-frist.timer
   if [ "$DOCKER" = 1 ]; then
     systemctl enable docker.service smartheat-updater.service smartheat-firstboot.service smartheat-waechter.service
   fi

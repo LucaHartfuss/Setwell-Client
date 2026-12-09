@@ -72,10 +72,11 @@ def test_ein_leerer_defekter_oder_vom_selben_boot_stammender_merker_gilt_nie_als
     assert not (root / "host" / "herunterfahren").exists()
 
 
-@pytest.mark.parametrize("phase", ["installiert", "probestart", "bestaetigt", "zurueck"])
+@pytest.mark.parametrize("phase", ["installiert", "zurueck"])
 @pytest.mark.parametrize("merker", [False, True])
-def test_die_phase_des_updaters_ergibt_update_auch_mit_merker(root, phase, merker):
-    """Ein Updater-Neustart faehrt geordnet herunter, `update` geht vor `geordnet` (Reihenfolge der Auswertung)."""
+def test_die_phase_vor_dem_updater_neustart_ergibt_update_auch_mit_merker(root, phase, merker):
+    """Der Updater speichert diese Phasen unmittelbar vor seinem Neustart; er faehrt geordnet herunter, `update` geht
+    vor `geordnet` (Reihenfolge der Auswertung)."""
     _system(root, phase)
     if merker:
         (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
@@ -83,9 +84,14 @@ def test_die_phase_des_updaters_ergibt_update_auch_mit_merker(root, phase, merke
     assert not (root / "host" / "herunterfahren").exists()
 
 
-def test_die_phase_installiere_ist_kein_updater_neustart(root):
-    _system(root, "installiere")  # der Updater installierte noch: ein Neustart hier ist nicht seiner
+@pytest.mark.parametrize("phase", ["installiere", "probestart", "bestaetigt"])
+def test_eine_phase_eines_laufenden_updaters_belegt_keinen_neustart_von_ihm(root, phase):
+    """Findet ein Start diese Phase noch vor, endete der Updater mittendrin (Stromschnitt, Absturz): kein `update`,
+    ohne Merker `ungeordnet`, mit Merker `geordnet`."""
+    _system(root, phase)
     assert startgrund.erfassen(root, boot=BOOT)["start_grund"] == "ungeordnet"
+    (root / "host" / "herunterfahren").write_text(f"{VORIGER}\n")
+    assert startgrund.erfassen(root, boot=DRITTER)["start_grund"] == "geordnet"
 
 
 def test_der_updater_zustand_wird_nur_gelesen(root):

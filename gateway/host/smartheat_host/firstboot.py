@@ -61,7 +61,7 @@ from pathlib import Path
 
 from smartheat_core import dateien
 
-from smartheat_host import bundles, updater
+from smartheat_host import bundles, startgrund, updater
 from smartheat_host.dockerunits import DOCKER_ABHAENGIGE
 
 logger = logging.getLogger(__name__)
@@ -550,6 +550,14 @@ def _heilen_unter_sperre(root: Path, boot: str, bisher: int, systemctl: Callable
 def _ablage(root: Path) -> int:
     try:
         ordner_angleichen(root)
+    except (AblageFehler, bundles.ManifestError, OSError) as error:
+        logger.error("FEHLER: Ablage gescheitert: %s", error)
+        return 1
+    try:  # Beobachtung: ein Fehler hier darf die Ablage nie aufhalten
+        startgrund.erfassen(root)
+    except Exception as fehler:
+        logger.warning("Start nicht erfasst (%s)", type(fehler).__name__)
+    try:
         anlegen(root)
     except (AblageFehler, bundles.ManifestError, OSError) as error:
         logger.error("FEHLER: Ablage gescheitert: %s", error)

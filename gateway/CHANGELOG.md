@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
+  Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund
   (nur feste Codes, kein Netzname, kein Passwort) und legt sie für die Diagnose ab.
 - Der WLAN-Dienst schreibt neue Journalzeilen: beim Start des Dienstes, bei jedem Anstoß (Neustart von iwd) und bei jeder

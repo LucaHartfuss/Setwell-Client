@@ -282,6 +282,29 @@ def test_der_docker_neuanlauf_ist_eine_oneshot_unit_ohne_boot_start_hinter_der_h
     assert unit["ProtectSystem"] == ["strict"] and unit["NoNewPrivileges"] == ["yes"]
 
 
+def test_der_merker_des_herunterfahrens_ist_eine_gehaertete_unit_die_nur_beim_stoppen_etwas_tut():
+    unit = _eintraege("smartheat-herunterfahren.service")
+    assert unit["Type"] == ["oneshot"] and unit["RemainAfterExit"] == ["yes"]
+    assert unit["ExecStart"] == ["/usr/bin/true"]
+    assert unit["ExecStop"] == ["/usr/bin/python3", "-m", "smartheat_host.startgrund", "herunterfahren"]
+    assert unit["TimeoutStopSec"] == ["5"] and unit["RefuseManualStop"] == ["yes"]
+    assert unit["After"] == ["smartheat-ablage.service"] and unit["Wants"] == ["smartheat-ablage.service"]
+    assert "Requires" not in unit and "Restart" not in unit  # ein Scheitern haelt nichts auf
+    assert unit["RequiresMountsFor"] == ["@ROOT@"] and "Environment=PYTHONPATH=/opt/smartheat/host" in (
+        SYSTEMD / "smartheat-herunterfahren.service").read_text().splitlines()
+    assert GATEWAY_ENV in (SYSTEMD / "smartheat-herunterfahren.service").read_text().splitlines()
+    assert unit["NoNewPrivileges"] == ["yes"] and unit["ProtectSystem"] == ["strict"] and unit["ProtectHome"] == ["yes"]
+    assert unit["PrivateTmp"] == ["yes"] and unit["PrivateNetwork"] == ["yes"]  # kein Netz
+    assert unit["ReadWritePaths"] == ["@ROOT@/host"]  # nur der eine Ordner, in dem der Merker liegt
+    assert unit["WantedBy"] == ["multi-user.target"]
+
+
+def test_nichts_wartet_auf_den_merker_des_herunterfahrens():
+    for name in UNITS:
+        assert "smartheat-herunterfahren.service" not in _eintraege(name).get("After", []), name
+        assert "smartheat-herunterfahren.service" not in _eintraege(name).get("Requires", []), name
+
+
 def test_docker_ruft_bei_scheitern_auch_den_neuanlauf():
     text = (SYSTEMD / "docker.service.d" / "smartheat-neuanlauf.conf").read_text().splitlines()
     assert "[Unit]" in text and "OnFailure=smartheat-dockerneuanlauf.service" in text
