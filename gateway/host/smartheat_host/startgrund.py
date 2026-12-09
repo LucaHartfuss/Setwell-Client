@@ -26,7 +26,9 @@ ohne neu zu zaehlen. Die uebrigen Codes (`strom`, `waechter_hw`, `absturz`, `lau
 Quellen und sind hier nur zugelassen.
 
 Bekannte Grenzen: Bei schreibgeschuetztem Datentraeger bleiben Zaehler und Merker stehen, der uebernaechste Start kann dann
-`geordnet` melden. Ein Stopp des @ROOT@-Mounts zur Laufzeit stoppt die Unit mit und schreibt einen Merker mitten im Boot."""
+`geordnet` melden. Endet ein Start nach einem geordneten Herunterfahren schon vor der Ablage (Stromschnitt in den ersten
+Sekunden), wird er nicht gezaehlt, und der Folgestart meldet `geordnet`. Ein Stopp des @ROOT@-Mounts zur Laufzeit stoppt
+die Unit mit und schreibt einen Merker mitten im Boot."""
 import contextlib
 import logging
 import os
