@@ -131,6 +131,17 @@ else
 fi
 [ -f "$R/etc/systemd/system/smartheat-dockerheilung.service" ] \
   || fail "etc/systemd/system/smartheat-dockerheilung.service fehlt (Heilung des Docker-Speichers)"
+# Docker-Neuanlauf: Unit und das Drop-in, das sie bei Scheitern von docker.service ruft (ohne eines bleibt Docker nach einem
+# Fehlschlag, den die Heilung nicht behebt, bis zum naechsten Start aus)
+[ -f "$R/etc/systemd/system/smartheat-dockerneuanlauf.service" ] \
+  || fail "etc/systemd/system/smartheat-dockerneuanlauf.service fehlt (Neuanlauf von Docker)"
+NEUANLAUF_DROPIN="$R/etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf"
+if [ ! -f "$NEUANLAUF_DROPIN" ]; then
+  fail "Drop-in docker.service fehlt (etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf)"
+else
+  grep -qx 'OnFailure=smartheat-dockerneuanlauf.service' "$NEUANLAUF_DROPIN" \
+    || fail "Drop-in docker.service: OnFailure=smartheat-dockerneuanlauf.service fehlt"
+fi
 # Probestart-Frist (ohne Updater schaltet sie 20 min nach dem Start zurueck, GW 6.3): Timer aktiviert, Programme root-eigen
 [ -L "$R/etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer" ] \
   || fail "smartheat-probestart-frist.timer nicht aktiviert"

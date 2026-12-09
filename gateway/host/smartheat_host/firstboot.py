@@ -62,6 +62,7 @@ from pathlib import Path
 from smartheat_core import dateien
 
 from smartheat_host import bundles, updater
+from smartheat_host.dockerunits import DOCKER_ABHAENGIGE
 
 logger = logging.getLogger(__name__)
 EXIT_HEILEN = 76  # `start` verlangt die Heilung des Docker-Speichers: Unit-Anstoss (OnFailure), kein Wiederholen im 30-s-Takt
@@ -90,9 +91,6 @@ ORDNER: tuple[tuple[str, int, int, int], ...] = (
 _ARCHIV_NAME = re.compile(r"[0-9a-f]{64}\.tar")
 #: Docker- und containerd-Speicher; beide sind Bind-Mounts von /persistent/shared/... (Mountpunkte, nicht umbenennbar).
 DOCKER_SPEICHER = (Path("/var/lib/docker"), Path("/var/lib/containerd"))
-#: Units mit `Requires=docker.service` (ein Test gleicht die Liste mit den Units ab): sie stoppen mit Docker und muessen nach
-#: der Heilung wieder gestartet werden.
-DOCKER_ABHAENGIGE = ("smartheat-firstboot.service", "smartheat-updater.service", "smartheat-zigbee.service")
 ZIGBEE_GERAET = "/dev/zigbee"
 ZIGBEE_DIENST = "zigbee2mqtt"
 _ADAPTER_NAME = re.compile(r"[a-z0-9_]+")  # wie im Init-Schritt: kein anderer Text gelangt in die Datei

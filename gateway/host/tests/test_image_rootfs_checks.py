@@ -16,6 +16,8 @@ PAKET_UNIT = HOST / "tests" / "fixtures" / "docker-ce-29.9.2.docker.service"  # 
 DOCKER_UNIT = "etc/systemd/system/docker.service"
 DOCKER_UNIT_PAKET = "usr/lib/systemd/system/docker.service"
 HEIL_UNIT = "etc/systemd/system/smartheat-dockerheilung.service"
+NEUANLAUF_UNIT = "etc/systemd/system/smartheat-dockerneuanlauf.service"
+NEUANLAUF_DROPIN = "etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf"
 SCRIPT = IMAGE / "rootfs_checks.sh"
 OWN_URL = IMAGE / "own_url.sh"
 WANTS = "etc/systemd/system/multi-user.target.wants"
@@ -349,6 +351,9 @@ def _good(root: Path) -> Path:
     (root / DOCKER_UNIT_PAKET).parent.mkdir(parents=True, exist_ok=True)
     (root / DOCKER_UNIT_PAKET).write_text(PAKET_UNIT.read_text())
     (root / HEIL_UNIT).write_text((HOST / "systemd" / "smartheat-dockerheilung.service").read_text())
+    (root / NEUANLAUF_UNIT).write_text((HOST / "systemd" / "smartheat-dockerneuanlauf.service").read_text())
+    (root / NEUANLAUF_DROPIN).parent.mkdir(parents=True, exist_ok=True)
+    (root / NEUANLAUF_DROPIN).write_text((HOST / "systemd" / "docker.service.d" / "smartheat-neuanlauf.conf").read_text())
     for path in [root / "opt/smartheat", *(root / "opt/smartheat").rglob("*")]:  # wie im Image: nicht gruppen-/weltbeschreibbar
         path.chmod(path.stat().st_mode & ~0o022)
     return root
@@ -411,6 +416,10 @@ def test_uninitialized_machine_id_is_fine(tmp_path):
     lambda r: (r / RESCUE_DROPIN).unlink(),
     lambda r: (r / EMERGENCY_DROPIN).write_text("[Service]\nExecStartPre=-/opt/smartheat/probestart-frist\n"),
     lambda r: (r / RESCUE_DROPIN).write_text("[Service]\n# ExecStartPre=-/opt/smartheat/probestart-frist sofort\n"),
+    lambda r: (r / NEUANLAUF_UNIT).unlink(),
+    lambda r: (r / NEUANLAUF_DROPIN).unlink(),
+    lambda r: (r / NEUANLAUF_DROPIN).write_text("[Unit]\n# OnFailure=smartheat-dockerneuanlauf.service\n"),
+    lambda r: (r / NEUANLAUF_DROPIN).write_text("[Unit]\nOnFailure=smartheat-dockerheilung.service\n"),
     lambda r: (r / DAEMON_JSON).unlink(),
     lambda r: (r / DAEMON_JSON).write_text('{"features": {"containerd-snapshotter": true}}'),
     lambda r: (r / DAEMON_JSON).write_text('{"default-address-pools": [{"base": "172.30.0.0/16", "size": 24}]}'),

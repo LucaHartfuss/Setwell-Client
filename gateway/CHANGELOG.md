@@ -8,8 +8,8 @@
   als nicht erreichbar) oder die Statusdatei nicht geschrieben werden kann (Warnung im Log, nächster Versuch nach 60 s).
 - Gibt Docker nach mehreren Fehlstarts auf, versucht das Gateway nach der Heilung noch bis zu dreimal je Start, es wieder
   zu starten, statt bis zum nächsten Neustart auszubleiben.
-- Der Hoststatus meldet, ob die Firewall des Geräts läuft (wahr, falsch oder unbekannt); die Angabe steht nur in der
-  Statusdatei, die Diagnoseseite zeigt sie noch nicht.
+- Der Hoststatus meldet, ob die Firewall des Geräts erfolgreich geladen hat (wahr, falsch oder unbekannt; ob die
+  Regeln im Einzelnen greifen, prüft er nicht); die Angabe steht nur in der Statusdatei, die Diagnoseseite zeigt sie noch nicht.
 - Bricht im WLAN-Dienst ein Takt ab, steht im Log nun auch der Ort des Fehlers (Stack ohne Meldungstext, damit kein
   Netzname oder Passwort ins Log gelangt).
 
