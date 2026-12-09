@@ -270,3 +270,19 @@ def test_ablage_und_werk_starten_nach_einem_fehlschlag_alle_zehn_sekunden_neu(na
     abschnitte = re.split(r"^\[(\w+)\]$", (SYSTEMD / name).read_text(), flags=re.M)
     unit = abschnitte[abschnitte.index("Unit") + 1]
     assert "StartLimitIntervalSec=0" in unit.splitlines()
+
+
+def test_der_docker_neuanlauf_ist_eine_oneshot_unit_ohne_boot_start_hinter_der_heilung():
+    unit = _eintraege("smartheat-dockerneuanlauf.service")
+    assert unit["Type"] == ["oneshot"] and "Install" not in unit and "WantedBy" not in unit
+    assert unit["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.dockerneuanlauf"]
+    assert "smartheat-dockerheilung.service" in unit["After"]  # die Heilung stoppt und startet Docker selbst
+    assert unit["RuntimeDirectory"] == ["smartheat-dockerneuanlauf"] and unit["RuntimeDirectoryPreserve"] == ["yes"]
+    assert any("sleep" in wert for wert in unit["ExecStartPre"])  # Frist, damit die Heilung zuerst fertig wird
+    assert unit["ProtectSystem"] == ["strict"] and unit["NoNewPrivileges"] == ["yes"]
+
+
+def test_docker_ruft_bei_scheitern_auch_den_neuanlauf():
+    text = (SYSTEMD / "docker.service.d" / "smartheat-neuanlauf.conf").read_text().splitlines()
+    assert "[Unit]" in text and "OnFailure=smartheat-dockerneuanlauf.service" in text
+    assert "OnFailure=" not in text  # eine leere Zuweisung setzte die Liste samt Heilung zurueck

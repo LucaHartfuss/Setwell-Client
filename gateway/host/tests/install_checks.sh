@@ -48,7 +48,7 @@ ARGS=(--no-docker --no-activate --device-api-url https://api.example.test --root
 mkdir -p /etc/ssh/sshd_config.d && echo "PasswordAuthentication yes" >/etc/ssh/sshd_config.d/smartheat.conf
 bash "$SRC/install.sh" "${ARGS[@]}" >/tmp/run1.log 2>&1 || { cat /tmp/run1.log; fail "erster Lauf"; }
 snapshot() { find /opt/smartheat /etc/smartheat /etc/systemd/system/smartheat-* /etc/systemd/system/emergency.service.d \
-  /etc/systemd/system/rescue.service.d /etc/udev/rules.d/99-smartheat-zigbee.rules \
+  /etc/systemd/system/rescue.service.d /etc/systemd/system/docker.service.d /etc/udev/rules.d/99-smartheat-zigbee.rules \
   /etc/systemd/journald.conf.d/smartheat.conf /etc/systemd/logind.conf.d/smartheat.conf /var/lib/smartheat \
   -exec stat -c '%n %a %u:%g %s %Y' {} + 2>/dev/null | sort; }
 snapshot >/tmp/before
@@ -57,7 +57,7 @@ bash "$SRC/install.sh" "${ARGS[@]}" >/tmp/run2.log 2>&1 || fail "zweiter Lauf"
 snapshot >/tmp/after
 diff /tmp/before /tmp/after >/dev/null || { diff /tmp/before /tmp/after; fail "zweiter Lauf hat etwas geaendert"; }
 grep -q "Nichts zu tun" /tmp/run2.log || fail "zweiter Lauf meldet Aenderungen"
-for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk probestart-frist; do
+for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk probestart-frist dockerneuanlauf; do
   # Nur die fehlende Docker-Abhaengigkeit (Container ohne Docker) wird ausgefiltert, Syntaxfehler nicht: docker.service fehlt
   # ohne die eigene Kopie, mit ihr fehlt docker.socket (die Kopie verlangt ihn, das Paket docker.io bringt ihn im Image).
   systemd-analyze verify "/etc/systemd/system/smartheat-$unit.service" 2>&1 | grep -v "^$" | grep -vi "docker.service" \
@@ -75,6 +75,12 @@ for unit in emergency rescue; do
   cmp -s "$SRC/systemd/$unit.service.d/smartheat-probestart.conf" "$drop" || fail "Drop-in $unit.service weicht vom Repo ab"
   grep -q '^ExecStartPre=-/opt/smartheat/probestart-frist sofort$' "$drop" || fail "Drop-in $unit.service ruft die Frist nicht"
 done
+# Docker-Neuanlauf: das Drop-in haengt den Neuanlauf an OnFailure= von docker.service; die Unit selbst hat keinen [Install]
+drop=/etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf
+[ "$(stat -c '%a %u:%g' "$drop")" = "644 0:0" ] || fail "Drop-in docker.service fehlt oder hat falsche Rechte"
+cmp -s "$SRC/systemd/docker.service.d/smartheat-neuanlauf.conf" "$drop" || fail "Drop-in docker.service weicht vom Repo ab"
+grep -q '^OnFailure=smartheat-dockerneuanlauf.service$' "$drop" || fail "Drop-in docker.service ruft den Neuanlauf nicht"
+if grep -q '^\[Install\]' /etc/systemd/system/smartheat-dockerneuanlauf.service; then fail "smartheat-dockerneuanlauf mit [Install]"; fi
 for unit in updater led hoststatus wlan waechter; do
   grep -q '^Restart=always$' "/etc/systemd/system/smartheat-$unit.service" || fail "Restart= fehlt in smartheat-$unit"
 done

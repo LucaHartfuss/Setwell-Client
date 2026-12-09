@@ -6,6 +6,8 @@
   10 s neu, statt bis zum nächsten Neustart auszubleiben.
 - Der Hoststatus bleibt nicht mehr stehen, wenn die Namensauflösung hängt (er wartet höchstens 5 s darauf, „DNS“ gilt dann
   als nicht erreichbar) oder die Statusdatei nicht geschrieben werden kann (Warnung im Log, nächster Versuch nach 60 s).
+- Gibt Docker nach mehreren Fehlstarts auf, versucht das Gateway nach der Heilung noch bis zu dreimal je Start, es wieder
+  zu starten, statt bis zum nächsten Neustart auszubleiben.
 - Der Hoststatus meldet, ob die Firewall des Geräts läuft (wahr, falsch oder unbekannt); die Angabe steht nur in der
   Statusdatei, die Diagnoseseite zeigt sie noch nicht.
 - Bricht im WLAN-Dienst ein Takt ab, steht im Log nun auch der Ort des Fehlers (Stack ohne Meldungstext, damit kein

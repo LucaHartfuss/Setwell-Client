@@ -144,6 +144,8 @@ system_files() {
   for unit in emergency rescue; do
     put "/etc/systemd/system/$unit.service.d/smartheat-probestart.conf" 0644 0:0 <"$HERE/systemd/$unit.service.d/smartheat-probestart.conf"
   done
+  # Docker-Neuanlauf: zusaetzlich zur Heilung ruft docker.service bei Scheitern den Neuanlauf (hoechstens 3x je Boot)
+  put /etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf 0644 0:0 <"$HERE/systemd/docker.service.d/smartheat-neuanlauf.conf"
   put /etc/udev/rules.d/99-smartheat-zigbee.rules 0644 0:0 < <(subst "$HERE/udev/99-smartheat-zigbee.rules")
   [ -n "$PILOT_KEY" ] && ssh_rule="tcp dport 22 accept"
   WROTE=0

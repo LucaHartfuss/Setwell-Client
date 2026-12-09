@@ -250,6 +250,24 @@ else
   grep -qx 'HandlePowerKey=ignore' "$LOGIND" || fail "logind-Drop-in: HandlePowerKey=ignore fehlt"
   grep -qx 'HandlePowerKeyLongPress=ignore' "$LOGIND" || fail "logind-Drop-in: HandlePowerKeyLongPress=ignore fehlt"
 fi
+# Firewall: der Eingang verwirft standardmaessig (policy drop), die Tabelle heisst smartheat (WLAN-Dienst und Firewall-Unit
+# laden und loeschen sie unter diesem Namen)
+NFTABLES="$R/etc/smartheat/nftables.conf"
+if [ ! -f "$NFTABLES" ]; then
+  fail "etc/smartheat/nftables.conf fehlt (Firewall des Geraets)"
+else
+  grep -Eq '^table inet smartheat \{' "$NFTABLES" || fail "nftables.conf: table inet smartheat fehlt"
+  grep -Eq 'hook input .*policy drop;' "$NFTABLES" || fail "nftables.conf: Eingang ohne policy drop"
+fi
+# Journal: persistent, hoechstens 30 s ungesichert nach hartem Stromverlust, Groesse begrenzt
+JOURNALD="$R/etc/systemd/journald.conf.d/smartheat.conf"
+if [ ! -f "$JOURNALD" ]; then
+  fail "journald-Drop-in fehlt (etc/systemd/journald.conf.d/smartheat.conf)"
+else
+  grep -qx 'Storage=persistent' "$JOURNALD" || fail "journald-Drop-in: Storage=persistent fehlt"
+  grep -qx 'SyncIntervalSec=30s' "$JOURNALD" || fail "journald-Drop-in: SyncIntervalSec=30s fehlt"
+  grep -qx 'SystemMaxUse=200M' "$JOURNALD" || fail "journald-Drop-in: SystemMaxUse=200M fehlt"
+fi
 if [ ! -s "$R/etc/rauc/system.conf" ]; then
   fail "/etc/rauc/system.conf fehlt oder ist leer"
 elif ! grep -qx 'bootname=A' "$R/etc/rauc/system.conf" || ! grep -qx 'bootname=B' "$R/etc/rauc/system.conf"; then
