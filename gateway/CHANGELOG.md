@@ -42,6 +42,12 @@
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
 
+## 1.1.2
+
+- Nach einem Stromausfall verbindet sich das Gateway wieder selbst mit dem gespeicherten WLAN, auch beim ersten Start
+  nach der Einrichtung. Hängt die Verbindung nach dem Start, setzt das Gateway den WLAN-Funk nach etwa 45 Sekunden
+  selbst zurück, statt nach zehn Minuten wieder den Einrichtungs-Hotspot zu öffnen.
+
 ## 1.1.1
 
 - Bricht der Strom beim ersten Laden der Programmpakete ab, erkennt das Gateway den halb beschriebenen Speicher beim
