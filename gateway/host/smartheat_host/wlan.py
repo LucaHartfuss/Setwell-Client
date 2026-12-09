@@ -41,6 +41,8 @@ from smartheat_host import lesen
 # Zeitwerte (Sekunden)
 ERSTSTART_WARTEN_S = 2 * 60  # erster Start ohne gespeichertes WLAN: Wartezeit bis zum Hotspot
 PROFIL_WARTEN_S = 10 * 60  # mit gespeichertem WLAN: Wartezeit bis zum Hotspot
+ANSTOSS_NACH_START_S = 45  # mit gespeichertem WLAN und ohne Verbindung: so lange nach dem Dienststart wartet der Dienst auf iwd
+ANSTOSS_ABSTAND_S = 2 * 60  # ... und stoesst dann hoechstens in diesem Abstand die Verbindung an
 PROFIL_FENSTER_S = 10 * 60  # ... und Dauer des Hotspots
 SUCHE_S = 5 * 60  # Suche nach dem WLAN zwischen zwei Fenstern (nur mit gespeichertem WLAN)
 NACH_UEBERNAHME_S = 30 * 60  # nach der Uebernahme: Fenster nur so lange nach dem Start
