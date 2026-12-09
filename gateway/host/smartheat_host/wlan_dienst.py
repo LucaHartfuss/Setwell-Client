@@ -49,7 +49,6 @@ class Funk(Protocol):
     def profile_zurueckspielen(self) -> None: ...
     def profile_heilen(self) -> None: ...
     def iwd_neustarten(self) -> None: ...
-    def gespeichertes_netz_verbinden(self) -> None: ...
     def ergebnis_abholen(self) -> str | None: ...
 
 
@@ -85,7 +84,6 @@ class Dienst:
         self._led_zeit = 0.0
         self._tabelle_ok = False  # die Absender-Sperre des Hotspots war beim letzten Takt geladen
         self._anstoss_naechster = wlan.ANSTOSS_NACH_START_S  # Sekunde (seit dem Start) des naechsten Anstosses zum WLAN
-        self._iwd_neu_gestartet = False  # der erste Anstoss startet iwd neu, jeder weitere verbindet nur
         uebergabe.hotspot_ist_quelle(self._hotspot_aktiv)
         self._halt = False
 
@@ -187,21 +185,17 @@ class Dienst:
     # --- Funk ---
 
     def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
-        """Nach dem Start verbindet iwd nicht in jedem Fall selbst mit dem gespeicherten Netz (Stromschnitt kurz nach der
-        Einrichtung): ohne Verbindung wird sie angestossen, erst iwd neu starten, danach nur noch das Netz anwaehlen. Nie bei
-        offenem Hotspot, laufendem Versuch, ohne Profil oder mit Adresse am Kabel (das Netz steht, der Funk wird nicht
-        gebraucht); ein Fehler wird nur gelogt, ein gescheiterter Neustart wird beim naechsten Anstoss wiederholt."""
+        """Nach dem Start haengt iwd beim Autoconnect mitunter in `connecting`, ohne weiteres Ereignis (Stromschnitt, Boot
+        ueber brcmfmac): ohne Verbindung wird iwd neu gestartet, ein ausdrueckliches `connect` hilft gegen die haengende
+        Station nicht. Nie bei offenem Hotspot, laufendem Versuch, ohne Profil oder mit Adresse am Kabel (das Netz steht, der
+        Funk wird nicht gebraucht); ein Fehler wird nur gelogt, der naechste Neustart folgt nach dem Abstand."""
         sekunden = eingabe.sekunden
         if (not eingabe.profil_gespeichert or eingabe.wlan_adresse or eingabe.kabel_adresse or self._funk.hotspot_offen
                 or self._schliessen_offen or self._uebergabe.versuch_steht_an or sekunden < self._anstoss_naechster):
             return
         self._anstoss_naechster = sekunden + wlan.ANSTOSS_ABSTAND_S
         try:
-            if self._iwd_neu_gestartet:
-                self._funk.gespeichertes_netz_verbinden()
-            else:
-                self._funk.iwd_neustarten()
-                self._iwd_neu_gestartet = True
+            self._funk.iwd_neustarten()
         except OSError as fehler:
             log.warning("Anstoss zum WLAN gescheitert: %s", type(fehler).__name__)
 

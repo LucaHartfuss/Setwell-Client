@@ -49,7 +49,7 @@ class FunkAttrappe:
         self.zurueckgespielt = 0
         self.zurueckspielen_fehler = None
         self.ereignisse = []
-        self.anstoesse = []  # "neustart" und "verbinden" in der Reihenfolge der Aufrufe
+        self.anstoesse = []  # je Neustart von iwd ein "neustart"
         self.anstoss_fehler = None
         self.heilen_fehler = None
 
@@ -60,11 +60,6 @@ class FunkAttrappe:
 
     def iwd_neustarten(self):
         self.anstoesse.append("neustart")
-        if self.anstoss_fehler is not None:
-            raise self.anstoss_fehler
-
-    def gespeichertes_netz_verbinden(self):
-        self.anstoesse.append("verbinden")
         if self.anstoss_fehler is not None:
             raise self.anstoss_fehler
 
@@ -681,16 +676,28 @@ def test_mit_profil_ohne_wlan_stoesst_der_dienst_fruehestens_45_s_nach_dem_start
     assert welt.funk.anstoesse == ["neustart"]
 
 
-def test_weitere_anstoesse_sind_ein_connect_und_hoechstens_alle_zwei_minuten(welt):
+def test_jeder_anstoss_startet_iwd_neu_und_der_naechste_folgt_nach_zwei_minuten_solange_keine_adresse_da_ist(welt):
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.ANSTOSS_NACH_START_S - 1)  # 44 s
+    assert welt.funk.anstoesse == []
+    welt.weiter(1)  # 45 s
+    assert welt.funk.anstoesse == ["neustart"]
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S - 1)  # 164 s
+    assert welt.funk.anstoesse == ["neustart"]
+    welt.weiter(1)  # 165 s
+    assert welt.funk.anstoesse == ["neustart", "neustart"]
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
+    assert welt.funk.anstoesse == ["neustart"] * 3
+
+
+def test_mit_adresse_nach_dem_neustart_folgt_kein_weiterer_anstoss(welt):
     welt.gespeichert = True
     welt.dienst.takt()
     welt.weiter(wlan.ANSTOSS_NACH_START_S)
-    welt.weiter(wlan.ANSTOSS_ABSTAND_S - 1)
+    welt.wlan = ["192.168.1.7/24"]
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S + 1)
     assert welt.funk.anstoesse == ["neustart"]
-    welt.weiter(1)
-    assert welt.funk.anstoesse == ["neustart", "verbinden"]
-    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
-    assert welt.funk.anstoesse == ["neustart", "verbinden", "verbinden"]
 
 
 def test_ohne_profil_kein_anstoss(welt):
@@ -725,30 +732,18 @@ def test_ein_stehender_verbindungsversuch_haelt_den_anstoss_zurueck(welt, monkey
     assert welt.funk.anstoesse == []
 
 
-def test_ein_fehler_des_anstosses_wird_nur_geloggt_und_der_naechste_ist_ein_connect(welt, caplog):
+def test_ein_fehlgeschlagener_neustart_wird_nur_geloggt_und_der_naechste_folgt_nach_zwei_minuten(welt, caplog):
     caplog.set_level(logging.INFO)
     welt.gespeichert = True
+    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
     welt.dienst.takt()
     welt.weiter(wlan.ANSTOSS_NACH_START_S)
-    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
-    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
-    assert welt.funk.anstoesse == ["neustart", "verbinden"]
+    welt.weiter(wlan.ANSTOSS_ABSTAND_S - 1)
+    assert welt.funk.anstoesse == ["neustart"]
     assert "Anstoss zum WLAN gescheitert: OSError" in caplog.text
-    assert not any(geheim in caplog.text for geheim in GEHEIM)
-
-
-def test_scheitert_der_erste_anstoss_startet_der_naechste_iwd_erneut_neu(welt, caplog):
-    caplog.set_level(logging.INFO)
-    welt.gespeichert = True
-    welt.funk.anstoss_fehler = OSError(f"kaputt {SSID} {PASSWORT}")
-    welt.dienst.takt()
-    welt.weiter(wlan.ANSTOSS_NACH_START_S)
-    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
-    assert welt.funk.anstoesse == ["neustart", "neustart"]
     welt.funk.anstoss_fehler = None
-    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
-    welt.weiter(wlan.ANSTOSS_ABSTAND_S)
-    assert welt.funk.anstoesse == ["neustart", "neustart", "neustart", "verbinden"]
+    welt.weiter(1)
+    assert welt.funk.anstoesse == ["neustart", "neustart"]
     assert not any(geheim in caplog.text for geheim in GEHEIM)
 
 

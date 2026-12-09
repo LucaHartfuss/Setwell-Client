@@ -18,7 +18,6 @@ from smartheat_host.wlan_funk import (
     SystemLaeufer,
     dhcp_ereignis,
     profil_dateiname,
-    ssid_aus_profilname,
 )
 
 SSID = "Heimnetz Mueller"
@@ -703,48 +702,6 @@ def test_profil_ersetzen_legt_das_profil_ohne_autoconnect_false_ab(funk, pfade):
     assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
 
 
-AUTOCONNECT_AN = ("iwctl", "known-networks", SSID, "set-property", "AutoConnect", "yes")
-
-
-def test_verbinden_erfolg_stellt_autoconnect_auch_in_iwd_selbst_um(funk, laeufer):
-    funk.verbinden(SSID, PASSWORT)
-    assert list(AUTOCONNECT_AN) in laeufer.aufrufe
-
-
-def test_profil_ersetzen_stellt_autoconnect_auch_in_iwd_selbst_um(funk, laeufer):
-    funk.verbinden(SSID, PASSWORT)
-    laeufer.aufrufe.clear()
-    funk.profil_ersetzen(SSID, PASSWORT)
-    assert list(AUTOCONNECT_AN) in laeufer.aufrufe
-
-
-def test_verbinden_misserfolg_stellt_autoconnect_nicht_um(funk, laeufer):
-    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Operation failed\n")
-    funk.verbinden(SSID, PASSWORT)
-    assert list(AUTOCONNECT_AN) not in laeufer.aufrufe
-
-
-def test_scheitert_die_umstellung_in_iwd_bleibt_der_erfolg_und_das_log_ist_ohne_geheimnis(funk, laeufer, pfade, caplog):
-    caplog.set_level(logging.INFO)
-    laeufer.antwort_setzen(*AUTOCONNECT_AN, rc=1, ausgabe=f"Network {SSID} not found\n")
-    funk.verbinden(SSID, PASSWORT)
-    assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
-    assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
-    assert "AutoConnect in iwd nicht umgestellt" in caplog.text
-    assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
-    assert not sicherung(pfade).exists()  # der Erfolg loest die Sicherung trotzdem auf
-
-
-def test_autoconnect_in_iwd_nie_fuer_eine_ssid_mit_fuehrendem_minus(funk, laeufer, pfade, caplog):
-    caplog.set_level(logging.INFO)
-    pfade["iwd_ordner"].mkdir(parents=True)
-    funk.profil_ersetzen("-Netz", PASSWORT)
-    assert not any("set-property" in aufruf for aufruf in laeufer.aufrufe)
-    assert profil(pfade, "-Netz").exists()
-    assert "AutoConnect in iwd nicht umgestellt" in caplog.text
-    assert "-Netz" not in caplog.text
-
-
 # --- Start nach Stromschnitt: Selbstheilung und aktiver Anstoss ---
 
 PROFIL_OHNE = f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
@@ -818,64 +775,6 @@ def test_iwd_neustarten_wirft_oserror_mit_festem_text(funk, laeufer):
     laeufer.antwort_setzen("systemctl", "restart", "iwd", rc=1)
     with pytest.raises(OSError, match="systemctl"):
         funk.iwd_neustarten()
-
-
-@pytest.mark.parametrize("ssid", [SSID, "Café Netz"])
-def test_gespeichertes_netz_verbinden_nutzt_die_ssid_aus_dem_dateinamen(funk, laeufer, pfade, ssid):
-    pfade["iwd_ordner"].mkdir(parents=True)
-    profil(pfade, ssid).write_text(PROFIL_OHNE)
-    funk.gespeichertes_netz_verbinden()
-    assert laeufer.aufrufe == [["iwctl", "station", "wlan0", "connect", ssid]]
-
-
-def test_gespeichertes_netz_verbinden_ohne_profil_wirft_oserror(funk, laeufer, pfade):
-    pfade["iwd_ordner"].mkdir(parents=True)
-    with pytest.raises(OSError, match="Profil"):
-        funk.gespeichertes_netz_verbinden()
-    assert laeufer.aufrufe == []
-
-
-@pytest.mark.parametrize("name", [
-    "-Netz.psk",  # fuehrendes Minus: iwctl nahm es als Option
-    f"={b'-Netz'.hex()}.psk",
-    "=zz12.psk",  # kein Hex
-    "=abc.psk",  # ungerade Hex-Laenge
-    "=ff.psk",  # kein UTF-8
-    "=.psk", ".psk", "Netz.open",
-])
-def test_ssid_aus_profilname_liefert_keine_ssid_die_iwctl_als_option_lesen_koennte_oder_ungueltig_ist(name):
-    assert ssid_aus_profilname(name) is None
-
-
-def test_ssid_aus_profilname_kehrt_profil_dateiname_um():
-    for ssid in (SSID, "Café Netz", "a-b"):
-        assert ssid_aus_profilname(profil_dateiname(ssid)) == ssid
-
-
-def test_gespeichertes_netz_verbinden_uebergibt_eine_ssid_mit_fuehrendem_minus_nie_an_iwctl(funk, laeufer, pfade):
-    pfade["iwd_ordner"].mkdir(parents=True)
-    profil(pfade, "-Netz").write_text(PROFIL_OHNE)
-    with pytest.raises(OSError, match="Profil") as fehler:
-        funk.gespeichertes_netz_verbinden()
-    assert laeufer.aufrufe == []
-    assert "-Netz" not in str(fehler.value)
-
-
-def test_gespeichertes_netz_verbinden_nimmt_das_naechste_gueltige_profil_statt_der_minus_ssid(funk, laeufer, pfade):
-    pfade["iwd_ordner"].mkdir(parents=True)
-    profil(pfade, "-Netz").write_text(PROFIL_OHNE)
-    profil(pfade).write_text(PROFIL_OHNE)
-    funk.gespeichertes_netz_verbinden()
-    assert laeufer.aufrufe == [["iwctl", "station", "wlan0", "connect", SSID]]
-
-
-def test_gespeichertes_netz_verbinden_scheitert_ohne_ssid_im_fehlertext(funk, laeufer, pfade):
-    pfade["iwd_ordner"].mkdir(parents=True)
-    profil(pfade).write_text(PROFIL_OHNE)
-    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe=f"Network {SSID} not found\n")
-    with pytest.raises(OSError) as fehler:
-        funk.gespeichertes_netz_verbinden()
-    assert not any(geheim in str(fehler.value) for geheim in (*GEHEIM, SSID))
 
 
 def test_verbinden_misserfolg_stellt_das_altprofil_her(funk, laeufer, pfade):

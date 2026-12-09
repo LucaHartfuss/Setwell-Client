@@ -227,22 +227,6 @@ def profil_dateiname(ssid: str) -> str:
     return f"={ssid.encode('utf-8').hex()}.psk"
 
 
-def ssid_aus_profilname(name: str) -> str | None:
-    """Umkehrung von `profil_dateiname` (nur `.psk`); None, wenn der Name keine gueltige SSID ergibt. Eine SSID mit fuehrendem
-    `-` ist keine: `iwctl` laese sie als Option; iwd verbindet so ein Netz weiter selbst (AutoConnect)."""
-    if not name.endswith(".psk"):
-        return None
-    stamm = name[:-len(".psk")]
-    if not stamm.startswith("="):
-        ssid = stamm if stamm and all(z in _IWD_ROH for z in stamm) else None
-    else:
-        try:
-            ssid = bytes.fromhex(stamm[1:]).decode("utf-8")
-        except ValueError:
-            return None
-    return None if not ssid or ssid.startswith("-") else ssid
-
-
 def _ohne_autoconnect_false(text: str) -> str | None:
     """Das Profil ohne die Zeile `AutoConnect=false` (ein dadurch leerer Abschnitt `[Settings]` entfaellt); None, wenn die
     Zeile fehlt."""
@@ -570,7 +554,6 @@ class FunkAnbindung:
                 # Das Netz ist belegt erreichbar: das Profil darf ab jetzt selbst verbinden, bevor die Sicherung faellt (sonst
                 # bliebe `AutoConnect=false` stehen, wenn `profil_ersetzen` scheitert oder der Strom ausfaellt).
                 self._profil_schreiben(ssid, passwort, autoconnect=True)
-                self._autoconnect_in_iwd(ssid)
                 self._sicherung_leeren()  # der Kandidat bleibt, die Altprofile sind bewusst ersetzt
         except OSError:
             log.error("Sicherung nicht aufgeloest")
@@ -582,7 +565,6 @@ class FunkAnbindung:
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
         self._profil_schreiben(ssid, passwort, autoconnect=True)  # ab jetzt darf iwd selbst verbinden (Neustart)
-        self._autoconnect_in_iwd(ssid)
         neu = profil_dateiname(ssid)
         for datei in self._iwd.glob("*.psk"):
             if datei.name != neu:
@@ -601,18 +583,6 @@ class FunkAnbindung:
         if not autoconnect:
             inhalt += "\n[Settings]\nAutoConnect=false\n"
         dateien.schreiben_text(self._iwd / profil_dateiname(ssid), inhalt, modus=dateien.PRIVAT)
-
-    def _autoconnect_in_iwd(self, ssid: str) -> None:
-        """iwd hat das Netz mit `AutoConnect=false` geladen und koennte den Wert aus dem Speicher zurueckschreiben: iwd selbst
-        umstellen, nicht nur die Datei. Ein Fehlschlag wird nur gelogt (die Datei steht schon richtig). Eine SSID mit
-        fuehrendem `-` geht nie an `iwctl` (es laese sie als Option)."""
-        if ssid.startswith("-"):
-            log.warning("AutoConnect in iwd nicht umgestellt")
-            return
-        try:
-            self._befehl(["iwctl", "known-networks", ssid, "set-property", "AutoConnect", "yes"])
-        except OSError:
-            log.warning("AutoConnect in iwd nicht umgestellt")
 
     def profile_heilen(self) -> None:
         """Beim Start ohne `.sicherung` (kein Versuch laeuft): ein Profil mit der Zeile `AutoConnect=false` ist ein Rest des
@@ -634,16 +604,6 @@ class FunkAnbindung:
 
     def iwd_neustarten(self) -> None:
         self._befehl(["systemctl", "restart", "iwd"])
-
-    def gespeichertes_netz_verbinden(self) -> None:
-        """Verbindet mit dem gespeicherten Netz (SSID aus dem Dateinamen des Profils). `OSError` ohne Profil oder bei einer
-        Ablehnung; der Text nennt nie die SSID."""
-        ssid = next((s for s in map(ssid_aus_profilname, sorted(d.name for d in self._iwd.glob("*.psk"))) if s), None)
-        if ssid is None:
-            raise OSError("Kein Profil zum Verbinden")
-        rc, ausgabe = self._laeufer.ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
-        if rc != 0:
-            raise OSError(f"iwctl connect fehlgeschlagen ({_connect_kategorie(ausgabe)})")
 
     # --- Profilsicherung: `<iwd>/.sicherung` vorhanden = ein Versuch laeuft oder wurde unterbrochen ---
 
