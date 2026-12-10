@@ -100,6 +100,9 @@ class FakeHost:
         self.treiber_details: dict | None = None
         self.handlers: dict = {}
         self.ursprung: dict = {}
+        self.rechner_wert: dict | Exception | None = None  # Ferndiagnose: Rueckrufe rechner, diagnose, startbericht
+        self.diagnose_wert: dict | Exception | None = None
+        self.startbericht_wert: dict | Exception | None = None
         self.entfernen: str | None = None  # Wahl des Nutzers beim Entfernen ("freigeben" oder keine)
         self.entfernen_zugestellt = 0
         self.hello_werte: dict = {"auto_update": True, "integration_version": "1.2.0", "seriennummer": "SHG-0001"}
@@ -120,6 +123,21 @@ class FakeHost:
 
     def ursprungswerte(self):
         return dict(self.ursprung)
+
+    def _optional(self, name):
+        wert = getattr(self, f"{name}_wert")
+        if isinstance(wert, Exception):
+            raise wert
+        return wert
+
+    def rechner(self):
+        return self._optional("rechner")
+
+    def diagnose(self):
+        return self._optional("diagnose")
+
+    def startbericht(self):
+        return self._optional("startbericht")
 
     def entfernen_wahl(self):
         return self.entfernen
