@@ -3,6 +3,6 @@ from smartheat_runtime.texts import HostTexts
 
 SHG_TEXTS = HostTexts(
     traeger="des Gateways",
-    delivery_prefix="SmartHeat-Gateway",
+    delivery_prefix="Setwell-Gateway",
     source_unavailable_log="Signalquelle nicht erreichbar",
 )
