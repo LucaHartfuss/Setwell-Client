@@ -3,6 +3,7 @@ import base64
 import contextlib
 import dataclasses
 import errno
+import fcntl
 import hashlib
 import http.server
 import importlib
@@ -30,7 +31,7 @@ from smartheat_core import meldungen
 from startauswahl_fake import FakeStartauswahl
 
 from smartheat_gateway.version import GATEWAY_VERSION
-from smartheat_host import bundles, hoststatus, kanal, kette, updater
+from smartheat_host import bundles, hoststatus, kanal, kette, updater, waechter
 from smartheat_host.startauswahl import StartauswahlFehler
 
 ARCHIV_INHALT = b"oci-archiv-der-tests" * 50  # Inhalt egal: der Updater prueft Groesse und SHA-256, docker load ist eine Attrappe
@@ -170,6 +171,7 @@ class World:
         updater.State(current="0.2.0").save(self.state_path)
         self.healthy = healthy
         self.fetched = []
+        self.merker_beim_laden, self.sync_stand = [], []  # `host/laden-offen` im Moment von load bzw. sync
         self.clock = [0.0]
         self.extra = {} if health_seconds is None else {"health_seconds": health_seconds}
         self.context = {"updater": version, "roots": kette.roots_identity(self.roots)}
@@ -206,8 +208,16 @@ class World:
             kanal=self.api, store=self.store, compose=self.compose, fetch=self.fetch, fetch_datei=self.fetch_datei,
             docker_load=self.docker_load, roots_text=roots_text or self.roots, uhr=lambda: self.now, state_path=self.state_path, version=version,
             health=self.gesund, clock=lambda: self.clock[0], sleep=self.sleep, **self.extra,
-            startauswahl=self.sa, lokal_health=self.lokal_gesund,
+            startauswahl=self.sa, lokal_health=self.lokal_gesund, sync=self.sync, boot_id=lambda: "boot-1",
         )
+
+    def laden_merker(self):
+        """Inhalt von `host/laden-offen` oder None."""
+        pfad = self.store.root / "host" / "laden-offen"
+        return pfad.read_text().strip() if pfad.exists() else None
+
+    def sync(self):
+        self.sync_stand.append((len(self.loaded), self.laden_merker()))
 
     def lokal_gesund(self, version):
         self.lokal_aufrufe += 1
@@ -249,6 +259,7 @@ class World:
 
     def docker_load(self, pfad):
         self.events.append(("docker_load", pfad.name))
+        self.merker_beim_laden.append(self.laden_merker())
         assert pfad.is_file()
         self.loaded.append((pfad.name, pfad.read_bytes()))
         if self.load_error:
@@ -282,7 +293,7 @@ def test_state_file_is_world_readable_and_survives_load(tmp_path):
         "current": "0.3.0", "previous": "0.2.0", "rejected": [], "in_progress": None,
         "rejected_context": {"updater": "0.2.0", "roots": kette.roots_identity(world.roots)}, "pending_reports": [],
         "zertifikat_untergrenze": ZERTIFIKAT_VON.isoformat(), "system": None, "system_abstand": None,
-        "system_installfehler": 0, "aus_gemeldet": None}
+        "system_installfehler": 0, "aus_gemeldet": None, "retry_abstand": None}
 
 
 def test_in_progress_is_persisted_before_the_switch(tmp_path):
@@ -291,7 +302,7 @@ def test_in_progress_is_persisted_before_the_switch(tmp_path):
     seen = []
     world.compose.on_up = lambda version: seen.append(world.state().in_progress) if version == "0.3.0" else None
     world.updater.run_once()
-    assert seen == [{"version": "0.3.0", "previous": "0.2.0", "since": seen[0]["since"],
+    assert seen == [{"version": "0.3.0", "previous": "0.2.0", "since": seen[0]["since"], "boot": "boot-1",
                      "zertifikat_ab": ZERTIFIKAT_VON.isoformat()}]
     assert isinstance(seen[0]["since"], float)
 
@@ -801,6 +812,91 @@ def test_recover_restarts_the_new_bundle_before_trusting_health(tmp_path):
     assert world.compose.calls[0] == ("up", "0.3.0")
 
 
+def test_recover_setzt_since_bei_echter_wiederaufnahme_neu_und_speichert_vor_up(tmp_path):
+    """Der Waechter pausiert nur fuer einen jungen Auftrag: nimmt der Updater ein altes Update wirklich wieder auf, beginnt
+    `since` neu, und zwar gespeichert, bevor `up` laeuft (sonst saehe der Waechter waehrenddessen den alten Auftrag)."""
+    world = World(tmp_path)
+    _interrupted(world)  # since = 0.0
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress["since"]) if version == "0.3.0" else None
+    vorher = time.time()
+    world.updater.recover()
+    assert len(gesehen) == 1 and gesehen[0] >= vorher
+
+
+def test_recover_speichert_since_null_vor_up_wenn_die_uhr_nicht_plausibel_ist(tmp_path):
+    """Boot nach Stromausfall ohne RTC: ein Wanduhrwert wirkte nach dem NTP-Sprung Stunden alt und beendete die Pause des
+    Waechters mitten im Start. Ohne plausible Uhr ist `since` null (dann zaehlt nur der monotone Zaehler)."""
+    world = World(tmp_path)
+    world.now = None
+    _interrupted(world)
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress) if version == "0.3.0" else None
+    world.updater.recover()
+    assert len(gesehen) == 1 and gesehen[0]["since"] is None and gesehen[0]["boot"] == "boot-1"
+
+
+def test_recover_im_selben_boot_laesst_since_und_kennung_stehen(tmp_path):
+    """`recover` laeuft bei jedem `run_once` mit offenem Auftrag: ein dauerhafter Fehler nach dem Speichern darf `since` nicht
+    immer wieder neu setzen, sonst pausierte der Waechter unbegrenzt. Nach 2 h monoton endet die Pause."""
+    world = World(tmp_path)
+    _interrupted(world)
+
+    def kippt(version):
+        if version == "0.3.0":
+            raise RuntimeError("dauerhafter Fehler nach dem Speichern")
+
+    world.compose.on_up = kippt
+    with pytest.raises(RuntimeError):
+        world.updater.recover()
+    erst = dict(world.state().in_progress)
+    assert erst["since"] != 0.0 and erst["boot"] == "boot-1"
+    with pytest.raises(RuntimeError):
+        world.updater.recover()
+    assert world.state().in_progress == erst
+    pause, beobachtet = waechter.auftrag_beobachten(world.state(), None, 0.0)
+    assert pause is True
+    assert waechter.auftrag_beobachten(world.state(), beobachtet, waechter.AUFTRAG_ALTER_MAX_SEKUNDEN)[0] is False
+
+
+def test_recover_in_einem_neuen_boot_setzt_since_neu(tmp_path):
+    world = World(tmp_path)
+    _interrupted(world, boot="boot-0")
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress) if version == "0.3.0" else None
+    world.updater.recover()
+    assert gesehen[0]["since"] != 0.0 and gesehen[0]["boot"] == "boot-1"
+
+
+def test_recover_laesst_since_beim_fehlenden_geraet_unveraendert(tmp_path):
+    """Ein liegengebliebener Auftrag (Geraet fehlt, nichts wird aufgenommen) bleibt alt: der Waechter pausiert dafuer nicht
+    nach jedem Boot erneut."""
+    stick = tmp_path / "zigbee"
+    world = World(tmp_path)
+    world.store.install("0.3.0", {"docker-compose.yml": _devices_compose(str(stick)), "mosquitto.conf": MOSQ})
+    updater.State(current="0.2.0", rejected_context=world.context,
+                  in_progress={"version": "0.3.0", "previous": "0.2.0", "since": 0.0}).save(world.state_path)
+    world.updater.recover()
+    assert world.state().in_progress["since"] == 0.0 and world.compose.calls == []
+
+
+def test_recover_laesst_since_beim_rueckweg_unveraendert(tmp_path):
+    world = World(tmp_path, fail_up={"0.2.0"})
+    _interrupted(world, rollback="ungesund")
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress["since"])
+    world.updater.recover()
+    assert gesehen == [0.0] and world.state().in_progress["since"] == 0.0
+
+
+def test_scheiternder_rueckweg_behaelt_since_null(tmp_path):
+    """Ein `since` null (keine plausible Uhr beim Wiederaufnehmen) bleibt null: keine Wanduhr-Zeit einer unplausiblen Uhr."""
+    world = World(tmp_path, fail_up={"0.2.0"})
+    _interrupted(world, rollback="ungesund", since=None)
+    world.updater.recover()
+    assert world.state().in_progress["since"] is None and world.state().in_progress["rollback"] == "ungesund"
+
+
 def test_recover_rolls_back_when_the_restart_fails(tmp_path):
     world = World(tmp_path, fail_up={"0.3.0"})
     _interrupted(world)
@@ -1261,12 +1357,111 @@ def test_unreachable_until_the_cap_rolls_back_without_rejecting_and_keeps_the_re
     assert (state.current, state.rejected, state.in_progress) == ("0.2.0", [], None)  # nicht abgelehnt
     assert world.api.results == []  # nicht schreibbar: nichts gemeldet ...
     assert state.pending_reports == [{"version": "0.3.0", "result": "rollback", "reason": "server_unerreichbar"}]  # ... gemerkt
-    # Netz wieder da: zuerst die offene Meldung, dann der neue Versuch derselben Version
+    # Netz wieder da: zuerst die offene Meldung, dann der neue Versuch derselben Version (nach dem Mindestabstand)
     world.api.offline, world.api.broken, world.healthy = False, False, True
     world.updater._sleep = world.sleep
+    world.now = JETZT + timedelta(seconds=updater.RETRY_MINDESTABSTAND_SEKUNDEN)
     assert world.rebuild().run_once() == "aktualisiert"
     assert world.api.results == [("0.3.0", "rollback", "server_unerreichbar"), ("0.3.0", "ok", "")]
     assert world.state().pending_reports == []
+
+
+def _nach_server_unerreichbar(tmp_path):
+    """0.3.0 lief an, der Server blieb waehrend der ganzen Gesundheitspruefung weg: Rueckweg auf 0.2.0 ohne Ablehnung."""
+    world = World(tmp_path, healthy=False)
+    _offline_until(world, 10 ** 9)
+    assert world.updater.run_once() == "zurueckgerollt"
+    world.api.offline, world.healthy = False, True
+    world.updater._sleep = world.sleep
+    return world
+
+
+def _ups(world, version):
+    return [call for call in world.compose.calls if call == ("up", version)]
+
+
+def test_nach_dem_rueckweg_wird_dieselbe_version_erst_nach_dem_mindestabstand_versucht(tmp_path):
+    world = _nach_server_unerreichbar(tmp_path)
+    abstand = timedelta(seconds=updater.RETRY_MINDESTABSTAND_SEKUNDEN)
+    assert updater.RETRY_MINDESTABSTAND_SEKUNDEN == 6 * 3600
+    assert world.state().retry_abstand == {"version": "0.3.0", "naechster_versuch": (JETZT + abstand).isoformat()}
+    ups, meldungen = len(_ups(world, "0.3.0")), list(world.api.results)
+    for spaeter in (timedelta(0), timedelta(hours=3), abstand - timedelta(seconds=1)):
+        world.now = JETZT + spaeter
+        assert world.rebuild().run_once() == "vorlaeufig"
+    assert len(_ups(world, "0.3.0")) == ups and world.api.results == meldungen  # kein Neustart, keine Meldung
+    assert world.state().current == "0.2.0" and world.state().rejected == []
+    world.now = JETZT + abstand  # Grenzwert: genau 6 h erlaubt den Versuch
+    assert world.rebuild().run_once() == "aktualisiert"
+    assert len(_ups(world, "0.3.0")) == ups + 1
+    assert world.state().current == "0.3.0" and world.state().retry_abstand is None
+
+
+def test_eine_neuere_version_wartet_den_mindestabstand_nicht_ab(tmp_path):
+    world = _nach_server_unerreichbar(tmp_path)
+    manifest = json.loads(world.served[BASE + "manifest.json"])
+    manifest["version"] = "0.4.0"
+    raw = json.dumps(manifest).encode()
+    world.served[BASE + "manifest.json"] = raw
+    world.api.desired_answer.update(version="0.4.0", manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                                    signature=world.sign(raw))
+    assert world.rebuild().run_once() == "aktualisiert"
+    assert world.state().current == "0.4.0"
+
+
+def test_mindestabstand_ohne_zeitpunkt_beginnt_mit_der_ersten_synchronen_uhr(tmp_path):
+    """Ohne synchrone Uhr beim Rueckweg steht kein Zeitpunkt im Zustand; der Abstand beginnt mit der ersten synchronen Uhr."""
+    world = World(tmp_path, healthy=False)
+    _offline_until(world, 10 ** 9)
+    wartet = world.updater._sleep
+
+    def uhr_faellt_aus(step):  # die Uhr ist beim Start synchron, beim Rueckweg nicht mehr
+        wartet(step)
+        world.now = None
+
+    world.updater._sleep = uhr_faellt_aus
+    assert world.updater.run_once() == "zurueckgerollt"
+    assert world.state().retry_abstand == {"version": "0.3.0", "naechster_versuch": None}
+    world.api.offline, world.healthy = False, True
+    world.updater._sleep = world.sleep
+    assert world.rebuild().run_once() == "wartet_auf_zeit"  # ohne Uhr gar kein Versuch
+    spaeter = JETZT + timedelta(days=3)
+    world.now = spaeter
+    assert world.rebuild().run_once() == "vorlaeufig"
+    assert world.state().retry_abstand["naechster_versuch"] == (spaeter + timedelta(hours=6)).isoformat()
+    world.now = spaeter + timedelta(hours=6)
+    assert world.rebuild().run_once() == "aktualisiert"
+
+
+@pytest.mark.parametrize("wert", ["morgen", 12, None, "2026-06-01T12:00:00"], ids=["text", "zahl", "null", "ohne_zone"])
+def test_kaputter_zeitpunkt_des_mindestabstands_zaehlt_ab_jetzt(tmp_path, wert):
+    world = _nach_server_unerreichbar(tmp_path)
+    state = world.state()
+    state.retry_abstand["naechster_versuch"] = wert
+    state.save(world.state_path)
+    assert world.rebuild().run_once() == "vorlaeufig"
+    assert world.state().retry_abstand["naechster_versuch"] == (JETZT + timedelta(hours=6)).isoformat()
+
+
+def test_zukunftszeitpunkt_des_mindestabstands_wird_auf_hoechstens_6_h_gekuerzt(tmp_path):
+    """Die Wanduhr sprang zurueck (oder die Datei ist manipuliert): hoechstens 6 h ab jetzt, nie ein Jahr Sperre."""
+    world = _nach_server_unerreichbar(tmp_path)
+    state = world.state()
+    state.retry_abstand["naechster_versuch"] = (JETZT + timedelta(days=400)).isoformat()
+    state.save(world.state_path)
+    assert world.rebuild().run_once() == "vorlaeufig"
+    assert world.state().retry_abstand["naechster_versuch"] == (JETZT + timedelta(hours=6)).isoformat()
+    world.now = JETZT + timedelta(hours=6)
+    assert world.rebuild().run_once() == "aktualisiert"
+
+
+def test_ein_kaputter_mindestabstand_im_zustand_gilt_als_fehlend(tmp_path):
+    pfad = tmp_path / "state.json"
+    for wert in ("x", {"version": 3}, {"naechster_versuch": "2026-06-01T12:00:00+00:00"}, [1]):
+        pfad.write_text(json.dumps({"retry_abstand": wert}))
+        assert updater.State.load(pfad).retry_abstand is None, wert
+    pfad.write_text(json.dumps({"retry_abstand": {"version": "0.3.0", "naechster_versuch": "morgen"}}))
+    assert updater.State.load(pfad).retry_abstand == {"version": "0.3.0", "naechster_versuch": None}
 
 
 def test_cap_rollback_that_fails_keeps_the_no_reject_marker(tmp_path):
@@ -2236,7 +2431,8 @@ def test_the_health_deadline_follows_the_monotonic_clock_not_the_wall_clock(tmp_
                             fetch_datei=world.fetch_datei, docker_load=world.docker_load,
                             roots_text=world.roots, uhr=lambda: world.now, state_path=world.state_path, version="0.2.0",
                             health=lambda version: False, sleep=sleep, health_seconds=30,  # Standard-Uhr
-                            startauswahl=world.sa, lokal_health=lambda version: False)
+                            startauswahl=world.sa, lokal_health=lambda version: False,
+                            sync=world.sync, boot_id=lambda: "boot-1")
     assert short.run_once() == "zurueckgerollt"
     assert waits == [10, 10, 10] and monotonic[0] == 30.0
 
@@ -3013,6 +3209,49 @@ def test_docker_load_scheitert_vorlaeufig_und_das_archiv_bleibt_fuer_den_naechst
     assert list(_archiv_ordner(world).iterdir()) == []
 
 
+def test_laden_steht_unter_dem_offen_merker_und_sync_kommt_vor_dessen_loeschen(tmp_path):
+    """Ein Stromabbruch im Laden hinterlaesst halb entpackte Schichten: der Merker steht vor dem load, nach dem load
+    kommt der sync, erst danach faellt der Merker."""
+    world = World(tmp_path)
+    assert world.updater.run_once() == "aktualisiert"
+    assert world.merker_beim_laden == ["boot-1"]
+    assert world.sync_stand == [(1, "boot-1")]  # nach dem load, der Merker steht noch
+    assert world.laden_merker() is None
+
+
+def test_ein_scheiternder_load_laesst_den_offen_merker_stehen(tmp_path):
+    """Der Docker-Speicher kann nach einem abgebrochenen load halb beschrieben sein: der Merker bleibt, ohne sync."""
+    world = World(tmp_path)
+    world.load_error = "Frist ueberschritten"
+    assert world.updater.run_once() == "vorlaeufig"
+    assert world.laden_merker() == "boot-1" and world.sync_stand == []
+    world.load_error = None
+    assert world.updater.run_once() == "aktualisiert"
+    assert world.laden_merker() is None
+
+
+def test_ohne_schreibbaren_offen_merker_wird_nicht_geladen(tmp_path):
+    """Ein Laden ohne gesicherten Merker liesse einen Schnitt unbemerkt: nicht laden, vorlaeufig."""
+    world = World(tmp_path)
+    (tmp_path / "host").write_text("Datei statt Ordner")  # der Merker laesst sich nicht anlegen
+    assert world.updater.run_once() == "vorlaeufig"
+    assert world.loaded == [] and world.state().rejected == []
+
+
+def test_ein_schon_geladenes_image_braucht_weder_load_noch_merker(tmp_path):
+    world = World(tmp_path)
+    world.compose.images.add(IMAGE)
+    assert world.updater.run_once() == "aktualisiert"
+    assert world.loaded == [] and world.sync_stand == [] and world.laden_merker() is None
+
+
+def test_ein_archiv_ohne_das_image_nimmt_den_merker_nach_dem_sync_weg(tmp_path):
+    world = World(tmp_path)
+    world.load_adds_image = False
+    assert world.updater.run_once() == "abgelehnt"
+    assert world.sync_stand == [(1, "boot-1")] and world.laden_merker() is None
+
+
 def test_ein_liegengebliebenes_archiv_mit_falscher_pruefsumme_wird_neu_geholt(tmp_path):
     world = World(tmp_path)
     _archiv_ordner(world).mkdir()
@@ -3436,6 +3675,7 @@ def test_installieren_dann_probestart_neustart(tmp_path):
     assert ("pull", NEU) in world.compose.calls and ("up", NEU) not in world.compose.calls
     assert world.state().current == ALT and world.api.results == []  # current/previous wechseln erst nach der Netzprobe
     assert world.state().system_installfehler == 0
+    assert world.state().in_progress["boot"] == "boot-1"  # der Auftrag traegt die Boot-Kennung seiner Anlage
 
 
 def test_install_scheitert_einmal_vorlaeufig_zweimal_abgelehnt(tmp_path, caplog):
@@ -4666,3 +4906,81 @@ def test_ein_fehler_beim_schreiben_der_warnung_stoppt_den_durchlauf_nicht(tmp_pa
 
     world.api.updates_veraltet = kaputt
     assert world.updater.run_once() == "aktualisiert"
+
+
+def _lade_sperre_frei(root):
+    fd = os.open(root / "updater" / "laden.lock", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_der_updater_haelt_die_lade_sperre_vom_merker_bis_zu_dessen_loeschen(tmp_path):
+    world = World(tmp_path)
+    gehalten = []
+    laden = world.docker_load
+
+    def pruefe(pfad):
+        gehalten.append(not _lade_sperre_frei(tmp_path))
+        laden(pfad)
+    world.docker_load = pruefe
+    world.updater = world.rebuild()
+    assert world.updater.run_once() == "aktualisiert"
+    assert gehalten == [True] and _lade_sperre_frei(tmp_path) and world.laden_merker() is None
+
+
+def test_der_updater_wartet_mit_dem_laden_auf_den_erststart(tmp_path):
+    """Haelt der Erststart die Lade-Sperre (Merker steht), schreibt der Updater keinen Merker und laedt nicht, bis sie frei ist."""
+    world = World(tmp_path)
+    fertig, ergebnis = threading.Event(), []
+    with bundles.laden_sperre(tmp_path):
+        faden = threading.Thread(target=lambda: (ergebnis.append(world.updater.run_once()), fertig.set()), daemon=True)
+        faden.start()
+        assert not fertig.wait(0.5) and world.loaded == [] and world.laden_merker() is None
+    assert fertig.wait(10)
+    faden.join(5)
+    assert ergebnis == ["aktualisiert"] and len(world.loaded) == 1 and world.laden_merker() is None
+
+
+def test_die_lade_sperre_ist_nach_einem_scheiternden_load_frei(tmp_path):
+    world = World(tmp_path)
+    world.load_error = "Frist ueberschritten"
+    assert world.updater.run_once() == "vorlaeufig"
+    assert world.laden_merker() == "boot-1" and _lade_sperre_frei(tmp_path)
+
+
+def _merker_setzen(tmp_path, text):
+    pfad = tmp_path / "host" / "laden-offen"
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(text)
+
+
+def test_ein_merker_eines_fremden_boots_wird_nicht_ueberschrieben_der_updater_laedt_nicht(tmp_path, caplog):
+    """Ein Merker eines vorigen Boots gehoert dem Erststart (er heilt); ueberschriebe der Updater ihn, saehe der Erststart
+    `alter_boot == boot` und heilte nicht. Vorlaeufig: der naechste Erststart raeumt den Merker ab."""
+    world = World(tmp_path)
+    _merker_setzen(tmp_path, "boot-alt\n")
+    with caplog.at_level("WARNING"):
+        assert world.updater.run_once() == "vorlaeufig"
+    assert world.loaded == [] and world.laden_merker() == "boot-alt" and _lade_sperre_frei(tmp_path)
+    assert "boot-alt" not in caplog.text  # der Inhalt des Merkers steht nicht im Log
+
+
+@pytest.mark.parametrize("inhalt", ["boot-1\n", "", "\n"], ids=["eigener_boot", "leer", "nur_zeilenumbruch"])
+def test_ein_eigener_oder_leerer_merker_wird_ueberschrieben_und_der_updater_laedt(tmp_path, inhalt):
+    world = World(tmp_path)
+    _merker_setzen(tmp_path, inhalt)
+    assert world.updater.run_once() == "aktualisiert"
+    assert len(world.loaded) == 1 and world.laden_merker() is None
+
+
+def test_der_updater_laedt_wieder_sobald_der_erststart_den_fremden_merker_abgeraeumt_hat(tmp_path):
+    world = World(tmp_path)
+    _merker_setzen(tmp_path, "boot-alt\n")
+    assert world.updater.run_once() == "vorlaeufig"
+    (tmp_path / "host" / "laden-offen").unlink()  # Heilung oder ausgeschoepfte Heilung des Erststarts
+    assert world.updater.run_once() == "aktualisiert" and len(world.loaded) == 1

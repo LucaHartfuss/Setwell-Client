@@ -52,6 +52,19 @@ def parse_json(data: bytes):
         raise ValueError("zu tief geschachtelt") from None
 
 
+def frisch_json(pfad: Path, jetzt: float, alter_max: float):
+    """Geparster Inhalt einer frischen, sicheren JSON-Datei, sonst None: fehlende, unsichere (Symlink, FIFO, zu gross),
+    kaputte oder aelter als `alter_max` Sekunden alte Datei (Wanduhr `jetzt` gegen `st_mtime`); ein Stempel in der
+    Zukunft gilt ebenfalls nicht als frisch. Ob der Inhalt ein Objekt ist, prueft der Aufrufer."""
+    try:
+        daten, info = read_stat(pfad)
+        if not 0 <= jetzt - info.st_mtime <= alter_max:
+            return None
+        return parse_json(daten)
+    except (OSError, ValueError):
+        return None
+
+
 def read_json(path: Path, cap: int = MAX_BYTES):
     """Geparster Inhalt; fehlt die Datei oder ist sie unsicher/unlesbar/kein JSON, gilt sie als leer (None)."""
     try:

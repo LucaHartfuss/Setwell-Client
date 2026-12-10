@@ -101,7 +101,7 @@ fi
 
 # Dienste
 for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan smartheat-firstboot \
-            smartheat-updater smartheat-waechter docker; do
+            smartheat-updater smartheat-waechter smartheat-herunterfahren docker; do
   [ -L "$WANTS/$unit.service" ] || fail "$unit nicht aktiviert"
 done
 # Docker-Unit: die Kopie in /etc (host/systemd/docker.service) ersetzt die des Pakets. Sie wartet nicht auf das Netz, ruft bei
@@ -131,6 +131,17 @@ else
 fi
 [ -f "$R/etc/systemd/system/smartheat-dockerheilung.service" ] \
   || fail "etc/systemd/system/smartheat-dockerheilung.service fehlt (Heilung des Docker-Speichers)"
+# Docker-Neuanlauf: Unit und das Drop-in, das sie bei Scheitern von docker.service ruft (ohne eines bleibt Docker nach einem
+# Fehlschlag, den die Heilung nicht behebt, bis zum naechsten Start aus)
+[ -f "$R/etc/systemd/system/smartheat-dockerneuanlauf.service" ] \
+  || fail "etc/systemd/system/smartheat-dockerneuanlauf.service fehlt (Neuanlauf von Docker)"
+NEUANLAUF_DROPIN="$R/etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf"
+if [ ! -f "$NEUANLAUF_DROPIN" ]; then
+  fail "Drop-in docker.service fehlt (etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf)"
+else
+  grep -qx 'OnFailure=smartheat-dockerneuanlauf.service' "$NEUANLAUF_DROPIN" \
+    || fail "Drop-in docker.service: OnFailure=smartheat-dockerneuanlauf.service fehlt"
+fi
 # Probestart-Frist (ohne Updater schaltet sie 20 min nach dem Start zurueck, GW 6.3): Timer aktiviert, Programme root-eigen
 [ -L "$R/etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer" ] \
   || fail "smartheat-probestart-frist.timer nicht aktiviert"
@@ -249,6 +260,24 @@ if [ ! -f "$LOGIND" ]; then
 else
   grep -qx 'HandlePowerKey=ignore' "$LOGIND" || fail "logind-Drop-in: HandlePowerKey=ignore fehlt"
   grep -qx 'HandlePowerKeyLongPress=ignore' "$LOGIND" || fail "logind-Drop-in: HandlePowerKeyLongPress=ignore fehlt"
+fi
+# Firewall: der Eingang verwirft standardmaessig (policy drop), die Tabelle heisst smartheat (WLAN-Dienst und Firewall-Unit
+# laden und loeschen sie unter diesem Namen)
+NFTABLES="$R/etc/smartheat/nftables.conf"
+if [ ! -f "$NFTABLES" ]; then
+  fail "etc/smartheat/nftables.conf fehlt (Firewall des Geraets)"
+else
+  grep -Eq '^table inet smartheat \{' "$NFTABLES" || fail "nftables.conf: table inet smartheat fehlt"
+  grep -Eq 'hook input .*policy drop;' "$NFTABLES" || fail "nftables.conf: Eingang ohne policy drop"
+fi
+# Journal: persistent, hoechstens 30 s ungesichert nach hartem Stromverlust, Groesse begrenzt
+JOURNALD="$R/etc/systemd/journald.conf.d/smartheat.conf"
+if [ ! -f "$JOURNALD" ]; then
+  fail "journald-Drop-in fehlt (etc/systemd/journald.conf.d/smartheat.conf)"
+else
+  grep -qx 'Storage=persistent' "$JOURNALD" || fail "journald-Drop-in: Storage=persistent fehlt"
+  grep -qx 'SyncIntervalSec=30s' "$JOURNALD" || fail "journald-Drop-in: SyncIntervalSec=30s fehlt"
+  grep -qx 'SystemMaxUse=200M' "$JOURNALD" || fail "journald-Drop-in: SystemMaxUse=200M fehlt"
 fi
 if [ ! -s "$R/etc/rauc/system.conf" ]; then
   fail "/etc/rauc/system.conf fehlt oder ist leer"

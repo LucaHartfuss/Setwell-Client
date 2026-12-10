@@ -12,7 +12,7 @@ SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 UNITS = sorted(p.name for p in SYSTEMD.glob("smartheat-*.service"))
 GATEWAY_ENV = "EnvironmentFile=/opt/smartheat/gateway.env"
 MIT_ROOT = ("smartheat-ablage", "smartheat-werk", "smartheat-firstboot", "smartheat-updater", "smartheat-hoststatus",
-            "smartheat-led", "smartheat-waechter", "smartheat-wlan", "smartheat-zigbee")
+            "smartheat-led", "smartheat-waechter", "smartheat-wlan", "smartheat-zigbee", "smartheat-herunterfahren")
 
 
 def _eintraege(name: str) -> dict[str, list[str]]:
@@ -88,7 +88,7 @@ def test_der_zigbee_nachstart_ist_eine_oneshot_unit_hinter_docker_und_erststart_
 def test_die_ablage_ist_schnell_und_laeuft_vor_den_anderen_in_der_kette():
     ablage = _eintraege("smartheat-ablage.service")
     assert ablage["Type"] == ["oneshot"] and ablage["RemainAfterExit"] == ["yes"]
-    assert "Restart" not in ablage and "After" not in ablage and "Before" not in ablage  # keine eigene Wartekette
+    assert "After" not in ablage and "Before" not in ablage  # keine eigene Wartekette (Neustart nach Fehlschlag: eigener Test)
     assert ablage["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "ablage"]
     for name in ("smartheat-updater.service", "smartheat-hoststatus.service", "smartheat-firstboot.service",
                  "smartheat-led.service", "smartheat-werk.service"):
@@ -259,3 +259,53 @@ def test_logind_ignoriert_den_einschaltknopf():
     text = (SYSTEMD.parent / "logind" / "smartheat.conf").read_text().splitlines()
     assert text[0] == "[Login]"
     assert "HandlePowerKey=ignore" in text and "HandlePowerKeyLongPress=ignore" in text
+
+
+@pytest.mark.parametrize("name", ["smartheat-ablage.service", "smartheat-werk.service"])
+def test_ablage_und_werk_starten_nach_einem_fehlschlag_alle_zehn_sekunden_neu(name):
+    """Beide Oneshot-Units hielten sonst nach dem ersten Fehlschlag bis zum naechsten Boot nichts mehr bereit; das
+    Startlimit (Abschnitt [Unit]) darf die Wiederholung nie beenden."""
+    eintraege = _eintraege(name)
+    assert eintraege["Restart"] == ["on-failure"] and eintraege["RestartSec"] == ["10"]
+    abschnitte = re.split(r"^\[(\w+)\]$", (SYSTEMD / name).read_text(), flags=re.M)
+    unit = abschnitte[abschnitte.index("Unit") + 1]
+    assert "StartLimitIntervalSec=0" in unit.splitlines()
+
+
+def test_der_docker_neuanlauf_ist_eine_oneshot_unit_ohne_boot_start_hinter_der_heilung():
+    unit = _eintraege("smartheat-dockerneuanlauf.service")
+    assert unit["Type"] == ["oneshot"] and "Install" not in unit and "WantedBy" not in unit
+    assert unit["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.dockerneuanlauf"]
+    assert "smartheat-dockerheilung.service" in unit["After"]  # die Heilung stoppt und startet Docker selbst
+    assert unit["RuntimeDirectory"] == ["smartheat-dockerneuanlauf"] and unit["RuntimeDirectoryPreserve"] == ["yes"]
+    assert any("sleep" in wert for wert in unit["ExecStartPre"])  # Frist, damit die Heilung zuerst fertig wird
+    assert unit["ProtectSystem"] == ["strict"] and unit["NoNewPrivileges"] == ["yes"]
+
+
+def test_der_merker_des_herunterfahrens_ist_eine_gehaertete_unit_die_nur_beim_stoppen_etwas_tut():
+    unit = _eintraege("smartheat-herunterfahren.service")
+    assert unit["Type"] == ["oneshot"] and unit["RemainAfterExit"] == ["yes"]
+    assert unit["ExecStart"] == ["/usr/bin/true"]
+    assert unit["ExecStop"] == ["/usr/bin/python3", "-m", "smartheat_host.startgrund", "herunterfahren"]
+    assert unit["TimeoutStopSec"] == ["5"] and unit["RefuseManualStop"] == ["yes"]
+    assert unit["After"] == ["smartheat-ablage.service"] and unit["Wants"] == ["smartheat-ablage.service"]
+    assert "Requires" not in unit and "Restart" not in unit  # ein Scheitern haelt nichts auf
+    assert unit["RequiresMountsFor"] == ["@ROOT@"] and "Environment=PYTHONPATH=/opt/smartheat/host" in (
+        SYSTEMD / "smartheat-herunterfahren.service").read_text().splitlines()
+    assert GATEWAY_ENV in (SYSTEMD / "smartheat-herunterfahren.service").read_text().splitlines()
+    assert unit["NoNewPrivileges"] == ["yes"] and unit["ProtectSystem"] == ["strict"] and unit["ProtectHome"] == ["yes"]
+    assert unit["PrivateTmp"] == ["yes"] and unit["PrivateNetwork"] == ["yes"]  # kein Netz
+    assert unit["ReadWritePaths"] == ["@ROOT@/host"]  # nur der eine Ordner, in dem der Merker liegt
+    assert unit["WantedBy"] == ["multi-user.target"]
+
+
+def test_nichts_wartet_auf_den_merker_des_herunterfahrens():
+    for name in UNITS:
+        assert "smartheat-herunterfahren.service" not in _eintraege(name).get("After", []), name
+        assert "smartheat-herunterfahren.service" not in _eintraege(name).get("Requires", []), name
+
+
+def test_docker_ruft_bei_scheitern_auch_den_neuanlauf():
+    text = (SYSTEMD / "docker.service.d" / "smartheat-neuanlauf.conf").read_text().splitlines()
+    assert "[Unit]" in text and "OnFailure=smartheat-dockerneuanlauf.service" in text
+    assert "OnFailure=" not in text  # eine leere Zuweisung setzte die Liste samt Heilung zurueck
