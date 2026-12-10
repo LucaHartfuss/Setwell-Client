@@ -166,6 +166,15 @@ def test_only_circuits_with_an_active_base_feature_are_counted():
     assert caps.circuit_numbers(caps.by_name(phantom)) == []
 
 
+@pytest.mark.parametrize("ist_aktiviert", [True, False])
+def test_the_is_enabled_flag_is_ignored_for_the_circuit_count(ist_aktiviert):
+    """Wie auf dem Server zaehlt allein `active`; `isEnabled` des Basis-Features aendert nichts."""
+    basis_feature = {**basis(0, True), "isEnabled": ist_aktiviert}
+    assert caps.circuit_numbers(caps.by_name([basis_feature])) == [0]
+    nicht_aktiv = {**basis(1, False), "isEnabled": True}
+    assert caps.circuit_numbers(caps.by_name([nicht_aktiv])) == []
+
+
 @pytest.mark.parametrize("wert", ["true", 1, None, {}, [True]])
 def test_a_non_boolean_active_value_does_not_count(wert):
     assert caps.circuit_numbers(caps.by_name([feature("heating.circuits.0", {"active": {"value": wert}})])) == []
