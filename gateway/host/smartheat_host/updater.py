@@ -22,7 +22,13 @@ Zustand in updater/state.json (atomar, 0644), Format:
      "system": {"version": str, "phase": "installiere"|"installiert"|"probestart"|"bestaetigt"|"zurueck",
                 "slot_alt": "A"|"B", "seit": ISO-Zeit|null, "grund": str|null, "ablehnen": bool|null}|null,
      "system_abstand": {"version": str, "rueckfaelle": int, "naechster_versuch": ISO-Zeit|null}|null,
-     "system_installfehler": int}
+     "system_installfehler": int,
+     "retry_abstand": {"version": str, "naechster_versuch": ISO-Zeit|null}|null}
+
+retry_abstand: nach einem Rueckweg wegen RETRY_REASON wird dieselbe Version fruehestens RETRY_MINDESTABSTAND_SEKUNDEN
+spaeter erneut versucht (sonst startet jeder Durchlauf die Laufzeit neu); eine andere Version geht sofort. Der Zeitpunkt ist
+ein Wanduhr-Zeitpunkt (traegt ueber Neustarts); fehlt er (keine synchrone Uhr beim Rueckweg), ist er unlesbar oder liegt er
+weiter als der Abstand in der Zukunft (Uhr zurueckgesprungen), gilt der Abstand ab dem ersten Durchlauf mit synchroner Uhr.
 
 in_progress wird vor `compose up` geschrieben und uebersteht einen Stromausfall: recover() startet das Bundle dann
 erneut (up ist idempotent) und wartet auf Gesundheit. Ist "rollback" gesetzt (Grund), scheiterte der Rueckweg auf
@@ -97,6 +103,8 @@ logger = logging.getLogger(__name__)
 #: Grund eines Rueckwegs ohne Ablehnung: der Server war waehrend der ganzen Gesundheitspruefung nicht erreichbar, die
 #: Version wird erneut versucht (G3-Restpunkt; der Server zeigt ihn dem Betreiber als "wird erneut versucht").
 RETRY_REASON = "server_unerreichbar"
+#: So lange wartet dieselbe Version nach einem Rueckweg mit RETRY_REASON, bevor sie erneut gestartet wird.
+RETRY_MINDESTABSTAND_SEKUNDEN = 6 * 3600
 #: Gruende einer Ablehnung oder eines Rueckwegs (wire.SOFTWARE_ERRORS des Vertrags, test_vertrag_im_host.py). Der
 #: Updater meldet nur diese Namen, nie ein Literal (test_updater.py::test_der_updater_meldet_nur_gruende_aus_reasons).
 MANIFEST_UNGUELTIG = "manifest_ungueltig"
@@ -267,13 +275,20 @@ def _system_abstand(value) -> dict | None:
     return {"version": version, "rueckfaelle": anzahl, "naechster_versuch": _zeit_text(value.get("naechster_versuch"))}
 
 
+def _retry_abstand(value) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("version"), str):
+        return None
+    return {"version": value["version"], "naechster_versuch": _zeit_text(value.get("naechster_versuch"))}
+
+
 def abstand_sekunden(rueckfaelle: int) -> int:
     """Abstand bis zum naechsten Systemwechsel nach dem n-ten Rueckfall ohne Ablehnung: 3600 * 2^(n-1) s, hoechstens 86400 s."""
     return min(ABSTAND_GRUND_SECONDS * 2 ** min(max(rueckfaelle, 1) - 1, 5), ABSTAND_MAX_SECONDS)
 
 
 _STATE_FELDER = ("current", "previous", "rejected", "in_progress", "rejected_context", "pending_reports",
-                 "zertifikat_untergrenze", "system", "system_abstand", "system_installfehler", "aus_gemeldet")
+                 "zertifikat_untergrenze", "system", "system_abstand", "system_installfehler", "aus_gemeldet",
+                 "retry_abstand")
 
 
 @dataclass
@@ -288,6 +303,7 @@ class State:
     system: dict | None = None
     system_abstand: dict | None = None
     system_installfehler: int = 0
+    retry_abstand: dict | None = None
     aus_gemeldet: str | None = None  # Kennung des Angebots, dessen Ablehnung wegen der Einstellung gemeldet ist
     unbekannt: dict = field(default_factory=dict)  # Felder, die dieser Updater nicht kennt: `save` erhaelt sie (GPC24)
     #: Ein vorhandener, aber nicht lesbarer Systemauftrag (etwa eine Phase oder ein Grund eines neueren Updaters): bleibt
@@ -317,6 +333,7 @@ class State:
                 system_abstand=_system_abstand(data.get("system_abstand")),
                 system_installfehler=fehler if isinstance(fehler, int) and not isinstance(fehler, bool) and fehler > 0 else 0,
                 aus_gemeldet=_text_or_none(data.get("aus_gemeldet")),
+                retry_abstand=_retry_abstand(data.get("retry_abstand")),
                 unbekannt={key: value for key, value in data.items() if key not in _STATE_FELDER})
         except (OSError, ValueError, AttributeError, TypeError):
             return cls()
@@ -971,6 +988,8 @@ class Updater:
             logger.warning("Update %s wartet: die Uhr (%s) steht vor dem juengsten angenommenen Zertifikat (%s)", version,
                            jetzt.isoformat(), untergrenze.isoformat())
             return WARTET_AUF_ZEIT
+        if not self._retry_freigabe(state, version, jetzt):
+            return "vorlaeufig"
         untergrenze_version = _untergrenze_version(state.current, self._version)
         if _older_or_equal(version, untergrenze_version):
             logger.error("Soll-Version %s ist nicht neuer als %s, abgelehnt (Downgrade-Schutz)", version,
@@ -1241,6 +1260,26 @@ class Updater:
             raise _Refused(grund, f"SHA-256 oder Groesse {des} passt nicht")
 
     # --- Systemwechsel (GW 6.3) ---
+
+    def _retry_freigabe(self, state: State, version: str, jetzt: datetime) -> bool:
+        """Darf `version` wieder starten? Nicht, solange der Mindestabstand nach einem Rueckweg mit RETRY_REASON laeuft
+        (`naechster_versuch`, Wanduhr); eine andere Version ist nie betroffen. Fehlt der Zeitpunkt, ist er unlesbar oder liegt
+        er ueber dem Abstand in der Zukunft, beginnt der Abstand jetzt: konservativ (lieber einmal zu spaet als zu frueh),
+        aber nie laenger als RETRY_MINDESTABSTAND_SEKUNDEN."""
+        abstand = state.retry_abstand
+        if abstand is None or abstand["version"] != version:
+            return True
+        dauer = timedelta(seconds=RETRY_MINDESTABSTAND_SEKUNDEN)
+        naechster = _zeit(abstand["naechster_versuch"])
+        if naechster is None or naechster > jetzt + dauer:
+            naechster = jetzt + dauer
+            abstand["naechster_versuch"] = naechster.isoformat()
+            state.save(self._state_path)
+        if jetzt < naechster:
+            logger.info("Update %s wartet bis %s (Mindestabstand nach einem Rueckweg, Server nicht erreichbar)", version,
+                        naechster.isoformat())
+            return False
+        return True
 
     def _system_freigabe(self, state: State, version: str, jetzt: datetime) -> bool:
         """Darf jetzt ein Systemwechsel auf `version` beginnen? Nur ohne Probestart (sonst lage `rauc install` den alten,
@@ -1679,6 +1718,7 @@ class Updater:
         previous = progress.get("previous") if state.in_progress else state.current
         state.zertifikat_untergrenze = _hoehere_untergrenze(state.zertifikat_untergrenze, progress.get("zertifikat_ab"))
         state.previous, state.current, state.in_progress = previous, version, None
+        state.retry_abstand = None
         mit_system = state.system is not None
         state.system, state.system_abstand, state.system_installfehler = None, None, 0
         self._queue(state, version, "ok", "")
@@ -1720,6 +1760,10 @@ class Updater:
         if reject:
             self._reject(state, version, reason, *self._installed_angebot(version))
         else:
+            if reason == RETRY_REASON:  # ohne synchrone Uhr kein Zeitpunkt: der Abstand beginnt mit der ersten
+                jetzt = self._uhr()
+                state.retry_abstand = {"version": version, "naechster_versuch": None if jetzt is None else (
+                    jetzt + timedelta(seconds=RETRY_MINDESTABSTAND_SEKUNDEN)).isoformat()}
             self._queue(state, version, "rollback", reason)
             state.save(self._state_path)
             self._flush(state)

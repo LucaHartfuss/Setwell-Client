@@ -292,7 +292,7 @@ def test_state_file_is_world_readable_and_survives_load(tmp_path):
         "current": "0.3.0", "previous": "0.2.0", "rejected": [], "in_progress": None,
         "rejected_context": {"updater": "0.2.0", "roots": kette.roots_identity(world.roots)}, "pending_reports": [],
         "zertifikat_untergrenze": ZERTIFIKAT_VON.isoformat(), "system": None, "system_abstand": None,
-        "system_installfehler": 0, "aus_gemeldet": None}
+        "system_installfehler": 0, "aus_gemeldet": None, "retry_abstand": None}
 
 
 def test_in_progress_is_persisted_before_the_switch(tmp_path):
@@ -1271,12 +1271,111 @@ def test_unreachable_until_the_cap_rolls_back_without_rejecting_and_keeps_the_re
     assert (state.current, state.rejected, state.in_progress) == ("0.2.0", [], None)  # nicht abgelehnt
     assert world.api.results == []  # nicht schreibbar: nichts gemeldet ...
     assert state.pending_reports == [{"version": "0.3.0", "result": "rollback", "reason": "server_unerreichbar"}]  # ... gemerkt
-    # Netz wieder da: zuerst die offene Meldung, dann der neue Versuch derselben Version
+    # Netz wieder da: zuerst die offene Meldung, dann der neue Versuch derselben Version (nach dem Mindestabstand)
     world.api.offline, world.api.broken, world.healthy = False, False, True
     world.updater._sleep = world.sleep
+    world.now = JETZT + timedelta(seconds=updater.RETRY_MINDESTABSTAND_SEKUNDEN)
     assert world.rebuild().run_once() == "aktualisiert"
     assert world.api.results == [("0.3.0", "rollback", "server_unerreichbar"), ("0.3.0", "ok", "")]
     assert world.state().pending_reports == []
+
+
+def _nach_server_unerreichbar(tmp_path):
+    """0.3.0 lief an, der Server blieb waehrend der ganzen Gesundheitspruefung weg: Rueckweg auf 0.2.0 ohne Ablehnung."""
+    world = World(tmp_path, healthy=False)
+    _offline_until(world, 10 ** 9)
+    assert world.updater.run_once() == "zurueckgerollt"
+    world.api.offline, world.healthy = False, True
+    world.updater._sleep = world.sleep
+    return world
+
+
+def _ups(world, version):
+    return [call for call in world.compose.calls if call == ("up", version)]
+
+
+def test_nach_dem_rueckweg_wird_dieselbe_version_erst_nach_dem_mindestabstand_versucht(tmp_path):
+    world = _nach_server_unerreichbar(tmp_path)
+    abstand = timedelta(seconds=updater.RETRY_MINDESTABSTAND_SEKUNDEN)
+    assert updater.RETRY_MINDESTABSTAND_SEKUNDEN == 6 * 3600
+    assert world.state().retry_abstand == {"version": "0.3.0", "naechster_versuch": (JETZT + abstand).isoformat()}
+    ups, meldungen = len(_ups(world, "0.3.0")), list(world.api.results)
+    for spaeter in (timedelta(0), timedelta(hours=3), abstand - timedelta(seconds=1)):
+        world.now = JETZT + spaeter
+        assert world.rebuild().run_once() == "vorlaeufig"
+    assert len(_ups(world, "0.3.0")) == ups and world.api.results == meldungen  # kein Neustart, keine Meldung
+    assert world.state().current == "0.2.0" and world.state().rejected == []
+    world.now = JETZT + abstand  # Grenzwert: genau 6 h erlaubt den Versuch
+    assert world.rebuild().run_once() == "aktualisiert"
+    assert len(_ups(world, "0.3.0")) == ups + 1
+    assert world.state().current == "0.3.0" and world.state().retry_abstand is None
+
+
+def test_eine_neuere_version_wartet_den_mindestabstand_nicht_ab(tmp_path):
+    world = _nach_server_unerreichbar(tmp_path)
+    manifest = json.loads(world.served[BASE + "manifest.json"])
+    manifest["version"] = "0.4.0"
+    raw = json.dumps(manifest).encode()
+    world.served[BASE + "manifest.json"] = raw
+    world.api.desired_answer.update(version="0.4.0", manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                                    signature=world.sign(raw))
+    assert world.rebuild().run_once() == "aktualisiert"
+    assert world.state().current == "0.4.0"
+
+
+def test_mindestabstand_ohne_zeitpunkt_beginnt_mit_der_ersten_synchronen_uhr(tmp_path):
+    """Ohne synchrone Uhr beim Rueckweg steht kein Zeitpunkt im Zustand; der Abstand beginnt mit der ersten synchronen Uhr."""
+    world = World(tmp_path, healthy=False)
+    _offline_until(world, 10 ** 9)
+    wartet = world.updater._sleep
+
+    def uhr_faellt_aus(step):  # die Uhr ist beim Start synchron, beim Rueckweg nicht mehr
+        wartet(step)
+        world.now = None
+
+    world.updater._sleep = uhr_faellt_aus
+    assert world.updater.run_once() == "zurueckgerollt"
+    assert world.state().retry_abstand == {"version": "0.3.0", "naechster_versuch": None}
+    world.api.offline, world.healthy = False, True
+    world.updater._sleep = world.sleep
+    assert world.rebuild().run_once() == "wartet_auf_zeit"  # ohne Uhr gar kein Versuch
+    spaeter = JETZT + timedelta(days=3)
+    world.now = spaeter
+    assert world.rebuild().run_once() == "vorlaeufig"
+    assert world.state().retry_abstand["naechster_versuch"] == (spaeter + timedelta(hours=6)).isoformat()
+    world.now = spaeter + timedelta(hours=6)
+    assert world.rebuild().run_once() == "aktualisiert"
+
+
+@pytest.mark.parametrize("wert", ["morgen", 12, None, "2026-06-01T12:00:00"], ids=["text", "zahl", "null", "ohne_zone"])
+def test_kaputter_zeitpunkt_des_mindestabstands_zaehlt_ab_jetzt(tmp_path, wert):
+    world = _nach_server_unerreichbar(tmp_path)
+    state = world.state()
+    state.retry_abstand["naechster_versuch"] = wert
+    state.save(world.state_path)
+    assert world.rebuild().run_once() == "vorlaeufig"
+    assert world.state().retry_abstand["naechster_versuch"] == (JETZT + timedelta(hours=6)).isoformat()
+
+
+def test_zukunftszeitpunkt_des_mindestabstands_wird_auf_hoechstens_6_h_gekuerzt(tmp_path):
+    """Die Wanduhr sprang zurueck (oder die Datei ist manipuliert): hoechstens 6 h ab jetzt, nie ein Jahr Sperre."""
+    world = _nach_server_unerreichbar(tmp_path)
+    state = world.state()
+    state.retry_abstand["naechster_versuch"] = (JETZT + timedelta(days=400)).isoformat()
+    state.save(world.state_path)
+    assert world.rebuild().run_once() == "vorlaeufig"
+    assert world.state().retry_abstand["naechster_versuch"] == (JETZT + timedelta(hours=6)).isoformat()
+    world.now = JETZT + timedelta(hours=6)
+    assert world.rebuild().run_once() == "aktualisiert"
+
+
+def test_ein_kaputter_mindestabstand_im_zustand_gilt_als_fehlend(tmp_path):
+    pfad = tmp_path / "state.json"
+    for wert in ("x", {"version": 3}, {"naechster_versuch": "2026-06-01T12:00:00+00:00"}, [1]):
+        pfad.write_text(json.dumps({"retry_abstand": wert}))
+        assert updater.State.load(pfad).retry_abstand is None, wert
+    pfad.write_text(json.dumps({"retry_abstand": {"version": "0.3.0", "naechster_versuch": "morgen"}}))
+    assert updater.State.load(pfad).retry_abstand == {"version": "0.3.0", "naechster_versuch": None}
 
 
 def test_cap_rollback_that_fails_keeps_the_no_reject_marker(tmp_path):
