@@ -170,6 +170,7 @@ class World:
         updater.State(current="0.2.0").save(self.state_path)
         self.healthy = healthy
         self.fetched = []
+        self.merker_beim_laden, self.sync_stand = [], []  # `host/laden-offen` im Moment von load bzw. sync
         self.clock = [0.0]
         self.extra = {} if health_seconds is None else {"health_seconds": health_seconds}
         self.context = {"updater": version, "roots": kette.roots_identity(self.roots)}
@@ -206,8 +207,16 @@ class World:
             kanal=self.api, store=self.store, compose=self.compose, fetch=self.fetch, fetch_datei=self.fetch_datei,
             docker_load=self.docker_load, roots_text=roots_text or self.roots, uhr=lambda: self.now, state_path=self.state_path, version=version,
             health=self.gesund, clock=lambda: self.clock[0], sleep=self.sleep, **self.extra,
-            startauswahl=self.sa, lokal_health=self.lokal_gesund,
+            startauswahl=self.sa, lokal_health=self.lokal_gesund, sync=self.sync, boot_id=lambda: "boot-1",
         )
+
+    def laden_merker(self):
+        """Inhalt von `host/laden-offen` oder None."""
+        pfad = self.store.root / "host" / "laden-offen"
+        return pfad.read_text().strip() if pfad.exists() else None
+
+    def sync(self):
+        self.sync_stand.append((len(self.loaded), self.laden_merker()))
 
     def lokal_gesund(self, version):
         self.lokal_aufrufe += 1
@@ -249,6 +258,7 @@ class World:
 
     def docker_load(self, pfad):
         self.events.append(("docker_load", pfad.name))
+        self.merker_beim_laden.append(self.laden_merker())
         assert pfad.is_file()
         self.loaded.append((pfad.name, pfad.read_bytes()))
         if self.load_error:
@@ -2236,7 +2246,8 @@ def test_the_health_deadline_follows_the_monotonic_clock_not_the_wall_clock(tmp_
                             fetch_datei=world.fetch_datei, docker_load=world.docker_load,
                             roots_text=world.roots, uhr=lambda: world.now, state_path=world.state_path, version="0.2.0",
                             health=lambda version: False, sleep=sleep, health_seconds=30,  # Standard-Uhr
-                            startauswahl=world.sa, lokal_health=lambda version: False)
+                            startauswahl=world.sa, lokal_health=lambda version: False,
+                            sync=world.sync, boot_id=lambda: "boot-1")
     assert short.run_once() == "zurueckgerollt"
     assert waits == [10, 10, 10] and monotonic[0] == 30.0
 
@@ -3011,6 +3022,49 @@ def test_docker_load_scheitert_vorlaeufig_und_das_archiv_bleibt_fuer_den_naechst
     assert world.updater.run_once() == "aktualisiert"
     assert len(world.archive_fetches) == 1 and len(world.loaded) == 2  # kein zweiter Abruf, zweiter Ladeversuch
     assert list(_archiv_ordner(world).iterdir()) == []
+
+
+def test_laden_steht_unter_dem_offen_merker_und_sync_kommt_vor_dessen_loeschen(tmp_path):
+    """Ein Stromabbruch im Laden hinterlaesst halb entpackte Schichten: der Merker steht vor dem load, nach dem load
+    kommt der sync, erst danach faellt der Merker."""
+    world = World(tmp_path)
+    assert world.updater.run_once() == "aktualisiert"
+    assert world.merker_beim_laden == ["boot-1"]
+    assert world.sync_stand == [(1, "boot-1")]  # nach dem load, der Merker steht noch
+    assert world.laden_merker() is None
+
+
+def test_ein_scheiternder_load_laesst_den_offen_merker_stehen(tmp_path):
+    """Der Docker-Speicher kann nach einem abgebrochenen load halb beschrieben sein: der Merker bleibt, ohne sync."""
+    world = World(tmp_path)
+    world.load_error = "Frist ueberschritten"
+    assert world.updater.run_once() == "vorlaeufig"
+    assert world.laden_merker() == "boot-1" and world.sync_stand == []
+    world.load_error = None
+    assert world.updater.run_once() == "aktualisiert"
+    assert world.laden_merker() is None
+
+
+def test_ohne_schreibbaren_offen_merker_wird_nicht_geladen(tmp_path):
+    """Ein Laden ohne gesicherten Merker liesse einen Schnitt unbemerkt: nicht laden, vorlaeufig."""
+    world = World(tmp_path)
+    (tmp_path / "host").write_text("Datei statt Ordner")  # der Merker laesst sich nicht anlegen
+    assert world.updater.run_once() == "vorlaeufig"
+    assert world.loaded == [] and world.state().rejected == []
+
+
+def test_ein_schon_geladenes_image_braucht_weder_load_noch_merker(tmp_path):
+    world = World(tmp_path)
+    world.compose.images.add(IMAGE)
+    assert world.updater.run_once() == "aktualisiert"
+    assert world.loaded == [] and world.sync_stand == [] and world.laden_merker() is None
+
+
+def test_ein_archiv_ohne_das_image_nimmt_den_merker_nach_dem_sync_weg(tmp_path):
+    world = World(tmp_path)
+    world.load_adds_image = False
+    assert world.updater.run_once() == "abgelehnt"
+    assert world.sync_stand == [(1, "boot-1")] and world.laden_merker() is None
 
 
 def test_ein_liegengebliebenes_archiv_mit_falscher_pruefsumme_wird_neu_geholt(tmp_path):

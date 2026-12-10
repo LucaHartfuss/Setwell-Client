@@ -610,6 +610,10 @@ def _hash_file(path: Path):
     return digest
 
 
+def _boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
 def _file_sha256(path: Path) -> str:
     return _hash_file(path).hexdigest()
 
@@ -838,7 +842,9 @@ class Updater:
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, allow_http: bool = False,
                  health_seconds: float = HEALTH_SECONDS, path_exists: Callable[[str], bool] = os.path.exists,
-                 startauswahl: Startauswahl, lokal_health: Callable[[str], bool]) -> None:
+                 startauswahl: Startauswahl, lokal_health: Callable[[str], bool],
+                 sync: Callable[[], None] = os.sync, boot_id: Callable[[], str] = _boot_id) -> None:
+        self._sync, self._boot_id = sync, boot_id
         self._kanal, self._store, self._compose, self._fetch = kanal, store, compose, fetch
         self._startauswahl, self._lokal_health = startauswahl, lokal_health
         self._unlesbar_gemeldet = False
@@ -1195,7 +1201,14 @@ class Updater:
             pfad.unlink()  # ein Rest, der nicht zum jetzigen Angebot gehoert
         if not pfad.is_file():
             self._hole_archiv(urllib.parse.urljoin(paket.basis_url, archiv.datei), archiv, pfad)
-        self._docker_load(pfad)
+        offen = self._store.root / "host" / "laden-offen"
+        try:  # vor dem load gesichert (fsync der Datei und des Ordners): ein Schnitt hinterlaesst ihn dem naechsten Boot
+            dateien.schreiben_text(offen, self._boot_id() + "\n", modus=dateien.LESBAR)
+        except OSError as error:  # ohne Merker nicht laden: ein Schnitt bliebe unbemerkt
+            raise bundles.LoadError(f"{pfad.name}: Merker laden-offen nicht schreibbar ({type(error).__name__})") from None
+        self._docker_load(pfad)  # ein Fehler laesst den Merker stehen: der Speicher kann halb beschrieben sein
+        self._sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
+        offen.unlink(missing_ok=True)
         if not self._compose.has_image(archiv.ref):
             pfad.unlink(missing_ok=True)
             raise _Refused(MANIFEST_UNGUELTIG, f"Image {archiv.ref} fehlt nach dem Laden des Archivs")
