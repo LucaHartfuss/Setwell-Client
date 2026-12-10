@@ -344,6 +344,8 @@ def _erkennung(ctx: Kontext, payload: dict) -> Outcome:
     try:
         driver = _driver(ctx, treiber, parameter)
     except ValueError:  # Parameterpruefung des Treibers (Adresse: nur privates IPv4); nie mit dem Wert, kein Verbindungsversuch
+        if "adresse" not in parameter:
+            raise
         raise InvalidPayload("adresse", "ungueltig") from None
     return _im_hintergrund(ctx, "inventory", lambda: Done({}, inventur=driver.erkennung()), frist_s=ERKENNUNG_SECONDS)
 

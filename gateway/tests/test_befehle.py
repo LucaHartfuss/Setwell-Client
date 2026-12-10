@@ -444,6 +444,16 @@ def test_erkennung_ohne_adresse_baut_den_treiber_wie_bisher_ohne_parameter(ctx, 
     assert isinstance(outcome, Done) and gebaut == [{}]
 
 
+def test_ein_wertfehler_des_treibers_ohne_adresse_im_filter_wird_nicht_als_adressfehler_gemeldet(ctx, monkeypatch):
+    """Ohne Adresse im Filter ist ein ValueError der Treiberanlage kein Adressfehler: er wird nicht umgedeutet."""
+    def kaputt(*args, **kwargs):
+        raise ValueError("anderer Parameter")
+
+    monkeypatch.setattr(befehle.registry, "create", kaputt)
+    with pytest.raises(ValueError, match="anderer Parameter"):
+        befehle.inventory(ctx, {"stunden": 0, "filter": {"treiber": "weishaupt_modbus"}})
+
+
 @pytest.mark.parametrize("adresse", ["8.8.8.8", "wp.local", "172.30.1.2", "192.168.1.20:502", "::1", "", None, 5,
                                      ["10.0.0.1"]])
 def test_erkennung_mit_unzulaessiger_adresse_ist_ungueltig_ohne_leseaufruf_und_ohne_wert(register, monkeypatch, caplog,
