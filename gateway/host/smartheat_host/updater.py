@@ -945,6 +945,11 @@ class Updater:
                 logger.warning("Unterbrochenes Update auf %s wartet: Geraet fehlt (%s)", version, ", ".join(missing))
                 return
         logger.warning("Unterbrochenes Update auf %s gefunden, starte es erneut und pruefe Gesundheit", version)
+        # Echte Wiederaufnahme: der Auftrag ist wieder jung (der Waechter pausiert nur fuer einen jungen Auftrag), gespeichert
+        # vor `up`, damit er die neue Kennung waehrend des Starts sieht. Ein liegengebliebener Auftrag (Geraet fehlt,
+        # Rueckweg, unlesbar) behaelt sein altes `since`.
+        progress["since"] = time.time()
+        state.save(self._state_path)
         try:
             self._compose.up(version)
         except bundles.ComposeError as error:

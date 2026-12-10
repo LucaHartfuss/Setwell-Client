@@ -9,16 +9,21 @@ neu, die Uhr ist `time.monotonic` (kein Sprung durch NTP).
 
 Pausiert (kein Neustart, die Folge beginnt neu), solange der Updater die Container selbst umstellt oder das System wechselt
 (`updater/state.json`: `in_progress` oder `system.phase` in installiere, installiert, probestart); ein `in_progress`
-haelt nur 2 Stunden an, gemessen mit `time.monotonic` ab der ersten Beobachtung dieses Auftrags (Kennung: `version` und
-`since`) in diesem Waechter-Prozess, nicht an der Wanduhr: ein liegengebliebener Eintrag soll eine haengende Laufzeit nicht
-fuer immer vor dem Neustart schuetzen, ein Stromausfall aber keinen frisch wiederaufgenommenen Auftrag alt wirken lassen.
-Folge: je Prozessstart (Boot) pausiert ein liegengebliebener Eintrag hoechstens 2 Stunden. Ebenso pausiert, solange ein
+haelt nur 2 Stunden an. Die Pause endet, sobald eines von beiden gilt: der Auftrag (Kennung: `version` und `since`) wird in
+diesem Waechter-Prozess seit 2 Stunden beobachtet (`time.monotonic`, kein Sprung durch NTP), oder die Wanduhr belegt, dass
+`since` 2 Stunden zurueckliegt. Die Wanduhr zaehlt nur, wenn sie plausibel ist (`updater.zeit_aus_status`: Hoststatus
+synchron und frisch) und `since` eine endliche Zahl nicht in ihrer Zukunft ist; sonst zaehlt nur der monotone Zaehler. Ein
+liegengebliebener Eintrag (der Updater nimmt ihn nach dem Boot nicht auf, z. B. weil ein Geraet fehlt) haelt den Waechter
+so auch nach einem Boot nicht erneut an; ein wirklich wiederaufgenommener Auftrag setzt `since` neu und ist jung. Ebenso pausiert, solange ein
 anderer die Compose-Sperre (`updater/compose.lock`) haelt. Der Neustart nimmt die Sperre ohne zu
 warten: ein `up` des Updaters oder des Erststarts und ein `restart` ueberlappen nie, und ein gerade aktualisierter Container
 wird nicht nachtraeglich noch einmal neu gestartet."""
 import logging
+import math
 import os
 import time
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from smartheat_host import bundles, updater
@@ -31,7 +36,8 @@ NEUSTARTS_JE_STUNDE = 3
 STUNDE_SEKUNDEN = 3600
 DIENST = "runtime"
 PAUSE_PHASEN = ("installiere", "installiert", "probestart")
-AUFTRAG_ALTER_MAX_SEKUNDEN = 2 * 3600  # ein Container-Auftrag haelt den Waechter nur so lange an (monoton, ab erster Beobachtung)
+AUFTRAG_ALTER_MAX_SEKUNDEN = 2 * 3600  # ein Container-Auftrag haelt den Waechter nur so lange an (monoton ab erster Beobachtung
+# oder laut plausibler Wanduhr ab `since`, je nachdem, was zuerst gilt)
 
 
 def pruefe(health: dict[str, str], zustand: dict, jetzt: float, pausiert: bool) -> tuple[str, dict]:
@@ -59,28 +65,48 @@ def systemwechsel(state: updater.State) -> bool:
     return state.system is not None and state.system["phase"] in PAUSE_PHASEN
 
 
-def auftrag_beobachten(state: updater.State, beobachtet: dict | None, jetzt: float) -> tuple[bool, dict | None]:
-    """Gilt der Container-Auftrag noch? (Pause-Ja/Nein, neuer Beobachtungseintrag.) Gemessen wird monoton ab der ersten
-    Beobachtung des Auftrags in diesem Waechter-Prozess, nicht an `since` (Wanduhr des Updaters): ein Stromausfall oder ein
-    Uhrsprung, NaN oder ein fehlendes `since` aendern nichts. Der Eintrag `{"kennung", "seit"}` traegt die Kennung des
-    Auftrags (`version`, `since`) und `jetzt` der ersten Beobachtung; eine neue Kennung misst neu, ohne Auftrag entfaellt er.
-    Ein Eintrag, der die Altersgrenze erreicht hat, ist liegengeblieben (der Updater raeumt ihn sonst binnen Minuten ab)
-    und haelt den Waechter nicht mehr an. Folge: je Prozessstart (Boot) pausiert ein liegengebliebener Eintrag hoechstens
-    2 Stunden."""
+def wanduhr_aus_status(root: Path) -> datetime | None:
+    """Die plausible Wanduhr des Geraets (`updater.zeit_aus_status` auf `host/status.json`) oder None."""
+    return updater.zeit_aus_status(root / "host" / "status.json")
+
+
+def _since_belegt_alter(since, wanduhr: datetime | None) -> bool:
+    """Belegt die plausible Wanduhr, dass `since` die Altersgrenze erreicht hat? Nur mit Uhr und einer endlichen Zahl (kein
+    bool, kein NaN oder inf), die nicht in der Zukunft der Uhr liegt."""
+    if wanduhr is None or isinstance(since, bool) or not isinstance(since, (int, float)) or not math.isfinite(since):
+        return False
+    alter = wanduhr.timestamp() - since
+    return alter >= AUFTRAG_ALTER_MAX_SEKUNDEN  # ein `since` in der Zukunft hat ein negatives Alter
+
+
+def auftrag_beobachten(state: updater.State, beobachtet: dict | None, jetzt: float,
+                       wanduhr: datetime | None = None) -> tuple[bool, dict | None]:
+    """Gilt der Container-Auftrag noch? (Pause-Ja/Nein, neuer Beobachtungseintrag.) Die Pause endet, sobald der Auftrag
+    monoton seit der Altersgrenze beobachtet wird (ab der ersten Beobachtung in diesem Waechter-Prozess) ODER die plausible
+    `wanduhr` (datetime oder None) belegt, dass `since` (Wanduhr des Updaters) so lange zurueckliegt; ohne plausible Uhr, bei
+    NaN, inf, bool, fehlendem oder zukuenftigem `since` zaehlt nur der monotone Zaehler. Der Eintrag `{"kennung", "seit"}`
+    traegt die Kennung des Auftrags (`version`, `since`) und `jetzt` der ersten Beobachtung; eine neue Kennung misst neu,
+    ohne Auftrag entfaellt er. Ein Eintrag, der die Altersgrenze erreicht hat, ist liegengeblieben (der Updater raeumt ihn
+    sonst binnen Minuten ab) und haelt den Waechter nicht mehr an."""
     if state.in_progress is None:
         return False, None
-    kennung = repr((state.in_progress.get("version"), state.in_progress.get("since")))
+    since = state.in_progress.get("since")
+    kennung = repr((state.in_progress.get("version"), since))
     if beobachtet is None or beobachtet.get("kennung") != kennung:
         beobachtet = {"kennung": kennung, "seit": jetzt}
-    return jetzt - beobachtet["seit"] < AUFTRAG_ALTER_MAX_SEKUNDEN, beobachtet
+    monoton_alt = jetzt - beobachtet["seit"] >= AUFTRAG_ALTER_MAX_SEKUNDEN
+    return not (monoton_alt or _since_belegt_alter(since, wanduhr)), beobachtet
 
 
-def pausiert(root: Path, beobachtet: dict | None, jetzt: float) -> tuple[bool, dict | None]:
+def pausiert(root: Path, beobachtet: dict | None, jetzt: float,
+             wanduhr: Callable[[Path], datetime | None] = wanduhr_aus_status) -> tuple[bool, dict | None]:
     """Stellt der Updater gerade um (Auftrag juenger als die Altersgrenze) oder wechselt das System? Liefert (pausiert, neuer
-    Beobachtungseintrag des Auftrags, siehe `auftrag_beobachten`); `jetzt` ist `time.monotonic()`. (Eine unlesbare
-    Zustandsdatei gilt als leer, siehe `updater.State.load`.)"""
+    Beobachtungseintrag des Auftrags, siehe `auftrag_beobachten`); `jetzt` ist `time.monotonic()`, `wanduhr` die Quelle der
+    plausiblen Uhr (Standard: Hoststatus; gefragt nur bei offenem Auftrag). (Eine unlesbare Zustandsdatei gilt als leer, siehe
+    `updater.State.load`.)"""
     state = updater.State.load(root / "updater" / "state.json")
-    offen, beobachtet = auftrag_beobachten(state, beobachtet, jetzt)
+    uhr = wanduhr(root) if state.in_progress is not None else None
+    offen, beobachtet = auftrag_beobachten(state, beobachtet, jetzt, uhr)
     return offen or systemwechsel(state), beobachtet
 
 
@@ -90,12 +116,14 @@ def _mit_beobachtung(neu: dict, beobachtet: dict | None) -> dict:
     return neu
 
 
-def schritt(root: Path, compose, zustand: dict, jetzt: float) -> dict:
+def schritt(root: Path, compose, zustand: dict, jetzt: float,
+            wanduhr: Callable[[Path], datetime | None] = wanduhr_aus_status) -> dict:
     """Ein Takt: Zustandsdatei lesen, Health fragen, pruefen, bei `neustart` unter der Compose-Sperre neu starten.
     `compose` ist der `bundles.ComposeRunner` (in Tests eine Attrappe mit `sperre`, `health`, `restart`). Der prozesslokale
-    `zustand` traegt unter `auftrag` die Beobachtung des Container-Auftrags (siehe `auftrag_beobachten`)."""
+    `zustand` traegt unter `auftrag` die Beobachtung des Container-Auftrags (siehe `auftrag_beobachten`); `wanduhr` ist die
+    Quelle der plausiblen Uhr (siehe `pausiert`), auch beim zweiten Lesen unter der Sperre."""
     state = updater.State.load(root / "updater" / "state.json")
-    pause, beobachtet = pausiert(root, zustand.get("auftrag"), jetzt)
+    pause, beobachtet = pausiert(root, zustand.get("auftrag"), jetzt, wanduhr)
     if pause or state.current is None:
         return _mit_beobachtung(pruefe({}, zustand, jetzt, True)[1], beobachtet)
     aktion, neu = pruefe(compose.health(state.current), zustand, jetzt, False)
@@ -105,7 +133,7 @@ def schritt(root: Path, compose, zustand: dict, jetzt: float) -> dict:
         # Unter der Sperre noch einmal lesen: der Updater schreibt seinen Auftrag, bevor er `up` aufruft.
         if not frei:
             return _mit_beobachtung(pruefe({}, zustand, jetzt, True)[1], beobachtet)
-        pause, beobachtet = pausiert(root, beobachtet, jetzt)
+        pause, beobachtet = pausiert(root, beobachtet, jetzt, wanduhr)
         if pause:
             return _mit_beobachtung(pruefe({}, zustand, jetzt, True)[1], beobachtet)
         logger.warning("Laufzeit %s ist ungesund: Neustart von %s", state.current, DIENST)

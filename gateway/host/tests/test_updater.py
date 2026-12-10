@@ -812,6 +812,39 @@ def test_recover_restarts_the_new_bundle_before_trusting_health(tmp_path):
     assert world.compose.calls[0] == ("up", "0.3.0")
 
 
+def test_recover_setzt_since_bei_echter_wiederaufnahme_neu_und_speichert_vor_up(tmp_path):
+    """Der Waechter pausiert nur fuer einen jungen Auftrag: nimmt der Updater ein altes Update wirklich wieder auf, beginnt
+    `since` neu, und zwar gespeichert, bevor `up` laeuft (sonst saehe der Waechter waehrenddessen den alten Auftrag)."""
+    world = World(tmp_path)
+    _interrupted(world)  # since = 0.0
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress["since"]) if version == "0.3.0" else None
+    vorher = time.time()
+    world.updater.recover()
+    assert len(gesehen) == 1 and gesehen[0] >= vorher
+
+
+def test_recover_laesst_since_beim_fehlenden_geraet_unveraendert(tmp_path):
+    """Ein liegengebliebener Auftrag (Geraet fehlt, nichts wird aufgenommen) bleibt alt: der Waechter pausiert dafuer nicht
+    nach jedem Boot erneut."""
+    stick = tmp_path / "zigbee"
+    world = World(tmp_path)
+    world.store.install("0.3.0", {"docker-compose.yml": _devices_compose(str(stick)), "mosquitto.conf": MOSQ})
+    updater.State(current="0.2.0", rejected_context=world.context,
+                  in_progress={"version": "0.3.0", "previous": "0.2.0", "since": 0.0}).save(world.state_path)
+    world.updater.recover()
+    assert world.state().in_progress["since"] == 0.0 and world.compose.calls == []
+
+
+def test_recover_laesst_since_beim_rueckweg_unveraendert(tmp_path):
+    world = World(tmp_path, fail_up={"0.2.0"})
+    _interrupted(world, rollback="ungesund")
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress["since"])
+    world.updater.recover()
+    assert gesehen == [0.0] and world.state().in_progress["since"] == 0.0
+
+
 def test_recover_rolls_back_when_the_restart_fails(tmp_path):
     world = World(tmp_path, fail_up={"0.3.0"})
     _interrupted(world)
