@@ -249,8 +249,9 @@ class GatewayDeviceHost(GeraetHostBasis):
     # --- DeviceHost ---
 
     def faehigkeiten(self) -> dict:
-        """Bei jedem hello und jeder Registrierung neu gerechnet; `programm` nur mit Zonendaten, Uhr-Port und je Kreis
-        einem Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
+        """Bei jedem hello und jeder Registrierung neu gerechnet, auch je Takt verglichen; eine Aenderung loest ein
+        neues hello aus (hoechstens 1 je 60 s). `programm` nur mit Zonendaten, Uhr-Port und je Kreis einem
+        Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
         wert = {"drivers": list(registry.driver_ids()), "zigbee": True, "updater": True, "testphase": True}
         if betriebsart.schreiben_gesperrt():
             wert["nur_lesen"] = True  # ohne Schreiben weder Kaelteschutz noch Programm

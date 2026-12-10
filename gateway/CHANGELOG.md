@@ -59,6 +59,8 @@
 - Die Frische-Warnung des Updaters (Manifest läuft bald ab oder lange kein neues Angebot) erreicht die Kunden: die
   Laufzeit liest `updates_veraltet.json` im Takt der Software-Brücke und meldet die orange Meldung nur an den Server
   (Portal), nicht auf der lokalen Seite; Stufe und Text kommen aus dem Katalog, eine fremde oder kaputte Datei zeigt nichts.
+- Die Fähigkeit `programm` meldet das Gateway nur mit bekanntem Soll-Thermostat (nicht mehr ohne Kreise), und eine
+  geänderte Fähigkeit (etwa durch eine neue Konfiguration) geht binnen einer Minute in einem neuen hello zum Server.
 - Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
 - Hotspot-Seite: Bleibt eine WLAN-Verbindung ohne verwertbare Antwort des Funks aus (typisch bei falschem Passwort, wenn
