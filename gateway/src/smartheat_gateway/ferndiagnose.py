@@ -17,6 +17,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from smartheat_core import dateien
 from smartheat_device import wire
 
 logger = logging.getLogger(__name__)
@@ -46,9 +47,11 @@ def _ganzzahl(wert: object) -> bool:
 
 
 class Ferndiagnose:
-    def __init__(self, host_dir: Path, *, boot_id: Callable[[], str | None] = boot_id_lesen) -> None:
+    def __init__(self, host_dir: Path, *, boot_id: Callable[[], str | None] = boot_id_lesen,
+                 merker: Path | None = None) -> None:
         self._host_dir = host_dir
         self._boot_id = boot_id
+        self._merker = merker  # im beschreibbaren, neustartfesten Datenordner der Laufzeit (nicht im Host-Ordner)
         self._gewarnt: set[tuple[str, str]] = set()  # (Datei, Fehlerart): je Paar einmal loggen (der Takt ruft jede Sekunde)
 
     def _warnen(self, datei: str, art: str) -> None:
@@ -75,7 +78,7 @@ class Ferndiagnose:
                 self._warnen(datei, "zu_gross")
                 return None
             inhalt = json.loads(roh)
-        except (OSError, ValueError) as fehler:  # UnicodeDecodeError und JSONDecodeError sind ValueError
+        except (OSError, ValueError, RecursionError) as fehler:  # (Unicode-/JSON-)DecodeError sind ValueError
             self._warnen(datei, type(fehler).__name__)
             return None
         finally:
@@ -116,6 +119,29 @@ class Ferndiagnose:
             return None
         return {"neustarts": min(start["neustarts"], wire.RECHNER_NEUSTARTS_MAX)}
 
+    def _gemerkt(self) -> str | None:
+        """boot_id aus dem Merker; fehlend, kaputt oder unlesbar gilt als nicht gesendet (lieber doppelt als nie)."""
+        if self._merker is None:
+            return None
+        try:
+            inhalt = json.loads(self._merker.read_text())
+        except (OSError, ValueError, RecursionError):
+            return None
+        boot = inhalt.get("boot") if isinstance(inhalt, dict) else None
+        return boot if isinstance(boot, str) else None
+
+    def startbericht_gesendet(self) -> None:
+        """Ein hello mit startbericht ging hinaus: die boot_id des Kernels im Merker festhalten (atomar), damit ein
+        Neustart nur der Laufzeit den Bericht nicht erneut sendet. Scheitert das, bleibt es bei Neusenden (einmal geloggt)."""
+        if self._merker is None:
+            return
+        try:
+            eigene = self._boot_id()
+            if eigene:
+                dateien.schreiben_json(self._merker, {"boot": eigene}, modus=dateien.PRIVAT)
+        except Exception as fehler:  # noqa: BLE001 - nachrangig: nur der Typ wird geloggt
+            self._warnen("startbericht_merker", type(fehler).__name__)
+
     def startbericht(self) -> dict | None:
         """hello.startbericht des laufenden Starts: Startgrund aus `diag-start.json`, wenn sie von diesem Boot ist."""
         start = self._lesen(START_DATEI)
@@ -128,6 +154,8 @@ class Ferndiagnose:
             return None
         boot = start.get("boot")
         if not eigene or not isinstance(boot, str) or boot != eigene:
+            return None
+        if self._gemerkt() == eigene:  # in diesem Kernel-Boot schon gesendet (auch von einer frueheren Laufzeit)
             return None
         grund = start.get("start_grund")
         return {"phasen": [], "start_grund": grund if isinstance(grund, str) and grund in wire.START_GRUENDE else UNBEKANNT}

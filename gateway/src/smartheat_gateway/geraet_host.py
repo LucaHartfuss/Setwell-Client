@@ -190,7 +190,7 @@ class GatewayDeviceHost(GeraetHostBasis):
                  boot_id: Callable[[], str | None] = ferndiagnose.boot_id_lesen) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
-        self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id)
+        self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id, merker=paths.startbericht_boot)
         #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
         self._neustart_weg = neustart if neustart is not None else self.neustart_anfordern
         #: `wall` ist die fachliche Zeit (Zeitstempel der Nachrichten und des Zustands, kann im Test versetzt sein);
@@ -290,6 +290,10 @@ class GatewayDeviceHost(GeraetHostBasis):
     def startbericht(self) -> dict | None:
         """Ferndiagnose hello.startbericht, nur wenn host/diag-start.json von diesem Boot ist."""
         return self._ferndiagnose.startbericht()
+
+    def startbericht_gesendet(self) -> None:
+        """Merkt die boot_id im Datenordner der Laufzeit (neustartfest); Einzelheiten: ferndiagnose."""
+        self._ferndiagnose.startbericht_gesendet()
 
     def register_felder(self) -> dict:
         """Das Gateway meldet im register die Seriennummer und den Hash des Uebernahme-Codes aus dem Werk

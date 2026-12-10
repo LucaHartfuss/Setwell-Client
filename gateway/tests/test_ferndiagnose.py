@@ -2,6 +2,8 @@
 `rechner`, `diagnose` und `startbericht` des Vertrags. Jeder Fehler (fehlende, kaputte, fremde, zu grosse Datei) laesst
 nur das Feld weg oder macht den Code `unbekannt`, nie eine Ausnahme."""
 import json
+import os
+import signal
 from pathlib import Path
 
 import pytest
@@ -77,17 +79,81 @@ def test_kaputte_dateien_sind_keine_angabe_und_kein_absturz(tmp_path, inhalt):
     assert fern.rechner() is None and fern.diagnose() is None and fern.startbericht() is None
 
 
-def test_ordner_statt_datei_und_unlesbare_datei_sind_keine_angabe(tmp_path):
+def test_ordner_statt_datei_ist_keine_angabe(tmp_path):
     fern, host = _lauf(tmp_path)
     (host / "diag-geraet.json").mkdir()
     (host / "diag-start.json").symlink_to(host / "gibt-es-nicht.json")
+    assert fern.diagnose() is None and fern.rechner() is None and fern.startbericht() is None
+
+
+def test_unlesbare_datei_ist_keine_angabe_eindeutig_auch_als_root(tmp_path, monkeypatch, caplog):
+    fern, host = _lauf(tmp_path)
     _schreiben(host, "wlan/diag-wlan.json", WLAN)
-    (host / "wlan" / "diag-wlan.json").chmod(0)
+    echt = os.open
+
+    def verweigert(pfad, *args, **kwargs):
+        if str(pfad).endswith("diag-wlan.json"):
+            raise PermissionError(13, "geheim")
+        return echt(pfad, *args, **kwargs)
+    monkeypatch.setattr(ferndiagnose.os, "open", verweigert)
+    assert fern.diagnose() is None
+    assert fern.diagnose() is None
+    assert len(caplog.records) == 1 and "geheim" not in caplog.text  # je Datei und Fehlerart einmal, ohne Text
+
+
+def test_ein_fifo_blockiert_nicht_und_ist_keine_angabe(tmp_path, caplog):
+    fern, host = _lauf(tmp_path)
+    os.mkfifo(host / "diag-geraet.json")
+    os.mkfifo(host / "diag-start.json")
+    _schreiben(host, "wlan/diag-wlan.json", WLAN)
+
+    def haengt(*_):
+        raise AssertionError("das Lesen eines FIFO blockiert")
+    alt = signal.signal(signal.SIGALRM, haengt)
+    signal.alarm(5)
     try:
-        assert fern.diagnose() in (None, WLAN)  # root liest trotz Rechten, sonst keine Angabe
+        assert fern.diagnose() == WLAN  # nur die gewoehnliche Datei zaehlt
         assert fern.rechner() is None and fern.startbericht() is None
+        fern.diagnose()
     finally:
-        (host / "wlan" / "diag-wlan.json").chmod(0o644)
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, alt)
+    assert len(caplog.records) == 2  # je FIFO einmal ("kein_file"), nicht je Aufruf
+
+
+def test_ein_symlink_auf_eine_vorhandene_datei_wird_nicht_gelesen(tmp_path, caplog):
+    fern, host = _lauf(tmp_path)
+    echt = host / "echt.json"
+    echt.write_text(json.dumps({"neustarts": 5, "start_grund": "strom", "boot": BOOT}))
+    (host / "diag-start.json").symlink_to(echt)
+    assert fern.rechner() is None and fern.startbericht() is None
+    fern.rechner()
+    assert len(caplog.records) == 1
+
+
+def test_fehlende_dateien_sind_still_keine_angabe(tmp_path, caplog):
+    fern, _ = _lauf(tmp_path)
+    for _ in range(2):
+        assert fern.rechner() is None and fern.diagnose() is None and fern.startbericht() is None
+    assert not caplog.records
+
+
+def test_zu_tief_verschachteltes_json_laesst_nur_diese_datei_weg(tmp_path, caplog, monkeypatch):
+    fern, host = _lauf(tmp_path)
+    echt = json.loads
+
+    def laden(roh, *args, **kwargs):  # der Parser wirft je nach Python-Version und Stapel RecursionError; hier erzwungen
+        if roh.startswith(b"[[["):
+            raise RecursionError("maximum recursion depth exceeded")
+        return echt(roh, *args, **kwargs)
+    monkeypatch.setattr(ferndiagnose.json, "loads", laden)
+    _schreiben(host, "diag-geraet.json", "[" * 4000 + "]" * 4000)  # unter MAX_BYTES
+    _schreiben(host, "wlan/diag-wlan.json", WLAN)
+    _schreiben(host, "diag-start.json", {"start_grund": "strom", "neustarts": 2, "boot": BOOT})
+    assert fern.diagnose() == WLAN and fern.rechner() == {"neustarts": 2}
+    assert fern.startbericht() == {"phasen": [], "start_grund": "strom"}
+    fern.diagnose()
+    assert len(caplog.records) == 1
 
 
 def test_neustarts_im_rechner_gesaettigt_und_nur_gueltige(tmp_path):
@@ -139,24 +205,45 @@ def test_ein_ausfall_einer_datei_trifft_nur_ihre_felder(tmp_path):
     assert fern.diagnose() == GERAET
 
 
-def test_die_groesse_bei_hoechstwerten_bleibt_unter_der_grenze(tmp_path):
+# Obergrenzen, die der Server je Baustein in der kompakten JSON-Form prueft (device_checks); sie stehen nicht in wire.py
+RECHNER_MAX_BYTES = 256
+DIAGNOSE_MAX_BYTES = 320
+STARTBERICHT_MAX_BYTES = 2048
+
+
+def _kompakt(wert) -> int:
+    return len(json.dumps(wert, sort_keys=True, separators=(",", ":")).encode())
+
+
+def test_die_groesse_je_baustein_bei_hoechstwerten_und_laengsten_echten_codes(tmp_path):
     fern, host = _lauf(tmp_path)
+    laengste = {feld: max(codes, key=len) for feld, codes in wire.DIAGNOSE_CODES.items()}
     _schreiben(host, "wlan/diag-wlan.json", {**{feld: 10 ** 9 for feld in wire.DIAGNOSE_ZAEHLER_MAX},
-                                              "wlan_grund": "x", "hotspot_grund": "y"})
-    _schreiben(host, "diag-geraet.json", GERAET)
-    _schreiben(host, "diag-start.json", {"start_grund": "waechter_hw", "neustarts": 10 ** 9, "boot": BOOT})
-    status = nachrichten.status(zustand=wire.ZUSTAENDE[0], runtime_status={}, kreise=[{"kreis": 1, "raum": None}],
-                                ts="2027-01-15T07:00:00+00:00", rechner_werte=fern.rechner(), diagnose_werte=fern.diagnose())
-    assert len(json.dumps(status)) <= wire.MAX_MESSAGE_BYTES
+                                              "wlan_grund": laengste["wlan_grund"], "hotspot_grund": laengste["hotspot_grund"]})
+    _schreiben(host, "diag-geraet.json", {feld: laengste[feld] for feld in ferndiagnose.CODES_GERAET})
+    laengster_grund = max(wire.START_GRUENDE, key=len)
+    _schreiben(host, "diag-start.json", {"start_grund": laengster_grund, "neustarts": 10 ** 9, "boot": BOOT})
+    rechner, diagnose, bericht = fern.rechner(), fern.diagnose(), fern.startbericht()
+    assert rechner == {"neustarts": wire.RECHNER_NEUSTARTS_MAX} and _kompakt(rechner) <= RECHNER_MAX_BYTES
+    erwartet = {**wire.DIAGNOSE_ZAEHLER_MAX, **laengste}
+    del erwartet["laufzeit_starts"]  # den Zaehler liefert erst die Laufzeit selbst
+    assert diagnose == erwartet and _kompakt(diagnose) <= DIAGNOSE_MAX_BYTES
+    assert _kompakt({**erwartet, "laufzeit_starts": 10_000}) <= DIAGNOSE_MAX_BYTES  # und mit ihm passt es auch
+    assert bericht == {"phasen": [], "start_grund": laengster_grund}
+    voll = {**bericht, "phasen": [{"phase": p, "dauer_s": wire.PHASE_DAUER_S[1]} for p in wire.STARTPHASEN],
+            "heilung": {"stufe": wire.HEILUNG_STUFEN[1], "at": 2 ** 40}}  # spaeter hinzukommende Felder passen auch
+    assert nachrichten.startbericht(voll) == voll and _kompakt(voll) <= STARTBERICHT_MAX_BYTES
+    assert _kompakt(bericht) <= STARTBERICHT_MAX_BYTES
 
 
-def test_nichts_loggt_werte_der_dateien(tmp_path, caplog):
+def test_nichts_loggt_werte_der_dateien_und_je_datei_und_fehlerart_einmal(tmp_path, caplog):
     fern, host = _lauf(tmp_path)
     _schreiben(host, "wlan/diag-wlan.json", {"wlan_grund": "geheime SSID", "wlan_versuche": "geheim"})
     _schreiben(host, "diag-geraet.json", "{geheim")
     fern.diagnose()
     fern.diagnose()
     assert "geheim" not in caplog.text
+    assert len(caplog.records) == 1  # nur die kaputte Datei, einmal ueber zwei Aufrufe
 
 
 def test_der_gateway_host_reicht_die_rueckrufe_durch(tmp_path, clock):
@@ -174,3 +261,75 @@ def test_der_gateway_host_reicht_die_rueckrufe_durch(tmp_path, clock):
 def test_die_eigene_boot_id_kommt_aus_dem_kernel():
     boot = ferndiagnose.boot_id_lesen()
     assert boot is None or (isinstance(boot, str) and boot.strip() == boot and boot)
+
+
+# --- der Merker: der Startbericht geht je Kernel-Boot nur einmal hinaus, auch ueber Neustarts der Laufzeit ---
+
+def _mit_merker(tmp_path, boot=BOOT) -> tuple[Ferndiagnose, Path]:
+    merker = tmp_path / "data" / "startbericht_boot.json"
+    _schreiben(tmp_path / "host", "diag-start.json", {"start_grund": "strom", "neustarts": 1, "boot": BOOT})
+    return Ferndiagnose(tmp_path / "host", boot_id=lambda: boot, merker=merker), merker
+
+
+def test_nach_dem_senden_gibt_es_im_selben_boot_keinen_startbericht_mehr(tmp_path):
+    fern, merker = _mit_merker(tmp_path)
+    assert fern.startbericht() == {"phasen": [], "start_grund": "strom"}
+    assert fern.startbericht() == {"phasen": [], "start_grund": "strom"}  # ohne Meldung des Geraets bleibt er offen
+    fern.startbericht_gesendet()
+    assert json.loads(merker.read_text()) == {"boot": BOOT}
+    assert fern.startbericht() is None
+    neuer_start, _ = _mit_merker(tmp_path)  # Neustart der Laufzeit: neue Instanz, derselbe Boot
+    assert neuer_start.startbericht() is None and neuer_start.rechner() == {"neustarts": 1}
+
+
+def test_ein_neuer_kernel_boot_sendet_wieder(tmp_path):
+    fern, merker = _mit_merker(tmp_path)
+    fern.startbericht_gesendet()
+    anderer = "11111111-2222-4333-8444-555555555555"
+    _schreiben(tmp_path / "host", "diag-start.json", {"start_grund": "update", "neustarts": 2, "boot": anderer})
+    neu = Ferndiagnose(tmp_path / "host", boot_id=lambda: anderer, merker=merker)
+    assert neu.startbericht() == {"phasen": [], "start_grund": "update"}
+    neu.startbericht_gesendet()
+    assert json.loads(merker.read_text()) == {"boot": anderer} and neu.startbericht() is None
+
+
+@pytest.mark.parametrize("inhalt", ["", "{kaputt", "[1]", "null", '{"boot": 5}', '{"boot": "anderer"}', "{}"])
+def test_ein_kaputter_oder_fremder_merker_gilt_als_nicht_gesendet(tmp_path, inhalt):
+    fern, merker = _mit_merker(tmp_path)
+    merker.parent.mkdir(parents=True)
+    merker.write_text(inhalt)
+    assert fern.startbericht() == {"phasen": [], "start_grund": "strom"}
+
+
+def test_ohne_eigene_boot_id_wird_nichts_gemerkt(tmp_path):
+    fern, merker = _mit_merker(tmp_path, boot=None)
+    fern.startbericht_gesendet()
+    assert not merker.exists()
+
+
+def test_scheitert_das_schreiben_des_merkers_stoert_es_nicht_und_loggt_einmal_ohne_text(tmp_path, caplog):
+    fern, merker = _mit_merker(tmp_path)
+    merker.parent.write_text("ist eine Datei, kein Ordner geheim")
+    fern.startbericht_gesendet()
+    fern.startbericht_gesendet()
+    assert fern.startbericht() == {"phasen": [], "start_grund": "strom"}  # bleibt offen: eher doppelt als nie
+    assert len(caplog.records) == 1 and "geheim" not in caplog.text
+
+
+def test_ohne_merker_pfad_ist_gesendet_ein_nichts(tmp_path):
+    fern, _ = _lauf(tmp_path)
+    fern.startbericht_gesendet()
+
+
+def test_der_gateway_host_merkt_den_startbericht_im_datenordner(tmp_path, clock):
+    host_dir, daten = tmp_path / "host", tmp_path / "data"
+    _schreiben(host_dir, "diag-start.json", {"start_grund": "geordnet", "neustarts": 4, "boot": BOOT})
+
+    def neuer_host():
+        return geraet_host.GatewayDeviceHost(Paths(daten), ZigbeeMirror(FakeBus(), clock), host_dir=host_dir,
+                                             clock=clock, boot_id=lambda: BOOT)
+    host = neuer_host()
+    assert host.startbericht() == {"phasen": [], "start_grund": "geordnet"}
+    host.startbericht_gesendet()
+    assert neuer_host().startbericht() is None  # Neustart der Laufzeit im selben Boot
+    assert not (host_dir / "startbericht_boot.json").exists()  # der Host-Ordner ist fuer die Laufzeit nur lesbar
