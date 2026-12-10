@@ -278,19 +278,23 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
             alter_merker.unlink(missing_ok=True)
     neue_merker = []
     zu_laden = [archive for archive in archives if not (root / "host" / "geladen" / archive.stem).exists()]
-    if zu_laden and not fremder_merker:
-        # Vor dem ersten load gesichert: ein Schnitt mitten im Laden hinterlaesst ihn dem naechsten Boot als Befund
-        dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
-        sync()
-    for archive in zu_laden:
-        merker = root / "host" / "geladen" / archive.stem
-        load(archive)
-        sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
-        dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
-        neue_merker.append(merker)
-        logger.info("Image geladen: %s", archive.name)
-    if zu_laden and not fremder_merker:
-        offen.unlink(missing_ok=True)  # erst nach dem sync des letzten load und nach allen Lade-Merkern
+    # Lade-Sperre vom Merker bis zu seinem Loeschen (der Updater laedt ausserhalb der Compose-Sperre und teilt den Merker);
+    # nie unter der Compose-Sperre: die nimmt erst `up` weiter unten
+    merker_gesetzt = bool(zu_laden) and not fremder_merker
+    with bundles.laden_sperre(root) if merker_gesetzt else contextlib.nullcontext():
+        if merker_gesetzt:
+            # Vor dem ersten load gesichert: ein Schnitt mitten im Laden hinterlaesst ihn dem naechsten Boot als Befund
+            dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
+            sync()
+        for archive in zu_laden:
+            merker = root / "host" / "geladen" / archive.stem
+            load(archive)
+            sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
+            dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
+            neue_merker.append(merker)
+            logger.info("Image geladen: %s", archive.name)
+        if merker_gesetzt:
+            offen.unlink(missing_ok=True)  # erst nach dem sync des letzten load und nach allen Lade-Merkern
     fehlen = [ref for ref in images if not compose.has_image(ref)]
     if fehlen:
         # Ein Archiv traegt kein Image unter seinem Namen: die Merker dieses Laufs gelten erst, wenn die Images da sind

@@ -379,6 +379,29 @@ COMPOSE_PROJECT = "smartheat"  # Projektname von install.sh (`docker compose -p 
 GATEWAY_ENV = Path("/opt/smartheat/gateway.env")
 
 
+def _sperrdatei_oeffnen(root: Path, name: str) -> int:
+    """Offene Sperrdatei `updater/<name>` (angelegt, ohne Inhalt, ohne Symlink); der Ordner wird bei Bedarf angelegt."""
+    (root / "updater").mkdir(parents=True, exist_ok=True)
+    # nur eine Sperrdatei ohne Inhalt, kein Datei-Schreiber im Sinne von dateien.schreiben (test_kein_dateischreiber)
+    return os.open(root / "updater" / name, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+@contextlib.contextmanager
+def laden_sperre(root: Path):
+    """Lade-Sperre (blockierender flock auf `updater/laden.lock`): Updater und Erststart halten sie vom Schreiben des Merkers
+    `host/laden-offen` bis zu seinem Loeschen (bei einem Fehler bis zum Ende des Ladens, der Merker bleibt stehen). So loescht
+    keiner den Merker, waehrend der andere noch laedt; ein Stromschnitt im Rest-Laden bliebe sonst unbemerkt. Das Laden
+    dauert Minuten, das Warten blockiert. Gegen Verklemmung wird die Lade-Sperre nie unter der Compose-Sperre genommen
+    (Updater: Laden vor dem Auftrag, Erststart: Laden vor `up`); wer beide braucht, nimmt erst die Lade-Sperre. flock endet
+    mit dem Prozess."""
+    fd = _sperrdatei_oeffnen(root, "laden.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 class ComposeRunner:
     """Compose-Aufrufe des Projekts. `up` laeuft unter einer Sperre (`sperre`, flock auf `updater/compose.lock`), die sich
     Updater und Erststart teilen: zwei `docker compose up` desselben Projekts mit verschiedenen Bundles duerfen sich nie
@@ -399,9 +422,7 @@ class ComposeRunner:
         if self._gehalten:
             yield True
             return
-        # nur eine Sperrdatei ohne Inhalt, kein Datei-Schreiber im Sinne von dateien.schreiben (test_kein_dateischreiber)
-        (self._root / "updater").mkdir(parents=True, exist_ok=True)
-        fd = os.open(self._root / "updater" / "compose.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fd = _sperrdatei_oeffnen(self._root, "compose.lock")
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | (0 if blockieren else fcntl.LOCK_NB))

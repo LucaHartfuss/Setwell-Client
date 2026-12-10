@@ -3,6 +3,7 @@ import base64
 import contextlib
 import dataclasses
 import errno
+import fcntl
 import hashlib
 import http.server
 import importlib
@@ -4819,3 +4820,48 @@ def test_ein_fehler_beim_schreiben_der_warnung_stoppt_den_durchlauf_nicht(tmp_pa
 
     world.api.updates_veraltet = kaputt
     assert world.updater.run_once() == "aktualisiert"
+
+
+def _lade_sperre_frei(root):
+    fd = os.open(root / "updater" / "laden.lock", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_der_updater_haelt_die_lade_sperre_vom_merker_bis_zu_dessen_loeschen(tmp_path):
+    world = World(tmp_path)
+    gehalten = []
+    laden = world.docker_load
+
+    def pruefe(pfad):
+        gehalten.append(not _lade_sperre_frei(tmp_path))
+        laden(pfad)
+    world.docker_load = pruefe
+    world.updater = world.rebuild()
+    assert world.updater.run_once() == "aktualisiert"
+    assert gehalten == [True] and _lade_sperre_frei(tmp_path) and world.laden_merker() is None
+
+
+def test_der_updater_wartet_mit_dem_laden_auf_den_erststart(tmp_path):
+    """Haelt der Erststart die Lade-Sperre (Merker steht), schreibt der Updater keinen Merker und laedt nicht, bis sie frei ist."""
+    world = World(tmp_path)
+    fertig, ergebnis = threading.Event(), []
+    with bundles.laden_sperre(tmp_path):
+        faden = threading.Thread(target=lambda: (ergebnis.append(world.updater.run_once()), fertig.set()), daemon=True)
+        faden.start()
+        assert not fertig.wait(0.5) and world.loaded == [] and world.laden_merker() is None
+    assert fertig.wait(10)
+    faden.join(5)
+    assert ergebnis == ["aktualisiert"] and len(world.loaded) == 1 and world.laden_merker() is None
+
+
+def test_die_lade_sperre_ist_nach_einem_scheiternden_load_frei(tmp_path):
+    world = World(tmp_path)
+    world.load_error = "Frist ueberschritten"
+    assert world.updater.run_once() == "vorlaeufig"
+    assert world.laden_merker() == "boot-1" and _lade_sperre_frei(tmp_path)

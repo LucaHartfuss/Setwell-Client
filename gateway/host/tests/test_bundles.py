@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -674,3 +675,22 @@ def test_the_bundle_fixture_of_the_installer_tests_is_a_bundle_the_device_accept
     for name, sha in manifest.files.items():
         assert hashlib.sha256((ordner / name).read_bytes()).hexdigest() == sha, name
     assert manifest.images["gateway"] == manifest.archiv.ref
+
+
+def test_die_lade_sperre_wartet_auf_den_halter_und_ist_nach_einem_fehler_frei(tmp_path):
+    """Updater und Erststart teilen den Merker `laden-offen`: wer die Lade-Sperre will, wartet, bis der Halter fertig ist; nach
+    einem Fehler im Halter ist sie wieder frei."""
+    frei = threading.Event()
+    with bundles.laden_sperre(tmp_path):
+        def anderer():
+            with bundles.laden_sperre(tmp_path):
+                frei.set()
+        faden = threading.Thread(target=anderer, daemon=True)
+        faden.start()
+        assert not frei.wait(0.3)  # der Halter haelt noch
+    assert frei.wait(5)
+    faden.join(5)
+    with pytest.raises(RuntimeError), bundles.laden_sperre(tmp_path):
+        raise RuntimeError("Laden gescheitert")
+    with bundles.laden_sperre(tmp_path):  # blockiert nicht: nach dem Fehler freigegeben
+        pass

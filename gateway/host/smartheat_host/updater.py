@@ -1221,13 +1221,15 @@ class Updater:
         if not pfad.is_file():
             self._hole_archiv(urllib.parse.urljoin(paket.basis_url, archiv.datei), archiv, pfad)
         offen = self._store.root / "host" / "laden-offen"
-        try:  # vor dem load gesichert (fsync der Datei und des Ordners): ein Schnitt hinterlaesst ihn dem naechsten Boot
-            dateien.schreiben_text(offen, self._boot_id() + "\n", modus=dateien.LESBAR)
-        except OSError as error:  # ohne Merker nicht laden: ein Schnitt bliebe unbemerkt
-            raise bundles.LoadError(f"{pfad.name}: Merker laden-offen nicht schreibbar ({type(error).__name__})") from None
-        self._docker_load(pfad)  # ein Fehler laesst den Merker stehen: der Speicher kann halb beschrieben sein
-        self._sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
-        offen.unlink(missing_ok=True)
+        # Lade-Sperre vom Merker bis zu seinem Loeschen: der Erststart laedt ausserhalb der Compose-Sperre und teilt den Merker
+        with bundles.laden_sperre(self._store.root):
+            try:  # vor dem load gesichert (fsync der Datei und des Ordners): ein Schnitt hinterlaesst ihn dem naechsten Boot
+                dateien.schreiben_text(offen, self._boot_id() + "\n", modus=dateien.LESBAR)
+            except OSError as error:  # ohne Merker nicht laden: ein Schnitt bliebe unbemerkt
+                raise bundles.LoadError(f"{pfad.name}: Merker laden-offen nicht schreibbar ({type(error).__name__})") from None
+            self._docker_load(pfad)  # ein Fehler laesst den Merker stehen: der Speicher kann halb beschrieben sein
+            self._sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
+            offen.unlink(missing_ok=True)
         if not self._compose.has_image(archiv.ref):
             pfad.unlink(missing_ok=True)
             raise _Refused(MANIFEST_UNGUELTIG, f"Image {archiv.ref} fehlt nach dem Laden des Archivs")
