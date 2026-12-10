@@ -5,3 +5,9 @@
 !heizungsbruecke/src/smartheat_runtime
 !heizungsbruecke/src/smartheat_device
 **/__pycache__
+**/*.pyc
+**/.env*
+**/*.db
+**/*.pem
+**/*.key
+!heizungsbruecke/src/smartheat_device/anker.pem
