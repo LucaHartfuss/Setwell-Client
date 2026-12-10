@@ -252,7 +252,8 @@ def test_store_installs_atomically_and_replaces(tmp_path):
 
 
 def _install_ereignisse(monkeypatch, tmp_path):
-    """Spion auf os.replace, shutil.rmtree und os.fsync: (Art, Name oder Ziel) in der Reihenfolge, dazu ob bundles/0.3.0 da war."""
+    """Spion auf os.replace, shutil.rmtree und os.fsync (Elternordner, tmp-Ordner): (Art, Name oder Ziel) in der
+    Reihenfolge, dazu ob bundles/0.3.0 da war."""
     ordner = tmp_path / "bundles"
     ereignisse = []
     replace, rmtree, fsync = os.replace, bundles.shutil.rmtree, os.fsync
@@ -275,6 +276,8 @@ def _install_ereignisse(monkeypatch, tmp_path):
             ziel = Path("?")
         if ziel == ordner:
             ereignisse.append(("fsync_ordner", da()))
+        elif ziel == ordner / ".tmp-0.3.0":  # die Eintraege des neuen Bundles, bevor es zum Ziel wird
+            ereignisse.append(("fsync_tmp", da()))
         return fsync(fd)
 
     monkeypatch.setattr(os, "replace", spy_replace)
@@ -290,7 +293,8 @@ def test_install_ersetzt_ohne_loeschfenster_und_sichert_den_ordner(tmp_path, mon
     store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"x"})
     ereignisse = _install_ereignisse(monkeypatch, tmp_path)
     store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"y"})
-    assert ereignisse == [("replace", "0.3.0", ".alt-0.3.0", True),
+    assert ereignisse == [("fsync_tmp", True),
+                          ("replace", "0.3.0", ".alt-0.3.0", True),
                           ("replace", ".tmp-0.3.0", "0.3.0", False),
                           ("fsync_ordner", True),
                           ("rmtree", ".alt-0.3.0", True)]
@@ -303,7 +307,7 @@ def test_erstinstallation_sichert_den_ordner_nach_dem_rename(tmp_path, monkeypat
     ereignisse = _install_ereignisse(monkeypatch, tmp_path)
     store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"x"})
     kopf = [e for e in ereignisse if e[0] != "rmtree"]
-    assert kopf == [("replace", ".tmp-0.3.0", "0.3.0", False), ("fsync_ordner", True)]
+    assert kopf == [("fsync_tmp", False), ("replace", ".tmp-0.3.0", "0.3.0", False), ("fsync_ordner", True)]
 
 
 def test_install_raeumt_reste_frueherer_abbrueche_auf(tmp_path):
