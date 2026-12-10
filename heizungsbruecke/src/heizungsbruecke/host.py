@@ -166,6 +166,10 @@ class HaHost:
     def ursprungswerte_server(self) -> dict:
         return self._geraet.ursprungswerte_server(self._konfiguration, self._leer_abmelden, self.kreis)
 
+    def lesebetrieb_moeglich(self, binding: object) -> bool:
+        """Im HA-Add-on gibt es keine Schreibsperre: nach dem Ende des Abos bleibt es beim Ruhezustand."""
+        return False
+
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und die Soll-Entity fuers Soll-Ende im Ruhezustand (nur lesend, wirft nie): None ohne
         gemerkten Wunsch, ohne Bindung oder wenn die Soll-Entity keine Climate-Entity (also nicht schreibbar) ist."""

@@ -89,11 +89,21 @@ def kritisch_aufheben(path: Path) -> None:
         clear(path)
 
 
-def mark_beendet(path: Path) -> None:
+def ohne_schreiben(path: Path) -> bool:
+    """Ob das Ende im Lesebetrieb gemerkt wurde, ohne dass die Laufzeit je an die Anlage geschrieben hat: ein Start ohne
+    Sperre geht dann in den Ruhezustand, ohne etwas zurueckzuschreiben. Nur ein ausdruecklich gespeichertes True gilt."""
+    return _lesen(path).get("ohne_schreiben") is True
+
+
+def mark_beendet(path: Path, *, ohne_schreiben: bool = False) -> None:
     """Merkt das Ende der Regelung dauerhaft, neben dem Beginn der Frist. Das Ende gilt ueber Neustarts hinweg, auch bei
-    unsicherer Uhr, bis das Abo wieder aktiv ist (`clear`). Wirft bei einem Schreibfehler."""
+    unsicherer Uhr, bis das Abo wieder aktiv ist (`clear`). `ohne_schreiben`: das Ende kam im Lesebetrieb und die Laufzeit
+    hat nie geschrieben (`ohne_schreiben()`); die Kennung steht nur in dieser Datei, nie im Dokument. Wirft bei einem
+    Schreibfehler."""
     inhalt = _lesen(path)
     inhalt["beendet"] = True
+    if ohne_schreiben:
+        inhalt["ohne_schreiben"] = True
     dateien.schreiben_json(path, inhalt, modus=dateien.PRIVAT)
 
 
