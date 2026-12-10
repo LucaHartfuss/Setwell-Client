@@ -166,6 +166,57 @@ def test_merker_desselben_boots_ist_kein_ausloeser(root, werkein):
     assert _host(root, "heilgrund") is None and _host(root, "laden-offen") is None
 
 
+def _im_faden(root, werkein, **kwargs):
+    """Erststart in einem Faden (Ergebnis in der Liste); der Aufrufer haelt die Lade-Sperre."""
+    ergebnis = []
+    faden = threading.Thread(target=lambda: ergebnis.append(_lauf(root, FakeCompose(), werkein, boot_id=lambda: "boot-neu", **kwargs)),
+                             daemon=True)
+    faden.start()
+    return faden, ergebnis
+
+
+def test_die_ausgeschoepfte_heilung_loescht_den_merker_unter_der_lade_sperre_und_nur_wenn_er_unveraendert_ist(root, werkein):
+    _z10(root)
+    _setze(root, "geladen/" + ARCHIV_B, "geladen")  # nichts zu laden: nur die Pruefung des Merkers
+    _setze(root, "speicherheilungen", "2")
+    with bundles.laden_sperre(root):  # der Updater schreibt gerade seinen Merker
+        faden, ergebnis = _im_faden(root, werkein)
+        faden.join(0.5)
+        assert faden.is_alive() and _host(root, "laden-offen") == "boot-alt"  # kein Loeschen ohne Sperre
+        _setze(root, "laden-offen", "boot-neu")  # der Updater ersetzt den alten Merker durch seinen eigenen
+    faden.join(5)
+    assert ergebnis == [0] and _host(root, "laden-offen") == "boot-neu"
+
+
+def test_die_ausgeschoepfte_heilung_loescht_einen_unveraenderten_merker_nach_der_lade_sperre(root, werkein):
+    _z10(root)
+    _setze(root, "geladen/" + ARCHIV_B, "geladen")
+    _setze(root, "speicherheilungen", "2")
+    with bundles.laden_sperre(root):
+        faden, ergebnis = _im_faden(root, werkein)
+        faden.join(0.5)
+        assert faden.is_alive() and _host(root, "laden-offen") == "boot-alt"
+    faden.join(5)
+    assert ergebnis == [0] and _host(root, "laden-offen") is None
+
+
+def test_ein_fremder_merker_laedt_unter_der_lade_sperre_und_bleibt_unberuehrt(root, werkein):
+    updater.State(current="0.3.0", in_progress={"version": "0.3.1"}).save(root / "updater" / "state.json")
+    _z10(root)  # Archiv B fehlt
+    stand, geladen = [], []
+
+    def laden(archiv):
+        stand.append(_lade_sperre_frei(root))
+        geladen.append(archiv)
+    with bundles.laden_sperre(root):  # der Updater laedt gerade
+        faden, ergebnis = _im_faden(root, werkein, load=laden)
+        faden.join(0.5)
+        assert faden.is_alive() and geladen == []
+    faden.join(5)
+    assert ergebnis == [0] and len(geladen) == 1 and stand == [False]
+    assert _host(root, "laden-offen") == "boot-alt" and _lade_sperre_frei(root)
+
+
 SYSTEM = {"version": "0.3.1", "phase": "installiere", "slot_alt": "A", "seit": None, "grund": None, "ablehnen": None}
 
 

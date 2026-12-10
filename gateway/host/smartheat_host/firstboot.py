@@ -260,7 +260,11 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
             logger.warning("laden-offen eines vorigen Boots, aber ein Updater-Auftrag ist offen: keine Heilung, Merker bleibt")
         elif _heilung_ausgeschoepft(root, boot):
             logger.error("FEHLER: Docker-Speicher verdaechtig, Heilung ausgeschoepft")
-            offen.unlink(missing_ok=True)  # sonst heilte jeder Folgeboot neu: `gestartet` setzt den Zaehler zurueck
+            # sonst heilte jeder Folgeboot neu: `gestartet` setzt den Zaehler zurueck. Unter der Lade-Sperre und nur, wenn der Merker
+            # noch der gelesene ist: ein Updater, der inzwischen seinen eigenen geschrieben hat, behaelt ihn
+            with bundles.laden_sperre(root):
+                if _lesen(offen) == alter_boot:
+                    offen.unlink(missing_ok=True)
         else:
             dateien.schreiben_text(root / "host" / "heilgrund", f"{boot} laden-offen {alter_boot}\n", modus=dateien.LESBAR)
             logger.error("laden-offen aus Boot %s: Docker-Speicher wird zurueckgesetzt (Exit %d)", alter_boot, EXIT_HEILEN)
@@ -279,9 +283,10 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
     neue_merker = []
     zu_laden = [archive for archive in archives if not (root / "host" / "geladen" / archive.stem).exists()]
     # Lade-Sperre vom Merker bis zu seinem Loeschen (der Updater laedt ausserhalb der Compose-Sperre und teilt den Merker);
-    # nie unter der Compose-Sperre: die nimmt erst `up` weiter unten
+    # nie unter der Compose-Sperre: die nimmt erst `up` weiter unten. Die Sperre gilt immer, wenn etwas zu laden ist; bei einem
+    # fremden Merker (Updater-Auftrag offen) schreibt und loescht dieser Schritt ihn nicht.
     merker_gesetzt = bool(zu_laden) and not fremder_merker
-    with bundles.laden_sperre(root) if merker_gesetzt else contextlib.nullcontext():
+    with bundles.laden_sperre(root) if zu_laden else contextlib.nullcontext():
         if merker_gesetzt:
             # Vor dem ersten load gesichert: ein Schnitt mitten im Laden hinterlaesst ihn dem naechsten Boot als Befund
             dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
