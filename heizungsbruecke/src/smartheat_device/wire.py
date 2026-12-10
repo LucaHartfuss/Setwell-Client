@@ -78,8 +78,10 @@ STATUS_FIELDS = ("schema", "zustand", "runtime_status", "kreise", "ts")
 STATUS_KREIS_FIELDS = ("kreis", "raum")  # ein Eintrag je Kreis der Konfiguration, Nummern aufsteigend und einmalig
 #: ursprungswerte: Hebel -> Wert vor dem ersten Schreiben; rechner: Zustand des Rechners (Datentraeger, Temperatur,
 #: Unterspannung seit Start, Neustarts, Stufe der Selbstheilung). Fehlt ein Feld, gibt es keine Angabe; passt `rechner` nicht
-#: zum Vertrag, verwirft der Server nur dieses Feld, die Nachricht gilt.
-STATUS_OPTIONAL = ("ursprungswerte", "rechner")
+#: zum Vertrag, verwirft der Server nur dieses Feld, die Nachricht gilt. diagnose: Zaehler und Codes zu Netz, Stick und Anzeige
+#: des Geraets (mindestens ein Feld, nur diese; wlan_grund fehlt ohne Fehlschlag, hotspot_grund ohne Oeffnung); passt sie nicht
+#: zum Vertrag, verwirft der Server nur dieses Feld.
+STATUS_OPTIONAL = ("ursprungswerte", "rechner", "diagnose")
 RECHNER_FIELDS = ("platz_frei_mib", "temperatur_c", "unterspannung", "neustarts", "leiter_stufe")  # mindestens ein Feld, nur diese; fehlt eines, gibt es dazu keine Angabe
 RECHNER_PLATZ_MIB_MAX = 16_777_216
 RECHNER_TEMPERATUR_C = (-40, 125)
@@ -96,7 +98,20 @@ ZUSTAENDE = (
     "startet", "nicht_uebernommen", "keine_verbindung", "wartet_auf_einrichtung", "regelt", "stoerung", "gesperrt",
     "update_noetig",
 )
-RAUM_FIELDS = ("ist", "soll", "soll_quelle", "ts")
+# diagnose (up/status): Zaehler mit Obergrenze (0 bis Wert) und Codes aus festen Listen; Reihenfolge der Felder wie hier
+DIAGNOSE_ZAEHLER_MAX = {
+    "laufzeit_starts": 10_000, "wlan_anstoesse": 10_000, "hotspot_oeffnungen": 10_000,
+    "wlan_versuche": 100_000, "wlan_fehlschlaege": 100_000,
+}
+DIAGNOSE_CODES = {
+    "netzweg": ("kabel", "wlan", "unbekannt"),
+    "stick": ("ok", "fehlt", "unbekannt"),
+    "led": (*ZUSTAENDE, "hotspot_offen", "laufzeit_fehlt", "unbekannt"),
+    "wlan_grund": ("passwort_falsch", "netz_fehlt", "keine_adresse", "funk_fehler", "haengt", "unbekannt"),
+    "hotspot_grund": ("einrichtung", "kein_profil", "netz_weg", "passwort_falsch", "netz_fehlt", "unbekannt"),
+}
+DIAGNOSE_FIELDS = (*DIAGNOSE_ZAEHLER_MAX, *DIAGNOSE_CODES)
+RAUM_FIELDS =("ist", "soll", "soll_quelle", "ts")
 NOTIFICATIONS_FIELDS = ("schema", "items")
 NOTIFICATION_FIELDS = ("key", "code", "params", "stufe", "offen", "ts")
 # kreis: Kreisnummer; quelle/roh: nur bei erzeuger.*, Hersteller und Roh-Code der Anlage (`[a-z0-9_]`, hoechstens 32)
