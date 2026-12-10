@@ -1,6 +1,7 @@
 """Dateien unter /data. Ein Schreiber je Datei: Geraetekern = device/ (Identitaet,
 Zertifikat, Dokumente, Befehle); Laufzeit = runtime/, agent_state.json (LED), inventur.json,
-aufraeumen.json, software_soll.json, updates_soll.json, software_quittung.json, secrets/drivers/ (Treiber-Anmeldungen); Host-Updater =
+aufraeumen.json, software_soll.json, updates_soll.json, software_quittung.json, startbericht_boot.json (Ferndiagnose: Boot-Kennung des gesendeten Startberichts), secrets/drivers/
+(Treiber-Anmeldungen); Host-Updater =
 software_meldungen.json, updates_veraltet.json; quota/ unter einem Lock je Pfad im Prozess."""
 import os
 from dataclasses import dataclass
