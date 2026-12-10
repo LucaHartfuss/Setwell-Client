@@ -328,6 +328,9 @@ class GeraetHostBasis:
         """Ferndiagnose (hello.startbericht): ohne eigene Quelle keine Angabe."""
         return None
 
+    def startbericht_gesendet(self) -> None:
+        """Ferndiagnose: ohne eigene Quelle nichts zu merken."""
+
     def entfernen_wahl(self) -> str | None:
         """"freigeben", solange die Abmelde-Markierung der aktuellen Anlage den Wunsch traegt, das Geraet aus dem Konto zu
         loesen und der Server ihn noch nicht bestaetigt hat; sonst None."""

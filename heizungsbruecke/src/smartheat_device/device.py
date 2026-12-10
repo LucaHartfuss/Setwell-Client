@@ -849,7 +849,9 @@ class Device:
         if self._publish("up/hello", hello) is None:
             return  # schon wieder getrennt: das naechste "verbunden" schickt hello
         self._hello_stand = {feld: hello[feld] for feld in nachrichten.HELLO_NUR_HA if feld in hello}
-        self._startbericht_offen = False
+        if "startbericht" in hello:
+            self._startbericht_offen = False
+            self._host_wert("startbericht_gesendet", self.host.startbericht_gesendet)  # nachrangig: scheitern loggt nur
         self._hello_offen = False
         self._bereit = True
         now = self._clock()

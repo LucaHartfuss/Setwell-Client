@@ -152,6 +152,11 @@ class DeviceHost(Protocol):
         sendet ihn nur im ersten hello eines Starts."""
         ...
 
+    def startbericht_gesendet(self) -> None:
+        """Ein hello mit startbericht ging hinaus (Publish angenommen): der Host merkt sich das neustartfest je Boot
+        des Rechners, damit ein Neustart nur der Laufzeit den Bericht nicht erneut sendet."""
+        ...
+
     def entfernen_wahl(self) -> str | None:
         """Wahl des Nutzers beim Entfernen, solange sie dem Server noch nicht zugestellt ist: "freigeben" (das Geraet
         verlaesst das Konto) oder None. Der Host liest sie aus der Abmelde-Markierung."""

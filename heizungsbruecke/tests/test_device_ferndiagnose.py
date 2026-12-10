@@ -49,6 +49,52 @@ def test_der_startbericht_geht_nur_im_ersten_hello_eines_starts(tmp_path):
     assert len(hellos) == 2 and "startbericht" in hellos[0] and "startbericht" not in hellos[1]
 
 
+def _neues_hello(world):
+    world.link.trennen()
+    world.device.schritt()
+    world.link.verbinden()
+    world.device.schritt()
+
+
+def test_fehlte_der_startbericht_im_ersten_hello_traegt_ihn_das_naechste(tmp_path):
+    world = World(tmp_path)
+    world.verbinden()  # Rueckruf liefert noch nichts (Datei noch nicht da)
+    assert "startbericht" not in world.link.of("up/hello")[-1] and world.host.startbericht_gesendet_aufrufe == 0
+    world.host.startbericht_wert = STARTBERICHT
+    _neues_hello(world)
+    hellos = world.link.of("up/hello")
+    assert hellos[-1]["startbericht"] == STARTBERICHT and world.host.startbericht_gesendet_aufrufe == 1
+    _neues_hello(world)
+    assert "startbericht" not in world.link.of("up/hello")[-1] and world.host.startbericht_gesendet_aufrufe == 1
+
+
+def test_scheitert_der_publish_des_ersten_hello_bleibt_der_startbericht_offen(tmp_path):
+    world = World(tmp_path)
+    world.host.startbericht_wert = STARTBERICHT
+    world.device.schritt()  # legt den Link an
+    echt = world.link.publish
+    world.link.publish = lambda name, payload: None if name == "up/hello" else echt(name, payload)
+    world.link.verbinden()
+    world.device.schritt()
+    assert not world.link.of("up/hello") and world.host.startbericht_gesendet_aufrufe == 0
+    world.link.publish = echt
+    world.device.schritt()  # der Takt versucht das hello erneut
+    assert world.link.of("up/hello")[-1]["startbericht"] == STARTBERICHT
+    assert world.host.startbericht_gesendet_aufrufe == 1
+
+
+def test_ein_werfender_rueckruf_startbericht_gesendet_stoert_nicht_und_loggt_einmal_ohne_wert(tmp_path, caplog):
+    world = World(tmp_path)
+    world.host.startbericht_wert = STARTBERICHT
+    world.host.startbericht_gesendet_fehler = RuntimeError("geheim")
+    world.verbinden()
+    assert world.link.of("up/hello")[-1]["startbericht"] == STARTBERICHT and world.link.of("up/status")
+    _neues_hello(world)
+    _neues_hello(world)
+    assert "geheim" not in caplog.text
+    assert sum("startbericht_gesendet" in r.getMessage() for r in caplog.records) == 1
+
+
 def test_aenderung_nur_an_rechner_oder_diagnose_loest_keinen_neuen_status_aus(tmp_path):
     world = World(tmp_path)
     world.host.rechner_wert, world.host.diagnose_wert = RECHNER, DIAGNOSE
@@ -88,6 +134,21 @@ def test_ein_wert_ausserhalb_des_vertrags_wird_nicht_gesendet_die_nachricht_gilt
     assert world.link.of("up/hello") and world.link.of("up/status")
     assert feld not in world.link.of("up/status")[-1] and feld not in world.link.of("up/hello")[-1]
     assert "geheim" not in caplog.text
+
+
+@pytest.mark.parametrize("feld, wert", [
+    ("rechner", {"neustarts": "geheim"}), ("diagnose", {"led": "geheim"}),
+    ("startbericht", {"phasen": [], "start_grund": "geheim"})])
+def test_ein_ungueltiger_wert_wird_je_feld_einmal_geloggt_und_nie_mit_dem_wert(tmp_path, caplog, feld, wert):
+    world = World(tmp_path)
+    setattr(world.host, f"{feld}_wert", wert)
+    world.verbinden()
+    for zaehler in range(3):
+        world.host.status = {"status": f"s{zaehler}"}
+        _status_nach_takt(world)
+    _neues_hello(world)
+    assert "geheim" not in caplog.text
+    assert sum(f"Ferndiagnose {feld}" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_das_geraet_laeuft_mit_kaputter_diagnose_weiter(tmp_path):
@@ -152,10 +213,43 @@ def test_bausteine_pruefen_die_felder_gegen_den_vertrag():
             nachrichten.startbericht(schlecht)
 
 
-def test_die_groesse_bleibt_bei_hoechstwerten_unter_der_nachrichtengrenze():
-    status = nachrichten.status(
-        zustand=wire.ZUSTAENDE[0], runtime_status={}, kreise=[{"kreis": 1, "raum": None}], ts="2027-01-15T07:00:00+00:00",
-        rechner_werte={"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX, "temperatur_c": 125, "unterspannung": True,
-                       "neustarts": wire.RECHNER_NEUSTARTS_MAX, "leiter_stufe": 4},
-        diagnose_werte={**wire.DIAGNOSE_ZAEHLER_MAX, **{feld: max(codes, key=len) for feld, codes in wire.DIAGNOSE_CODES.items()}})
+# Obergrenzen, die der Server je Baustein in der kompakten JSON-Form prueft (device_checks: RECHNER_MAX_BYTES,
+# DIAGNOSE_MAX_BYTES, STARTBERICHT_MAX_BYTES; sie stehen nicht im Vertragstext von wire.py)
+RECHNER_MAX_BYTES = 256
+DIAGNOSE_MAX_BYTES = 320
+STARTBERICHT_MAX_BYTES = 2048
+
+
+def _kompakt(wert) -> int:
+    """Bytes in der Form, in der der Server misst (sortierte Schluessel, kompakte Trenner)."""
+    return len(json.dumps(wert, sort_keys=True, separators=(",", ":")).encode())
+
+
+def test_rechner_bei_hoechstwerten_unter_der_grenze_des_servers():
+    voll = {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX, "temperatur_c": wire.RECHNER_TEMPERATUR_C[0],  # -40: das laengste
+            "unterspannung": False,  # "false" ist laenger als "true"
+            "neustarts": wire.RECHNER_NEUSTARTS_MAX, "leiter_stufe": wire.LEITER_STUFEN[1]}
+    assert tuple(voll) == wire.RECHNER_FIELDS and nachrichten.rechner(voll) == voll
+    assert _kompakt(voll) <= RECHNER_MAX_BYTES
+
+
+def test_diagnose_bei_hoechstwerten_und_laengsten_codes_unter_der_grenze_des_servers():
+    voll = {**wire.DIAGNOSE_ZAEHLER_MAX, **{feld: max(codes, key=len) for feld, codes in wire.DIAGNOSE_CODES.items()}}
+    assert tuple(voll) == wire.DIAGNOSE_FIELDS and nachrichten.diagnose(voll) == voll
+    assert _kompakt(voll) <= DIAGNOSE_MAX_BYTES
+
+
+def test_startbericht_mit_allen_phasen_heilung_und_laengstem_grund_unter_der_grenze_des_servers():
+    voll = {"phasen": [{"phase": phase, "dauer_s": wire.PHASE_DAUER_S[1]} for phase in wire.STARTPHASEN],
+            "heilung": {"stufe": wire.HEILUNG_STUFEN[1], "at": 2 ** 40}, "start_grund": max(wire.START_GRUENDE, key=len)}
+    assert nachrichten.startbericht(voll) == voll
+    assert _kompakt(voll) <= STARTBERICHT_MAX_BYTES
+
+
+def test_die_nachrichten_mit_den_bausteinen_bleiben_unter_der_nachrichtengrenze():
+    rechner = {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX, "temperatur_c": -40, "unterspannung": False,
+               "neustarts": wire.RECHNER_NEUSTARTS_MAX, "leiter_stufe": 4}
+    diagnose = {**wire.DIAGNOSE_ZAEHLER_MAX, **{feld: max(codes, key=len) for feld, codes in wire.DIAGNOSE_CODES.items()}}
+    status = nachrichten.status(zustand=wire.ZUSTAENDE[0], runtime_status={}, kreise=[{"kreis": 1, "raum": None}],
+                                ts="2027-01-15T07:00:00+00:00", rechner_werte=rechner, diagnose_werte=diagnose)
     assert len(json.dumps(status)) <= wire.MAX_MESSAGE_BYTES

@@ -103,6 +103,8 @@ class FakeHost:
         self.rechner_wert: dict | Exception | None = None  # Ferndiagnose: Rueckrufe rechner, diagnose, startbericht
         self.diagnose_wert: dict | Exception | None = None
         self.startbericht_wert: dict | Exception | None = None
+        self.startbericht_gesendet_aufrufe = 0  # Rueckruf nach dem Senden eines hello mit startbericht
+        self.startbericht_gesendet_fehler: Exception | None = None
         self.entfernen: str | None = None  # Wahl des Nutzers beim Entfernen ("freigeben" oder keine)
         self.entfernen_zugestellt = 0
         self.hello_werte: dict = {"auto_update": True, "integration_version": "1.2.0", "seriennummer": "SHG-0001"}
@@ -138,6 +140,11 @@ class FakeHost:
 
     def startbericht(self):
         return self._optional("startbericht")
+
+    def startbericht_gesendet(self):
+        self.startbericht_gesendet_aufrufe += 1
+        if self.startbericht_gesendet_fehler is not None:
+            raise self.startbericht_gesendet_fehler
 
     def entfernen_wahl(self):
         return self.entfernen
