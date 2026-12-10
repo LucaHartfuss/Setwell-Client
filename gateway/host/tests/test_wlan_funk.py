@@ -727,6 +727,81 @@ def test_profil_ersetzen_legt_das_profil_ohne_autoconnect_false_ab(funk, pfade):
     assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
 
 
+# --- Start nach Stromschnitt: Selbstheilung und aktiver Anstoss ---
+
+PROFIL_OHNE = f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
+KANDIDAT_PROFIL = PROFIL_OHNE + KANDIDAT_EINSTELLUNG
+
+
+def test_profile_heilen_schreibt_autoconnect_false_ohne_sicherung_neu_und_loggt_ohne_inhalt(funk, pfade, caplog):
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_text(KANDIDAT_PROFIL)
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert modus(profil(pfade)) == 0o600
+    assert "AutoConnect=false" in caplog.text
+    assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
+
+
+def test_profile_heilen_laesst_ein_profil_ohne_die_zeile_unberuehrt(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_text(PROFIL_OHNE)
+    vorher = os.stat(profil(pfade)).st_mtime_ns
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert os.stat(profil(pfade)).st_mtime_ns == vorher
+
+
+def test_profile_heilen_tut_mit_sicherung_nichts(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    sicherung(pfade).mkdir()
+    profil(pfade).write_text(KANDIDAT_PROFIL)  # ein Versuch laeuft: der Kandidat steht mit Absicht unter AutoConnect=false
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == KANDIDAT_PROFIL
+
+
+def test_profile_heilen_ohne_iwd_ordner_tut_nichts(funk):
+    funk.profile_heilen()
+
+
+def test_profile_heilen_behaelt_andere_einstellungen_und_heilt_hex_dateinamen(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    hexname = pfade["iwd_ordner"] / profil_dateiname("Café Netz")
+    hexname.write_text("[Security]\nPassphrase=x\n\n[Settings]\nAutoConnect = false\nAlwaysRandomizeAddress=true\n")
+    funk.profile_heilen()
+    assert hexname.read_text() == "[Security]\nPassphrase=x\n\n[Settings]\nAlwaysRandomizeAddress=true\n"
+
+
+def test_profile_heilen_heilt_auch_eine_datei_mit_crlf_zeilenenden(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_bytes(KANDIDAT_PROFIL.replace("\n", "\r\n").encode())
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+
+
+def test_profile_heilen_mit_unlesbarer_datei_wirft_oserror_und_heilt_die_uebrigen(funk, pfade, caplog):
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    (pfade["iwd_ordner"] / "Aaa.psk").mkdir()  # nicht lesbar als Datei (auch unter root)
+    profil(pfade).write_text(KANDIDAT_PROFIL)
+    with pytest.raises(OSError, match="Profile nicht geheilt"):
+        funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
+
+
+def test_iwd_neustarten_ruft_systemctl_restart(funk, laeufer):
+    funk.iwd_neustarten()
+    assert laeufer.aufrufe == [["systemctl", "restart", "iwd"]]
+
+
+def test_iwd_neustarten_wirft_oserror_mit_festem_text(funk, laeufer):
+    laeufer.antwort_setzen("systemctl", "restart", "iwd", rc=1)
+    with pytest.raises(OSError, match="systemctl"):
+        funk.iwd_neustarten()
+
+
 def test_verbinden_misserfolg_stellt_das_altprofil_her(funk, laeufer, pfade):
     pfade["iwd_ordner"].mkdir(parents=True)
     alt = pfade["iwd_ordner"] / "Altnetz.psk"

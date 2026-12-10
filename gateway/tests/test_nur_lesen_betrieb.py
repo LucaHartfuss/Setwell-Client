@@ -351,13 +351,36 @@ def test_pilot_with_an_active_subscription_reports_and_flags_the_frost_protectio
 
 def test_pilot_with_an_inactive_subscription_before_the_end_reports_the_frost_protection(world, gesperrt, schreibaufrufe):
     """Abo-Abfrage `inaktiv`: Notbetrieb bis zum Fristende, der lokale Check laeuft weiter; die Telemetrie schickt nur
-    Raumwerte, ohne Kennzeichen (die Meldung ist dann der einzige Hinweis an den Server)."""
+    Raumwerte, dazu das Kennzeichen `kaelteschutz` (wie im Lesebetrieb nach dem Ende)."""
     _einrichten(world, _pilot("inaktiv"))
     assert world.result.store.state.abo_inactive_since is not None
     _viertelstunden(world, 4, FROST)
     assert _kaelteschutz(world) == "frost"
     assert len(_kaelteschutz_meldungen(world)) == 1
-    assert world.link.of("telemetry") and set(_kennzeichen(world)) == {"fehlt"}
+    assert world.link.of("telemetry") and _kennzeichen(world)[-1] == "frost"
+    assert "fehlt" not in _kennzeichen(world)
+    assert "room_target" not in world.link.of("telemetry")[-1]  # nur Raumwerte, nicht das volle Paket
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+@pytest.mark.parametrize("zustand", ZUSTAENDE, ids=["in_betrieb", "ohne_feld", "testphase_ohne"])
+def test_a_restart_when_locked_within_the_grace_period_still_sends_the_telemetry(world, gesperrt, schreibaufrufe, zustand):
+    """Neustart unter Sperre, Abo inaktiv, vor dem Fristende: die MQTT-Verbindung steht, die Telemetrie schickt nur
+    Raumwerte und das Kennzeichen `kaelteschutz`; geschrieben und gesetzt wird nichts."""
+    _frist_beginnt_vor(world, tage=10)
+    dokument = _dokument(zustand)
+    dokument["kreise"][0]["abo"] = "inaktiv"
+    _einrichten(world, dokument)
+    world.start_runtime()  # der Neustart
+    world.connect()
+    rt = world.result
+    assert rt.store.state.abo_inactive_since is not None and not entitlement.ist_beendet(world.paths.entitlement(1))
+    assert rt.mqtt_client is not None
+    vorher = len(world.link.of("telemetry"))
+    _viertelstunden(world, 4, FROST)
+    neu = world.link.of("telemetry")[vorher:]
+    assert neu and neu[-1].get("kaelteschutz") == "frost"
+    assert "room_actual" in neu[-1] and "room_target" not in neu[-1]
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 
@@ -368,20 +391,18 @@ def test_pilot_with_an_inactive_subscription_reports_the_deviation_trigger_befor
     assert len(_kaelteschutz_meldungen(world)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="Luecke GA: nach dem Fristende (abo_finished, Ruhezustand) laeuft kein lokaler Check, "
-                   "also weder Kaelteschutz noch Meldung ohne Eingriff")
 def test_pilot_after_the_end_of_the_grace_period_still_reports_the_frost_protection(world, gesperrt, schreibaufrufe):
-    """Start nach dem Fristende (31 Tage inaktiv, Ende schon abgewickelt): die Runtime ist im Ruhezustand."""
+    """Start nach dem Fristende (31 Tage inaktiv): die Runtime liest und meldet im Lesebetrieb, schreibt nie."""
     _frist_beginnt_vor(world, tage=31)
     _einrichten(world, _pilot("inaktiv"))
-    assert world.result.reason == "abo_beendet"
+    assert world.result.lesebetrieb
+    assert entitlement.ist_beendet(world.paths.entitlement(1))
+    assert schreibaufrufe == []
     _viertelstunden(world, 8, FROST)
     assert len(_kaelteschutz_meldungen(world)) == 1
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 
-@pytest.mark.xfail(strict=True, reason="Luecke GA: im Ruhezustand nach dem Fristende sendet der Kreis keine Telemetrie "
-                   "(Kanal gestoppt), auch kein Kennzeichen kaelteschutz")
 def test_pilot_after_the_end_of_the_grace_period_flags_the_frost_protection_in_the_telemetry(world, gesperrt):
     _frist_beginnt_vor(world, tage=31)
     _einrichten(world, _pilot("inaktiv"))
@@ -390,8 +411,6 @@ def test_pilot_after_the_end_of_the_grace_period_flags_the_frost_protection_in_t
     assert _kennzeichen(world)[-1] == "frost"
 
 
-@pytest.mark.xfail(strict=True, reason="Luecke GA: nach dem Fristende im laufenden Betrieb gilt dasselbe wie nach einem "
-                   "Start danach (Ruhezustand ohne lokalen Check), ein spaeterer Frost bleibt ungemeldet")
 def test_pilot_when_the_grace_period_ends_while_running_still_reports_a_later_frost_protection(
         world, gesperrt, schreibaufrufe):
     """Die Frist laeuft waehrend des Betriebs ab (check_grace_end); danach kommt der Frost."""
@@ -400,23 +419,113 @@ def test_pilot_when_the_grace_period_ends_while_running_still_reports_a_later_fr
     assert not entitlement.ist_beendet(world.paths.entitlement(1))
     _viertelstunden(world, 24, 20.0)  # sechs Stunden: das Fristende (30 Tage) liegt dahinter
     assert entitlement.ist_beendet(world.paths.entitlement(1))
-    assert world.result.idle
+    assert not world.result.idle and world.result.lesebetrieb
     _viertelstunden(world, 8, FROST)
     assert len(_kaelteschutz_meldungen(world)) == 1
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 
-def test_pilot_frost_protection_started_before_the_end_is_reported_and_the_end_clears_it(world, gesperrt):
-    """Ein vor dem Fristende gestarteter Lauf ist gemeldet; das Ende beendet den Lauf (Ruhezustand ohne Kaelteschutz)."""
+def test_pilot_frost_protection_started_before_the_end_is_reported_once_and_continues_in_reading_mode(
+        world, gesperrt, schreibaufrufe):
+    """Ein vor dem Fristende gestarteter Lauf ist gemeldet; das Ende beendet ihn nicht mehr (Lesebetrieb): der Raum
+    bleibt im Frost, das Kennzeichen steht weiter, die Meldung kommt nicht ein zweites Mal, geschrieben wird nie."""
     _frist_beginnt_vor(world, tage=29.9)
     _einrichten(world, _pilot("inaktiv"))
     _viertelstunden(world, 4, FROST)
     assert _kaelteschutz(world) == "frost"
     assert len(_kaelteschutz_meldungen(world)) == 1
     _viertelstunden(world, 24, FROST)  # das Fristende faellt in diese Zeit, der Raum bleibt im Frost
-    assert world.result.idle
-    assert _kaelteschutz(world) == "aus"
+    assert not world.result.idle and world.result.lesebetrieb
+    assert _kaelteschutz(world) == "frost"
     assert len(_kaelteschutz_meldungen(world)) == 1
+    assert _kennzeichen(world)[-1] == "frost"
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_reading_mode_after_the_end_does_not_survive_a_restart_with_an_unsure_clock_or_without_the_lock(
+        world, gesperrt, schreibaufrufe, monkeypatch):
+    """Das Ende ist gemerkt (mark_beendet): ein Neustart ohne Sperre geht in die Ruhe (nie in den Lesebetrieb), und
+    auch bei unsicherer Uhr gilt das gemerkte Ende ohne Blick auf die Uhr. Die Laufzeit hat unter der Sperre nie
+    geschrieben, es gibt nichts Eigenes zurueckzunehmen: der Start ohne Sperre schreibt nichts (weder Treiber, Vorbereitung,
+    Hilfswerte noch Thermostat), das Zurueckschreiben alter Werte uebergaebe die Einstellungen des Kunden."""
+    _frist_beginnt_vor(world, tage=31)
+    _einrichten(world, _pilot("inaktiv"))
+    assert world.result.lesebetrieb and entitlement.ist_beendet(world.paths.entitlement(1))
+    assert entitlement.ohne_schreiben(world.paths.entitlement(1))
+    assert schreibaufrufe == []
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    world.zeitdienst(False)
+    world.start_runtime()
+    assert world.result.reason == "abo_beendet"
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_a_swallowed_write_attempt_when_locked_does_not_set_the_written_marker(
+        world, gesperrt, schreibaufrufe, monkeypatch):
+    """Die Huelle schluckt jeden Schreibaufruf: auch ein Notfall-Boost unter der Sperre setzt den Merker nicht. Das Ende
+    des Abos wird "ohne Schreiben" gemerkt, der Start ohne Sperre schreibt keine alten Ursprungswerte zurueck."""
+    _frist_beginnt_vor(world, tage=29.9)
+    _einrichten(world, _pilot("inaktiv"))
+    _viertelstunden(world, 40, 19.5)  # Notbetrieb mit Notfall-Boost: die Pipeline versucht zu schreiben
+    assert world.status()["boost"] == "notfall"
+    assert not world.result.store.state.hat_geschrieben
+    _frist_beginnt_vor(world, tage=31)
+    world.start_runtime()
+    assert world.result.lesebetrieb and entitlement.ohne_schreiben(world.paths.entitlement(1))
+    assert schreibaufrufe == []
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    world.zeitdienst(False)
+    world.start_runtime()
+    assert world.result.reason == "abo_beendet"
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+def test_reading_mode_after_writing_before_it_gives_the_values_back_at_a_restart_without_the_lock(
+        world, gesperrt, schreibaufrufe, monkeypatch):
+    """Hat die Laufzeit vor dem Lesebetrieb geschrieben (ein ungesperrter Stand lief zuerst), bleibt das normale
+    Zurueckschreiben der Ursprungswerte beim spaeteren Start ohne Sperre erhalten."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    _frist_beginnt_vor(world, tage=29.9)
+    dokument = _dokument(None)
+    dokument["kreise"][0]["abo"] = "inaktiv"
+    _einrichten(world, dokument)
+    _viertelstunden(world, 8, FROST)  # der lokale Notfall-Boost schreibt auch ohne Abo
+    assert world.result.store.state.hat_geschrieben
+    assert schreibaufrufe  # der ungesperrte Stand hat an die Anlage geschrieben
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    entitlement.clear(world.paths.entitlement(1))  # die Zeit bis zum Fristende vergeht: der Beginn liegt 31 Tage zurueck
+    _frist_beginnt_vor(world, tage=31)
+    world.start_runtime()
+    assert world.result.lesebetrieb and entitlement.ist_beendet(world.paths.entitlement(1))
+    assert not entitlement.ohne_schreiben(world.paths.entitlement(1))
+    vorher = len(schreibaufrufe)
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    world.zeitdienst(False)
+    world.start_runtime()
+    assert world.result.reason == "abo_beendet"
+    assert len(schreibaufrufe) > vorher
+
+
+def test_reading_mode_with_an_unwrapped_driver_is_rest(world, gesperrt, schreibaufrufe, monkeypatch):
+    """Die Sperre allein genuegt nicht: ohne Huelle um den Treiber bleibt es beim Ruhezustand nach dem Fristende."""
+    monkeypatch.setattr(betriebsart, "huelle", lambda treiber: treiber)
+    _frist_beginnt_vor(world, tage=31)
+    _einrichten(world, _pilot("inaktiv"))
+    assert world.result.reason == "abo_beendet"
+    assert not getattr(world.result, "lesebetrieb", False)
+
+
+def test_an_active_subscription_ends_the_reading_mode_with_a_restart(world, gesperrt, schreibaufrufe):
+    """Wird das Abo wieder aktiv, endet der Lesebetrieb (Dokumentwechsel startet die Laufzeit neu): das Ende ist
+    aufgehoben, der Kreis laeuft wieder im vollen Betrieb (Testphase, aber ohne Abo-inaktiv-Modus)."""
+    _frist_beginnt_vor(world, tage=31)
+    _einrichten(world, _pilot("inaktiv"))
+    assert world.result.lesebetrieb
+    world.konfiguration_senden(_pilot("aktiv"), 2)
+    _viertelstunden(world, 2)
+    assert not entitlement.ist_beendet(world.paths.entitlement(1))
+    assert not world.result.lesebetrieb and world.result.store.state.abo_inactive_since is None
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
 
 
 def test_unlocked_after_the_end_of_the_grace_period_the_frost_protection_does_not_act(world, monkeypatch):
