@@ -267,11 +267,12 @@ def test_the_first_empty_configuration_marks_nothing(welt):
 
 def test_vergessen_removes_the_plant_state_but_keeps_device_and_simulation(welt):
     for path in (welt.paths.backup(1), welt.paths.failsafe(1), welt.paths.abgemeldet, welt.paths.room_target(1),
-                 welt.paths.inventur, welt.paths.driver_secrets_dir / "vicare.json",
+                 welt.paths.inventur, welt.paths.schutz_offen, welt.paths.driver_secrets_dir / "vicare.json",
                  welt.paths.device_dir / "konfiguration.json", welt.paths.sim_dir / "plant.json"):
         dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
     assert gh.vergessen(welt.paths) is True
     assert not welt.paths.runtime_dir.exists() and not welt.paths.inventur.exists()
+    assert not welt.paths.schutz_offen.exists()
     assert not (welt.paths.driver_secrets_dir / "vicare.json").exists()
     assert (welt.paths.device_dir / "konfiguration.json").exists() and (welt.paths.sim_dir / "plant.json").exists()
 

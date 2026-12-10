@@ -2,6 +2,7 @@
 (bridge/event). Laeuft in Unit-Tests auf FakeBus und in compose.dev bzw. E2E als eigener Prozess auf dem lokalen Bus
 (main())."""
 import os
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -23,17 +24,39 @@ _W100 = [
     {"type": "binary", "name": "auto_hide_middle_line", "property": "auto_hide_middle_line", "access": 7},
     _TEMPERATURE, _BATTERY,
 ]
+#: Sonoff-Zwischenstecker S60ZBTPF wie Zigbee2MQTT (Auszug): Schalter, Leistungsmessung, Verhalten nach Stromausfall;
+#: weder Temperatur noch Soll
+_PLUG = [
+    {"type": "switch", "features": [{"type": "binary", "name": "state", "property": "state", "access": 7,
+                                      "value_on": "ON", "value_off": "OFF", "value_toggle": "TOGGLE"}]},
+    {"type": "numeric", "name": "power", "property": "power", "access": 5, "unit": "W"},
+    {"type": "numeric", "name": "voltage", "property": "voltage", "access": 5, "unit": "V"},
+    {"type": "numeric", "name": "current", "property": "current", "access": 5, "unit": "A"},
+    {"type": "numeric", "name": "energy", "property": "energy", "access": 5, "unit": "kWh"},
+    {"type": "enum", "name": "power_on_behavior", "property": "power_on_behavior", "access": 7,
+     "values": ["off", "on", "toggle", "previous"]},
+]
 #: Was der Konverter lumi (2.14.2) verwirft, solange der zwischengespeicherte thermostat_mode nicht ON ist
 #: ("Ignoring ... command - thermostat_mode is not ON"); der Modus selbst und die Anzeige gehen immer durch
 _NUR_MIT_MODUS_ON = ("occupied_heating_setpoint", "system_mode")
 
 
 class FakeZigbee2Mqtt:
-    def __init__(self, bus, wall=None) -> None:
+    def __init__(self, bus, wall=None, log=None, beitritt_abstand: float = 0.0) -> None:
         """`wall`: Wanduhr (Sekunden); gesetzt, tragen alle Meldungen last_seen (E2E-Prozess: time.time), damit das
-        retained Replay nach einem Neustart der Laufzeit als frisch gilt."""
+        retained Replay nach einem Neustart der Laufzeit als frisch gilt. `log`: nimmt je erhaltenem permit_join, je
+        Beitritt und je set-Nachricht eine Zeile (E2E-Prozess: Standardausgabe, die der Treiber aus den Compose-Logs
+        liest). `beitritt_abstand`: Sekunden zwischen den Stufen der Beitritte nach permit_join (Stecker, Fuehler,
+        W100); 0 laesst alle sofort beitreten."""
         self._bus = bus
         self._wall = wall
+        self._log = log or (lambda zeile: None)
+        self._beitritt_abstand = beitritt_abstand
+        #: (Stufe, IEEE, Art, Meldung) der Geraete, die erst nach permit_join beitreten
+        self._wartend: list[tuple[int, str, str, dict]] = []
+        self._beigetreten: set[str] = set()
+        #: Anfragen an permit_join, die Zigbee2MQTT 2.x ablehnt (altes Format mit `value`, kein ganzzahliges `time`)
+        self.permit_join_abgelehnt: list[dict] = []
         self._devices: list[dict] = []
         self._sleepy: set[str] = set()
         self._held: dict[str, float] = {}
@@ -105,22 +128,80 @@ class FakeZigbee2Mqtt:
             values = dict(self._zustand[ieee])
         self._bus.publish(f"{BASE}/{ieee}", values, retain=True)
 
-    def _add(self, ieee: str, model: str, vendor: str, exposes: list) -> None:
+    def add_plug(self, ieee: str) -> None:
+        """Sonoff-Zwischenstecker S60ZBTPF wie Zigbee2MQTT: Router, schaltbar, misst Leistung; keine Temperatur."""
+        self._add(ieee, "S60ZBTPF", "SONOFF", _PLUG, typ="Router")
+
+    def kennt(self, ieee: str) -> bool:
+        return any(device["ieee_address"] == ieee for device in self._devices)
+
+    def geraeteliste(self) -> None:
+        """bridge/devices (retained) mit dem heutigen Stand, auch leer."""
+        self._bus.publish(f"{BASE}/bridge/devices", self._devices, retain=True)
+
+    def _add(self, ieee: str, model: str, vendor: str, exposes: list, typ: str = "EndDevice") -> None:
         self._devices.append({
-            "ieee_address": ieee, "friendly_name": ieee, "type": "EndDevice", "interview_completed": True,
+            "ieee_address": ieee, "friendly_name": ieee, "type": typ, "interview_completed": True,
             "definition": {"model": model, "vendor": vendor, "exposes": exposes},
         })
-        self._bus.publish(f"{BASE}/bridge/devices", self._devices, retain=True)
+        self.geraeteliste()
+
+    def add_stecker_nach_kopplung(self, ieee: str, **meldung) -> None:
+        """Ein Zwischenstecker, der als erstes Geraet beitritt (Stufe 0 der Beitritte nach permit_join)."""
+        self._wartend.append((0, ieee, "stecker", meldung))
+
+    def add_sensor_nach_kopplung(self, ieee: str, **meldung) -> None:
+        """Ein Temperaturfuehler, der nach dem Stecker beitritt (Stufe 1); meldet `meldung`."""
+        self._wartend.append((1, ieee, "fuehler", meldung))
+
+    def add_thermostat_nach_kopplung(self, ieee: str, **meldung) -> None:
+        """Ein W100, das erst beitritt, wenn ein gueltiges permit_join eintrifft: erst dann steht es in bridge/devices
+        (interview_completed, Definition wie Zigbee2MQTT 2.14) und meldet `meldung`. Es tritt zuletzt bei (Stufe 2)."""
+        self._wartend.append((2, ieee, "w100", meldung))
+
+    def _beitreten(self, ieee: str, art: str, meldung: dict) -> None:
+        if art == "stecker":
+            self.add_plug(ieee)
+        elif art == "fuehler":
+            self.add_sensor(ieee)
+        else:
+            self.add_w100(ieee)
+        self._beigetreten.add(ieee)
+        self.report(ieee, **meldung)
+        self._log(f"Geraet {ieee} ist beigetreten")
+
+    def _spaeter(self, sekunden: float, aufgabe) -> None:
+        timer = threading.Timer(sekunden, aufgabe)
+        timer.daemon = True
+        timer.start()
 
     def _on_permit_join(self, topic, payload, retain) -> None:
         body = decode(payload)
-        if isinstance(body, dict):
-            self.permit_join_requests.append(int(body.get("time", 0)))
-            self._bus.publish(f"{BASE}/bridge/response/permit_join", {"status": "ok", "data": body})
+        if not isinstance(body, dict):
+            return
+        # Zigbee2MQTT 2.x: {"time": <Sekunden>} ohne `value` (das alte Format {"value": true} gibt es nicht mehr)
+        zeit = body.get("time")
+        if "value" in body or not isinstance(zeit, int) or isinstance(zeit, bool):
+            self.permit_join_abgelehnt.append(body)
+            self._log(f"permit_join abgelehnt: {body}")
+            self._bus.publish(f"{BASE}/bridge/response/permit_join", {
+                "status": "error", "error": 'permit_join erwartet {"time": <Sekunden>} ohne "value"', "data": body})
+            return
+        self.permit_join_requests.append(zeit)
+        self._log(f"permit_join erhalten: {body}")
+        self._bus.publish(f"{BASE}/bridge/response/permit_join", {"status": "ok", "data": body})
+        wartend, self._wartend = self._wartend, []
+        for stufe, ieee, art, meldung in sorted(wartend, key=lambda eintrag: eintrag[0]):
+            sekunden = stufe * self._beitritt_abstand
+            if sekunden > 0:
+                self._spaeter(sekunden, lambda ieee=ieee, art=art, meldung=meldung: self._beitreten(ieee, art, meldung))
+            else:
+                self._beitreten(ieee, art, meldung)
 
     def _on_set(self, topic, payload, retain) -> None:
         ieee = topic.split("/")[1]
         body = decode(payload)
+        self._log(f"set an {ieee}: {body}")
         if isinstance(body, dict):
             self.set_requests.append((ieee, body))
             if ieee in self._zustand and self._zustand[ieee].get("thermostat_mode") != "ON":
@@ -143,13 +224,31 @@ def main() -> None:  # laeuft im Container (E2E gateway2), getestet in test_fake
     )
     bus.start()
     bus.wait_connected()
-    z2m = FakeZigbee2Mqtt(bus, wall=time.time)  # last_seen wie Zigbee2MQTT: der retained-Pfad kommt in die E2E
+    # last_seen wie Zigbee2MQTT: der retained-Pfad kommt in die E2E
+    stecker = os.environ.get("FAKE_Z2M_STECKER", "")
+    erst_bei_kopplung = bool(os.environ.get("FAKE_Z2M_THERMOSTAT_ERST_BEI_KOPPLUNG"))
+    # E2E Zwischenstecker: Stecker, Fuehler und W100 treten nacheinander bei, in Abstand von mehr als dem 10-s-Abruf des Portals
+    abstand = float(os.environ.get("FAKE_Z2M_BEITRITT_ABSTAND", "15")) if stecker and erst_bei_kopplung else 0.0
+    z2m = FakeZigbee2Mqtt(bus, wall=time.time, log=lambda zeile: print(f"fake-z2m: {zeile}", flush=True),
+                          beitritt_abstand=abstand)
     z2m.bridge(online=True)
     sensor = os.environ.get("FAKE_Z2M_SENSOR", "0x00124b0000000001")
-    z2m.add_sensor(sensor)
     temperature = float(os.environ.get("FAKE_Z2M_TEMPERATURE", "20.0"))
+    if stecker and erst_bei_kopplung:
+        z2m.add_stecker_nach_kopplung(stecker, state="OFF", power=0.0, voltage=230.0, current=0.0, energy=0.0)
+        z2m.add_sensor_nach_kopplung(sensor, temperature=temperature, battery=90, linkquality=120)
+        z2m.geraeteliste()
+    else:
+        z2m.add_sensor(sensor)
     # E2E gateway2: Bedienwunsch am Thermostat; kommagetrennt auch mehrere (zweiter Heizkreis)
     thermostate = [t for t in os.environ.get("FAKE_Z2M_THERMOSTAT", "").split(",") if t]
+    if erst_bei_kopplung:
+        # E2E Kopplung ueber das Portal: die Thermostate sind Aqara W100 und treten erst nach permit_join bei
+        for thermostat in thermostate:
+            z2m.add_thermostat_nach_kopplung(
+                thermostat, thermostat_mode="ON", system_mode="heat", occupied_heating_setpoint=20.0,
+                local_temperature=temperature, temperature=temperature, battery=90)
+        thermostate = []
     for thermostat in thermostate:
         z2m.add_thermostat(thermostat)
         z2m.report(thermostat, occupied_heating_setpoint=20.0, local_temperature=temperature, battery_low=False)
@@ -158,6 +257,8 @@ def main() -> None:  # laeuft im Container (E2E gateway2), getestet in test_fake
         z2m.add_sensor(weiterer)
     while True:
         for gemeldet in sensoren:
+            if stecker and erst_bei_kopplung and not z2m.kennt(gemeldet):
+                continue  # der Fuehler meldet erst, nachdem er beigetreten ist
             z2m.report(gemeldet, temperature=temperature, battery=90, linkquality=120)
         time.sleep(10)
 

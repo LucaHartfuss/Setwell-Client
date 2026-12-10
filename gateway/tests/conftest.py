@@ -33,6 +33,15 @@ ANMELDE_PARAMETER = {"client_id": "0123456789abcdef0123456789abcdef", "redirect_
                      "scope": "IoT User offline_access"}
 
 
+def _ein_konto(access_token):
+    """Pruefung fuer Tests, die nicht die Bindung meinen: ein Konto mit genau einer Anlage (`EIN_KONTO_KANDIDAT`)."""
+    return [{"installation_id": 1, "gateway_serial": "s", "device_id": "0", "device_type": "heating", "model_id": "x"}]
+
+
+#: Pflichtargumente von `anmeldung_abschliessen` fuer Tests ohne Bezug zur Bindung (neues und altes Konto sind dasselbe).
+EIN_KONTO = {"sichten": _ein_konto, "sichten_alt": _ein_konto, "kandidat": (1, "s")}
+
+
 @pytest.fixture(autouse=True)
 def _portal_des_baus(monkeypatch):
     """Das Portal kommt aus dem signierten Bau (gateway.env), nicht vom Server; die Anmeldung im Geraet braucht es."""

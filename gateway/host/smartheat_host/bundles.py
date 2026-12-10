@@ -416,9 +416,10 @@ class ComposeRunner:
     def pull(self, version: str) -> None:
         self._compose(version, "pull", timeout=PULL_TIMEOUT_SECONDS)
 
-    def up(self, version: str) -> None:
+    def up(self, version: str, dienste: tuple[str, ...] = ()) -> None:
+        """Startet das Bundle; mit `dienste` nur diese (und was sie voraussetzen), ohne Liste alle Dienste."""
         with self.sperre():
-            self._compose(version, "up", "-d", "--remove-orphans", timeout=UP_TIMEOUT_SECONDS)
+            self._compose(version, "up", "-d", "--remove-orphans", *dienste, timeout=UP_TIMEOUT_SECONDS)
 
     def restart(self, version: str, dienst: str) -> None:
         """Startet einen Dienst des laufenden Bundles neu (der Waechter). Die Sperre haelt der Aufrufer (`sperre`)."""
