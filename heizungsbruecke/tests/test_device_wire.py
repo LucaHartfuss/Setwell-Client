@@ -118,6 +118,8 @@ NUR_SERVER: set[str] = {
     "RECHNER_FIELDS", "RECHNER_PLATZ_MIB_MAX", "RECHNER_TEMPERATUR_C", "RECHNER_NEUSTARTS_MAX", "LEITER_STUFEN",
     "STARTBERICHT_FIELDS", "PHASE_FIELDS", "HEILUNG_FIELDS", "HEILUNG_STUFEN", "STARTPHASEN_MAX", "PHASE_DAUER_S",
     "STARTPHASEN",
+    # Ferndiagnose (up/status.diagnose): ebenso, bis die Geraeteseite (diag.py, gateway 1.2.0) das Objekt sendet.
+    "DIAGNOSE_FIELDS", "DIAGNOSE_ZAEHLER_MAX", "DIAGNOSE_CODES",
 }
 NUR_GEPINNT_GERAET: set[str] = {  # Kopien im Kern (smartheat_core darf nichts importieren), nur gepinnt (P4)
     "ABO",  # config_check.ABO_WERTE
