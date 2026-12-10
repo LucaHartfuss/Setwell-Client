@@ -1,9 +1,10 @@
 """Ferndiagnose im Geraet: `rechner` und `diagnose` im up/status, `startbericht` im ersten up/hello eines Starts. Die Felder
 sind optional und nachrangig: ein Rueckruf, der wirft, oder ein Wert ausserhalb des Vertrags laesst nur das Feld weg."""
 import json
+from datetime import UTC, datetime
 
 import pytest
-from device_helpers import World
+from device_helpers import World, _bedienung
 
 from smartheat_device import device, nachrichten, wire
 
@@ -104,6 +105,27 @@ def test_das_geraet_laeuft_mit_kaputter_diagnose_weiter(tmp_path):
     world.host.rechner_wert = RECHNER  # der Host erholt sich: das Feld kommt mit der naechsten Meldung
     world.host.status = {"status": "s3"}
     assert _status_nach_takt(world)[-1]["rechner"] == RECHNER
+
+
+def test_scheitert_der_status_dauerhaft_laufen_takt_und_wunsch_weiter(tmp_path):
+    """Q4: die Ferndiagnose haengt am Status; scheitert dessen Senden (auch mit kaputten Feldern), bleibt der Takt
+    unberuehrt und ein Bedienwunsch geht trotzdem hinaus."""
+    world = World(tmp_path)
+    world.host.rechner_wert, world.host.diagnose_wert = RuntimeError("x"), DIAGNOSE
+    world.verbinden()
+    kreis = {"kreis": 1, "modus": "manuell", "raum_soll": 21.0, "wochenplan": None, "abwesend": None, "leerstand": None,
+             "uebersteuerung": None, "abwesend_temp_standard": None}
+    world.empfangen("down/operation", _bedienung(version=3, kreise=[kreis]))
+    echt = world.link.publish
+    world.link.publish = lambda name, payload: None if name == "up/status" else echt(name, payload)
+    for zaehler in range(5):
+        world.host.status = {"status": f"s{zaehler}"}
+        world.clock.now += device.STATUS_MIN_SECONDS
+        world.device.schritt()
+    assert len(world.link.of("up/status")) == 1  # nur der erste, vor dem Ausfall
+    assert world.device.abwesend_setzen(1, datetime(2027, 1, 20, 18, 0, tzinfo=UTC), 16.0, "nutzer") is None
+    world.device.schritt()
+    assert len(world.link.of("up/wish")) == 1
 
 
 def test_bausteine_pruefen_die_felder_gegen_den_vertrag():
