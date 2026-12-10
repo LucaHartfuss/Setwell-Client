@@ -61,6 +61,8 @@
   (Portal), nicht auf der lokalen Seite; Stufe und Text kommen aus dem Katalog, eine fremde oder kaputte Datei zeigt nichts.
 - Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
+- Hotspot-Seite: Bleibt eine WLAN-Verbindung ohne verwertbare Antwort des Funks aus (typisch bei falschem Passwort, wenn
+  der Router mehrere Zugangspunkte hat), nennt der Text das Passwort als mögliche Ursache statt nur „Funk hat nicht reagiert“.
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
 
