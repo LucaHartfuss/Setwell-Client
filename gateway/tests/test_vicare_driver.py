@@ -299,9 +299,11 @@ def test_erkennung_warnt_je_heizkreis_wenn_ein_hebel_ausserhalb_der_lokalen_wert
         if roh["feature"] == "heating.circuits.1.heating.curve":
             roh["properties"]["slope"]["value"] = 3.4  # ueber den lokalen Grenzen
     features.append(feature_dict("heating.circuits.2.heating.curve", {"shift": number(0), "slope": number(1.4)}))
+    features.append(feature_dict("heating.circuits.2", {"active": {"type": "boolean", "value": True}}))
+    features.append(feature_dict("heating.circuits.3.heating.curve", {"shift": number(0), "slope": number(1.4)}))
     driver = ViCareCloudDriver({}, Paths(tmp_path), clock=clock, api=_EinGeraet(features))  # type: ignore[arg-type]
     warnungen = driver.erkennung()["anlagen"][0]["sicherheitswarnungen"]
-    assert set(warnungen) == {"0", "1"}  # Kreis 2 hat weder Kommandos noch Normalprogramm
+    assert set(warnungen) == {"0", "1"}  # Kreis 2 hat weder Kommandos noch Normalprogramm, Kreis 3 kein aktives Basis-Feature
     assert warnungen["0"] != warnungen["1"] and any(warnungen["1"].values())
 
 
