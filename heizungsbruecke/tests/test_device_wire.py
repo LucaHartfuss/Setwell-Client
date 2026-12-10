@@ -120,6 +120,8 @@ NUR_SERVER: set[str] = {
     "STARTPHASEN",
     # Ferndiagnose (up/status.diagnose): ebenso, bis die Geraeteseite (diag.py, gateway 1.2.0) das Objekt sendet.
     "DIAGNOSE_FIELDS", "DIAGNOSE_ZAEHLER_MAX", "DIAGNOSE_CODES",
+    # Ferndiagnose (up/hello.startbericht.start_grund): ebenso, bis die Geraeteseite den Startgrund sendet.
+    "START_GRUENDE",
 }
 NUR_GEPINNT_GERAET: set[str] = {  # Kopien im Kern (smartheat_core darf nichts importieren), nur gepinnt (P4)
     "ABO",  # config_check.ABO_WERTE

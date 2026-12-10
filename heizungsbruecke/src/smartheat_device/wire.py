@@ -87,7 +87,11 @@ RECHNER_PLATZ_MIB_MAX = 16_777_216
 RECHNER_TEMPERATUR_C = (-40, 125)
 RECHNER_NEUSTARTS_MAX = 1_000_000  # Zaehler seit dem Bespielen
 LEITER_STUFEN = (0, 4)  # 0 = ruhig
-STARTBERICHT_FIELDS = ("phasen", "heilung")  # heilung fehlt oder null = keine Heilung bekannt
+#: heilung fehlt oder null = keine Heilung bekannt; start_grund fehlt = keine Angabe (ein Code ausserhalb von START_GRUENDE
+#: verwirft den Startbericht); passt heilung nicht, gilt der Startbericht ohne heilung (der Server vermerkt es selbst)
+STARTBERICHT_FIELDS = ("phasen", "heilung", "start_grund")
+#: Grund des Geraetestarts; `laufzeit` = nur die Laufzeit (Anwendung) startete neu, der Geraetegrund bleibt dann stehen
+START_GRUENDE = ("strom", "ungeordnet", "geordnet", "update", "waechter_hw", "absturz", "laufzeit", "unbekannt")
 PHASE_FIELDS = ("phase", "dauer_s")
 HEILUNG_FIELDS = ("stufe", "at")  # at: Epoche in Sekunden
 HEILUNG_STUFEN = (1, 4)
