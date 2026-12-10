@@ -137,9 +137,63 @@ def test_ohne_auftrag_und_ohne_systemwechsel_ist_nicht_pausiert(root):
     assert waechter.pausiert(root) is False
 
 
+JETZT = 1_800_000_000.0
+
+
+def _auftrag(alter):
+    return {"version": "0.3.1", "previous": "0.3.0", "since": JETZT - alter}
+
+
 def test_ein_offener_container_auftrag_pausiert(root):
-    _state(root, in_progress={"version": "0.3.1", "previous": "0.3.0", "since": 1.0})
-    assert waechter.pausiert(root) is True
+    _state(root, in_progress=_auftrag(60.0))
+    assert waechter.pausiert(root, uhr=lambda: JETZT) is True
+
+
+def test_ein_auftrag_knapp_unter_der_altersgrenze_pausiert_noch(root):
+    _state(root, in_progress=_auftrag(waechter.AUFTRAG_ALTER_MAX_SEKUNDEN - 1))
+    assert waechter.pausiert(root, uhr=lambda: JETZT) is True
+
+
+def test_ein_liegengebliebener_container_auftrag_pausiert_nicht_endlos(root):
+    """Ein Eintrag, den der Updater nie abraeumt, haelt den Waechter sonst fuer immer an: ab der Altersgrenze zaehlt er nicht."""
+    _state(root, in_progress=_auftrag(waechter.AUFTRAG_ALTER_MAX_SEKUNDEN))
+    assert waechter.pausiert(root, uhr=lambda: JETZT) is False
+
+
+def test_ein_auftrag_aus_der_zukunft_pausiert(root):
+    """Springt die Uhr zurueck (noch nicht synchron nach dem Start), ist das Alter nicht belegt: wie bisher pausieren."""
+    _state(root, in_progress=_auftrag(-3600.0))
+    assert waechter.pausiert(root, uhr=lambda: JETZT) is True
+
+
+@pytest.mark.parametrize("since", [None, "gestern", True])
+def test_ein_auftrag_ohne_lesbares_alter_pausiert(root, since):
+    _state(root, in_progress={"version": "0.3.1", "previous": "0.3.0", "since": since})
+    assert waechter.pausiert(root, uhr=lambda: JETZT) is True
+
+
+def test_ein_alter_auftrag_hebt_die_pause_eines_laufenden_systemwechsels_nicht_auf(root):
+    """Die Altersgrenze betrifft nur den Container-Auftrag, nicht die Phasen des Systemwechsels."""
+    _state(root, in_progress=_auftrag(10 * waechter.AUFTRAG_ALTER_MAX_SEKUNDEN), **_system("probestart"))
+    assert waechter.pausiert(root, uhr=lambda: JETZT) is True
+
+
+def test_schritt_startet_die_laufzeit_trotz_liegengebliebenem_auftrag_neu(root):
+    _state(root, in_progress=_auftrag(waechter.AUFTRAG_ALTER_MAX_SEKUNDEN + 1))
+    compose = _Compose(root)
+    zustand = dict(LEER)
+    for sekunde in (0.0, 30.0, 60.0):
+        zustand = waechter.schritt(root, compose, zustand, sekunde, uhr=lambda: JETZT)
+    assert compose.neustarts == [("0.3.0", "runtime")]
+
+
+def test_schritt_neustartet_nichts_waehrend_ein_junger_auftrag_laeuft(root):
+    _state(root, in_progress=_auftrag(120.0))
+    compose = _Compose(root)
+    zustand = dict(LEER)
+    for sekunde in (0.0, 30.0, 60.0):
+        zustand = waechter.schritt(root, compose, zustand, sekunde, uhr=lambda: JETZT)
+    assert compose.neustarts == [] and compose.befehle == []
 
 
 @pytest.mark.parametrize("phase", ["installiere", "installiert", "probestart"])
@@ -228,11 +282,12 @@ def test_schritt_liest_die_pause_unter_der_sperre_nochmal(root):
     echte_sperre = compose.sperre
 
     def sperre_mit_auftrag(blockieren=True):
-        _state(root, in_progress={"version": "0.3.1", "previous": "0.3.0", "since": 1.0})  # Updater war schneller
+        _state(root, in_progress=_auftrag(1.0))  # Updater war schneller
         return echte_sperre(blockieren)
 
     compose.sperre = sperre_mit_auftrag
-    zustand = waechter.schritt(root, compose, {"unhealthy_folge": 2, "neustarts": [], "aufgegeben": False}, 0.0)
+    zustand = waechter.schritt(root, compose, {"unhealthy_folge": 2, "neustarts": [], "aufgegeben": False}, 0.0,
+                               uhr=lambda: JETZT)
     assert compose.neustarts == [] and zustand["neustarts"] == [] and zustand["unhealthy_folge"] == 0
 
 

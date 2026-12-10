@@ -8,13 +8,16 @@ sobald der aelteste Neustart eine Stunde zurueckliegt. Die Zaehler leben nur im 
 neu, die Uhr ist `time.monotonic` (kein Sprung durch NTP).
 
 Pausiert (kein Neustart, die Folge beginnt neu), solange der Updater die Container selbst umstellt oder das System wechselt
-(`updater/state.json`: `in_progress` oder `system.phase` in installiere, installiert, probestart); ebenso, solange ein
+(`updater/state.json`: `in_progress` oder `system.phase` in installiere, installiert, probestart); ein `in_progress`
+haelt nur bis zu einem Alter von 2 Stunden an (`since`, Wanduhr): ein liegengebliebener Eintrag soll eine haengende Laufzeit
+nicht fuer immer vor dem Neustart schuetzen. Ebenso pausiert, solange ein
 anderer die Compose-Sperre (`updater/compose.lock`) haelt. Der Neustart nimmt die Sperre ohne zu
 warten: ein `up` des Updaters oder des Erststarts und ein `restart` ueberlappen nie, und ein gerade aktualisierter Container
 wird nicht nachtraeglich noch einmal neu gestartet."""
 import logging
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from smartheat_host import bundles, updater
@@ -27,6 +30,7 @@ NEUSTARTS_JE_STUNDE = 3
 STUNDE_SEKUNDEN = 3600
 DIENST = "runtime"
 PAUSE_PHASEN = ("installiere", "installiert", "probestart")
+AUFTRAG_ALTER_MAX_SEKUNDEN = 2 * 3600  # ein Container-Auftrag haelt den Waechter nur so lange an (Wanduhr, `since`)
 
 
 def pruefe(health: dict[str, str], zustand: dict, jetzt: float, pausiert: bool) -> tuple[str, dict]:
@@ -54,25 +58,37 @@ def systemwechsel(state: updater.State) -> bool:
     return state.system is not None and state.system["phase"] in PAUSE_PHASEN
 
 
-def pausiert(root: Path) -> bool:
-    """Stellt der Updater gerade um oder wechselt das System? (Eine unlesbare Zustandsdatei gilt als leer, siehe
-    `updater.State.load`.)"""
+def auftrag_offen(state: updater.State, jetzt: float) -> bool:
+    """Gilt der Container-Auftrag noch? Ein Eintrag, der aelter ist als die Altersgrenze, ist liegengeblieben (der Updater
+    raeumt ihn sonst binnen Minuten ab) und haelt den Waechter nicht mehr an. Ein Alter, das sich nicht belegen laesst
+    (fehlt, ist keine Zahl oder liegt in der Zukunft, etwa bei noch nicht synchroner Uhr), gilt als jung."""
+    if state.in_progress is None:
+        return False
+    seit = state.in_progress.get("since")
+    if isinstance(seit, bool) or not isinstance(seit, (int, float)):
+        return True
+    return jetzt - seit < AUFTRAG_ALTER_MAX_SEKUNDEN
+
+
+def pausiert(root: Path, uhr: Callable[[], float] = time.time) -> bool:
+    """Stellt der Updater gerade um (Auftrag juenger als die Altersgrenze) oder wechselt das System? (Eine unlesbare
+    Zustandsdatei gilt als leer, siehe `updater.State.load`.) `uhr` ist die Wanduhr, mit der der Updater `since` schreibt."""
     state = updater.State.load(root / "updater" / "state.json")
-    return state.in_progress is not None or systemwechsel(state)
+    return auftrag_offen(state, uhr()) or systemwechsel(state)
 
 
-def schritt(root: Path, compose, zustand: dict, jetzt: float) -> dict:
+def schritt(root: Path, compose, zustand: dict, jetzt: float, uhr: Callable[[], float] = time.time) -> dict:
     """Ein Takt: Zustandsdatei lesen, Health fragen, pruefen, bei `neustart` unter der Compose-Sperre neu starten.
     `compose` ist der `bundles.ComposeRunner` (in Tests eine Attrappe mit `sperre`, `health`, `restart`)."""
     state = updater.State.load(root / "updater" / "state.json")
-    if pausiert(root) or state.current is None:
+    if pausiert(root, uhr) or state.current is None:
         return pruefe({}, zustand, jetzt, True)[1]
     aktion, neu = pruefe(compose.health(state.current), zustand, jetzt, False)
     if aktion != "neustart":
         return neu
     with compose.sperre(blockieren=False) as frei:
         # Unter der Sperre noch einmal lesen: der Updater schreibt seinen Auftrag, bevor er `up` aufruft.
-        if not frei or pausiert(root):
+        if not frei or pausiert(root, uhr):
             return pruefe({}, zustand, jetzt, True)[1]
         logger.warning("Laufzeit %s ist ungesund: Neustart von %s", state.current, DIENST)
         try:
