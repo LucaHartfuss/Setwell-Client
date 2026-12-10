@@ -1223,8 +1223,18 @@ class Updater:
         offen = self._store.root / "host" / "laden-offen"
         # Lade-Sperre vom Merker bis zu seinem Loeschen: der Erststart laedt ausserhalb der Compose-Sperre und teilt den Merker
         with bundles.laden_sperre(self._store.root):
+            boot = self._boot_id()
+            try:
+                vorhanden = offen.read_text().split()
+            except OSError:
+                vorhanden = []
+            if vorhanden and vorhanden[0] != boot:
+                # Der Merker eines vorigen Boots gehoert dem Erststart (Z10: er heilt); ueberschriebe ihn der Updater, sahe der
+                # Erststart `alter_boot == boot` und heilte nicht. Vorlaeufig: Heilung oder ausgeschoepfte Heilung raeumt ihn
+                # beim naechsten Erststart ab, dann laedt der naechste Durchlauf. Der Inhalt steht nicht im Log.
+                raise bundles.LoadError(f"{pfad.name}: Merker laden-offen eines vorigen Boots, der Erststart heilt zuerst")
             try:  # vor dem load gesichert (fsync der Datei und des Ordners): ein Schnitt hinterlaesst ihn dem naechsten Boot
-                dateien.schreiben_text(offen, self._boot_id() + "\n", modus=dateien.LESBAR)
+                dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
             except OSError as error:  # ohne Merker nicht laden: ein Schnitt bliebe unbemerkt
                 raise bundles.LoadError(f"{pfad.name}: Merker laden-offen nicht schreibbar ({type(error).__name__})") from None
             self._docker_load(pfad)  # ein Fehler laesst den Merker stehen: der Speicher kann halb beschrieben sein

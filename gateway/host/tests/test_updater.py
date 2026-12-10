@@ -4865,3 +4865,36 @@ def test_die_lade_sperre_ist_nach_einem_scheiternden_load_frei(tmp_path):
     world.load_error = "Frist ueberschritten"
     assert world.updater.run_once() == "vorlaeufig"
     assert world.laden_merker() == "boot-1" and _lade_sperre_frei(tmp_path)
+
+
+def _merker_setzen(tmp_path, text):
+    pfad = tmp_path / "host" / "laden-offen"
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(text)
+
+
+def test_ein_merker_eines_fremden_boots_wird_nicht_ueberschrieben_der_updater_laedt_nicht(tmp_path, caplog):
+    """Ein Merker eines vorigen Boots gehoert dem Erststart (er heilt); ueberschriebe der Updater ihn, saehe der Erststart
+    `alter_boot == boot` und heilte nicht. Vorlaeufig: der naechste Erststart raeumt den Merker ab."""
+    world = World(tmp_path)
+    _merker_setzen(tmp_path, "boot-alt\n")
+    with caplog.at_level("WARNING"):
+        assert world.updater.run_once() == "vorlaeufig"
+    assert world.loaded == [] and world.laden_merker() == "boot-alt" and _lade_sperre_frei(tmp_path)
+    assert "boot-alt" not in caplog.text  # der Inhalt des Merkers steht nicht im Log
+
+
+@pytest.mark.parametrize("inhalt", ["boot-1\n", "", "\n"], ids=["eigener_boot", "leer", "nur_zeilenumbruch"])
+def test_ein_eigener_oder_leerer_merker_wird_ueberschrieben_und_der_updater_laedt(tmp_path, inhalt):
+    world = World(tmp_path)
+    _merker_setzen(tmp_path, inhalt)
+    assert world.updater.run_once() == "aktualisiert"
+    assert len(world.loaded) == 1 and world.laden_merker() is None
+
+
+def test_der_updater_laedt_wieder_sobald_der_erststart_den_fremden_merker_abgeraeumt_hat(tmp_path):
+    world = World(tmp_path)
+    _merker_setzen(tmp_path, "boot-alt\n")
+    assert world.updater.run_once() == "vorlaeufig"
+    (tmp_path / "host" / "laden-offen").unlink()  # Heilung oder ausgeschoepfte Heilung des Erststarts
+    assert world.updater.run_once() == "aktualisiert" and len(world.loaded) == 1
