@@ -14,7 +14,9 @@ diesem Waechter-Prozess seit 2 Stunden beobachtet (`time.monotonic`, kein Sprung
 `since` 2 Stunden zurueckliegt. Die Wanduhr zaehlt nur, wenn sie plausibel ist (`updater.zeit_aus_status`: Hoststatus
 synchron und frisch) und `since` eine endliche Zahl nicht in ihrer Zukunft ist; sonst zaehlt nur der monotone Zaehler. Ein
 liegengebliebener Eintrag (der Updater nimmt ihn nach dem Boot nicht auf, z. B. weil ein Geraet fehlt) haelt den Waechter
-so auch nach einem Boot nicht erneut an; ein wirklich wiederaufgenommener Auftrag setzt `since` neu und ist jung. Ebenso pausiert, solange ein
+so auch nach einem Boot nicht erneut an; ein wirklich wiederaufgenommener Auftrag setzt `since` einmal je Boot neu (der
+Updater merkt sich die Boot-Kennung im Auftrag) und ist jung; ohne plausible Uhr beim Wiederaufnehmen ist `since` null, dann
+zaehlt nur der monotone Zaehler (ein NTP-Sprung macht den Auftrag nicht nachtraeglich alt). Ebenso pausiert, solange ein
 anderer die Compose-Sperre (`updater/compose.lock`) haelt. Der Neustart nimmt die Sperre ohne zu
 warten: ein `up` des Updaters oder des Erststarts und ein `restart` ueberlappen nie, und ein gerade aktualisierter Container
 wird nicht nachtraeglich noch einmal neu gestartet."""

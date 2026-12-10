@@ -31,7 +31,7 @@ from smartheat_core import meldungen
 from startauswahl_fake import FakeStartauswahl
 
 from smartheat_gateway.version import GATEWAY_VERSION
-from smartheat_host import bundles, hoststatus, kanal, kette, updater
+from smartheat_host import bundles, hoststatus, kanal, kette, updater, waechter
 from smartheat_host.startauswahl import StartauswahlFehler
 
 ARCHIV_INHALT = b"oci-archiv-der-tests" * 50  # Inhalt egal: der Updater prueft Groesse und SHA-256, docker load ist eine Attrappe
@@ -302,7 +302,7 @@ def test_in_progress_is_persisted_before_the_switch(tmp_path):
     seen = []
     world.compose.on_up = lambda version: seen.append(world.state().in_progress) if version == "0.3.0" else None
     world.updater.run_once()
-    assert seen == [{"version": "0.3.0", "previous": "0.2.0", "since": seen[0]["since"],
+    assert seen == [{"version": "0.3.0", "previous": "0.2.0", "since": seen[0]["since"], "boot": "boot-1",
                      "zertifikat_ab": ZERTIFIKAT_VON.isoformat()}]
     assert isinstance(seen[0]["since"], float)
 
@@ -824,6 +824,50 @@ def test_recover_setzt_since_bei_echter_wiederaufnahme_neu_und_speichert_vor_up(
     assert len(gesehen) == 1 and gesehen[0] >= vorher
 
 
+def test_recover_speichert_since_null_vor_up_wenn_die_uhr_nicht_plausibel_ist(tmp_path):
+    """Boot nach Stromausfall ohne RTC: ein Wanduhrwert wirkte nach dem NTP-Sprung Stunden alt und beendete die Pause des
+    Waechters mitten im Start. Ohne plausible Uhr ist `since` null (dann zaehlt nur der monotone Zaehler)."""
+    world = World(tmp_path)
+    world.now = None
+    _interrupted(world)
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress) if version == "0.3.0" else None
+    world.updater.recover()
+    assert len(gesehen) == 1 and gesehen[0]["since"] is None and gesehen[0]["boot"] == "boot-1"
+
+
+def test_recover_im_selben_boot_laesst_since_und_kennung_stehen(tmp_path):
+    """`recover` laeuft bei jedem `run_once` mit offenem Auftrag: ein dauerhafter Fehler nach dem Speichern darf `since` nicht
+    immer wieder neu setzen, sonst pausierte der Waechter unbegrenzt. Nach 2 h monoton endet die Pause."""
+    world = World(tmp_path)
+    _interrupted(world)
+
+    def kippt(version):
+        if version == "0.3.0":
+            raise RuntimeError("dauerhafter Fehler nach dem Speichern")
+
+    world.compose.on_up = kippt
+    with pytest.raises(RuntimeError):
+        world.updater.recover()
+    erst = dict(world.state().in_progress)
+    assert erst["since"] != 0.0 and erst["boot"] == "boot-1"
+    with pytest.raises(RuntimeError):
+        world.updater.recover()
+    assert world.state().in_progress == erst
+    pause, beobachtet = waechter.auftrag_beobachten(world.state(), None, 0.0)
+    assert pause is True
+    assert waechter.auftrag_beobachten(world.state(), beobachtet, waechter.AUFTRAG_ALTER_MAX_SEKUNDEN)[0] is False
+
+
+def test_recover_in_einem_neuen_boot_setzt_since_neu(tmp_path):
+    world = World(tmp_path)
+    _interrupted(world, boot="boot-0")
+    gesehen = []
+    world.compose.on_up = lambda version: gesehen.append(world.state().in_progress) if version == "0.3.0" else None
+    world.updater.recover()
+    assert gesehen[0]["since"] != 0.0 and gesehen[0]["boot"] == "boot-1"
+
+
 def test_recover_laesst_since_beim_fehlenden_geraet_unveraendert(tmp_path):
     """Ein liegengebliebener Auftrag (Geraet fehlt, nichts wird aufgenommen) bleibt alt: der Waechter pausiert dafuer nicht
     nach jedem Boot erneut."""
@@ -843,6 +887,14 @@ def test_recover_laesst_since_beim_rueckweg_unveraendert(tmp_path):
     world.compose.on_up = lambda version: gesehen.append(world.state().in_progress["since"])
     world.updater.recover()
     assert gesehen == [0.0] and world.state().in_progress["since"] == 0.0
+
+
+def test_scheiternder_rueckweg_behaelt_since_null(tmp_path):
+    """Ein `since` null (keine plausible Uhr beim Wiederaufnehmen) bleibt null: keine Wanduhr-Zeit einer unplausiblen Uhr."""
+    world = World(tmp_path, fail_up={"0.2.0"})
+    _interrupted(world, rollback="ungesund", since=None)
+    world.updater.recover()
+    assert world.state().in_progress["since"] is None and world.state().in_progress["rollback"] == "ungesund"
 
 
 def test_recover_rolls_back_when_the_restart_fails(tmp_path):
@@ -3623,6 +3675,7 @@ def test_installieren_dann_probestart_neustart(tmp_path):
     assert ("pull", NEU) in world.compose.calls and ("up", NEU) not in world.compose.calls
     assert world.state().current == ALT and world.api.results == []  # current/previous wechseln erst nach der Netzprobe
     assert world.state().system_installfehler == 0
+    assert world.state().in_progress["boot"] == "boot-1"  # der Auftrag traegt die Boot-Kennung seiner Anlage
 
 
 def test_install_scheitert_einmal_vorlaeufig_zweimal_abgelehnt(tmp_path, caplog):

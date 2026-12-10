@@ -16,7 +16,7 @@ Zustand in updater/state.json (atomar, 0644), Format:
     {"current": str|null, "previous": str|null, "rejected": [str],
      "rejected_context": {"updater": str, "roots": str}|null,
      "zertifikat_untergrenze": str|null,
-     "in_progress": {"version": str, "previous": str|null, "since": float, "zertifikat_ab": str (optional),
+     "in_progress": {"version": str, "previous": str|null, "since": float|null, "boot": str (optional), "zertifikat_ab": str (optional),
                      "rollback": str (optional), "reject": false (optional)}|null,
      "pending_reports": [{"version": str, "result": str, "reason": str}],
      "system": {"version": str, "phase": "installiere"|"installiert"|"probestart"|"bestaetigt"|"zurueck",
@@ -31,7 +31,8 @@ ein Wanduhr-Zeitpunkt (traegt ueber Neustarts); fehlt er (keine synchrone Uhr be
 weiter als der Abstand in der Zukunft (Uhr zurueckgesprungen), gilt der Abstand ab dem ersten Durchlauf mit synchroner Uhr.
 
 in_progress wird vor `compose up` geschrieben und uebersteht einen Stromausfall: recover() startet das Bundle dann
-erneut (up ist idempotent) und wartet auf Gesundheit. Ist "rollback" gesetzt (Grund), scheiterte der Rueckweg auf
+erneut (up ist idempotent) und wartet auf Gesundheit. Dabei setzt recover() `since` und `boot` (Boot-Kennung) nur einmal je
+Boot neu, `since` nur mit plausibler Uhr (sonst null); der Waechter pausiert nur fuer einen jungen Auftrag. Ist "rollback" gesetzt (Grund), scheiterte der Rueckweg auf
 `previous`; recover()/run_once wiederholen ihn, bevor sonst etwas geschieht, und melden das Ergebnis erst danach
 ("reject": false = die Version kommt danach nicht nach rejected, siehe unten).
 rejected hat je Eintrag "<version>@<sha256 ueber Fingerabdruck des Release-Zertifikats + manifest_sha256>": eine neu
@@ -945,11 +946,17 @@ class Updater:
                 logger.warning("Unterbrochenes Update auf %s wartet: Geraet fehlt (%s)", version, ", ".join(missing))
                 return
         logger.warning("Unterbrochenes Update auf %s gefunden, starte es erneut und pruefe Gesundheit", version)
-        # Echte Wiederaufnahme: der Auftrag ist wieder jung (der Waechter pausiert nur fuer einen jungen Auftrag), gespeichert
-        # vor `up`, damit er die neue Kennung waehrend des Starts sieht. Ein liegengebliebener Auftrag (Geraet fehlt,
-        # Rueckweg, unlesbar) behaelt sein altes `since`.
-        progress["since"] = time.time()
-        state.save(self._state_path)
+        # Echte Wiederaufnahme, einmal je Boot: der Auftrag gilt wieder als jung (der Waechter pausiert nur fuer einen jungen
+        # Auftrag), gespeichert vor `up`, damit er die neue Kennung waehrend des Starts sieht. Ohne plausible Uhr (Boot nach
+        # Stromausfall, keine RTC) ist `since` None: nach dem NTP-Sprung wirkte ein Wanduhrwert sonst Stunden alt und beendete
+        # die Pause mitten im Start; dann zaehlt im Waechter nur der monotone Zaehler. Ein Wiederholen im selben Boot (jeder
+        # `run_once` mit offenem Auftrag) laesst `since` stehen, sonst pausierte der Waechter bei einem dauerhaften Fehler
+        # nach dem Speichern unbegrenzt. Ein liegengebliebener Auftrag (Geraet fehlt, Rueckweg, unlesbar) behaelt sein `since`.
+        boot = self._boot_id()
+        if progress.get("boot") != boot:
+            progress["since"] = time.time() if self._uhr() is not None else None
+            progress["boot"] = boot
+            state.save(self._state_path)
         try:
             self._compose.up(version)
         except bundles.ComposeError as error:
@@ -1059,7 +1066,7 @@ class Updater:
             return "vorlaeufig"
         try:
             with self._compose.sperre():  # Auftrag schreiben und starten unteilbar gegen den Erststart (compose up der alten Version)
-                state.in_progress = {"version": version, "previous": state.current, "since": time.time(),
+                state.in_progress = {"version": version, "previous": state.current, "since": time.time(), "boot": self._boot_id(),
                                      "zertifikat_ab": zertifikat.not_valid_before_utc.isoformat()}
                 state.save(self._state_path)  # vor dem Umschalten: ein Stromausfall findet den Auftrag wieder
                 self._compose.up(version)
@@ -1393,7 +1400,7 @@ class Updater:
         # Fehlstart (`system_fehlstart`, abgelehnt): eine sichere, aber unter Umstaenden unnoetige Ablehnung.
         auftrag["phase"] = "installiert"
         state.system_installfehler = 0
-        state.in_progress = {"version": version, "previous": state.current, "since": time.time(),
+        state.in_progress = {"version": version, "previous": state.current, "since": time.time(), "boot": self._boot_id(),
                              "zertifikat_ab": paket.zertifikat.not_valid_before_utc.isoformat()}
         state.save(self._state_path)
         try:
@@ -1764,7 +1771,8 @@ class Updater:
                 logger.error("Rueckweg auf %s gescheitert (%s), wird wiederholt", previous, error)
                 since = progress.get("since")
                 state.in_progress = {"version": version, "previous": previous,
-                                     "since": since if isinstance(since, float) else time.time(), "rollback": reason}
+                                     "since": since if since is None or isinstance(since, float) else time.time(),
+                                     "rollback": reason}
                 if not reject:
                     state.in_progress["reject"] = False
                 state.save(self._state_path)

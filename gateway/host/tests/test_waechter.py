@@ -172,8 +172,9 @@ def test_ein_liegengebliebener_container_auftrag_pausiert_nicht_endlos(root):
 
 @pytest.mark.parametrize("since", [-1e12, 1e18, float("nan"), None, "gestern"])
 def test_die_wanduhr_des_auftrags_zaehlt_nicht_aelter_zukunft_nan_fehlend(root, since):
-    """Ein Stromausfall > 2 h, eine Uhr in der Zukunft, NaN oder ein fehlendes `since` aendern nichts: gemessen wird ab
-    der ersten Beobachtung in diesem Prozess, frisch beobachtet pausiert, nach der Grenze nicht mehr."""
+    """Ohne Uhr (Standard dieser Tests) zaehlt `since` nie, auch nicht bei Zukunft, NaN, Text oder null (der Updater speichert
+    null ohne plausible Uhr): gemessen wird ab der ersten Beobachtung in diesem Prozess, frisch beobachtet pausiert, nach der
+    Grenze nicht mehr."""
     _state(root, in_progress=_auftrag(since))
     pause, beobachtet = _beobachten(root, None, 7.0)
     assert pause is True
@@ -295,11 +296,16 @@ def test_schritt_liest_die_wanduhr_auch_unter_der_sperre(root):
     assert compose.neustarts == [] and zustand["neustarts"] == [] and zustand["unhealthy_folge"] == 0
 
 
-def test_ein_stromausfall_laesst_den_wiederaufgenommenen_auftrag_nicht_alt_wirken(root):
-    """Der Updater nimmt nach dem Boot einen Auftrag wieder auf (`since` ist Stunden alt): der neue Waechter-Prozess sieht
-    ihn zum ersten Mal und pausiert waehrend der Gesundheitsprueung."""
-    _state(root, in_progress=_auftrag(since=1_800_000_000.0 - 5 * 3600))
-    assert _beobachten(root, None, 40.0)[0] is True
+def test_ein_ohne_plausible_uhr_wiederaufgenommener_auftrag_zaehlt_auch_nach_dem_uhrsprung_nur_monoton(root):
+    """Der Updater nimmt nach einem Boot ohne plausible Uhr (keine RTC) einen Auftrag wieder auf und speichert `since` als
+    null. Springt die Wanduhr danach per NTP auf die richtige Zeit, wirkt der Auftrag nicht alt: die Pause endet erst, wenn
+    der Auftrag monoton 2 h beobachtet wird."""
+    _state(root, in_progress=_auftrag(since=None))
+    grenze = waechter.AUFTRAG_ALTER_MAX_SEKUNDEN
+    pause, beobachtet = _beobachten_mit_uhr(root, None, 40.0, _uhr())
+    assert pause is True
+    assert _beobachten_mit_uhr(root, beobachtet, 40.0 + grenze - 1, _uhr())[0] is True
+    assert _beobachten_mit_uhr(root, beobachtet, 40.0 + grenze, _uhr())[0] is False
 
 
 def test_eine_neue_kennung_misst_neu(root):
