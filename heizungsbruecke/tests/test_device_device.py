@@ -1481,6 +1481,50 @@ def test_notifications_are_batched_and_sent_again_after_a_reconnect(tmp_path):
     assert [i["key"] for i in world.link.of("up/notifications")[-1]["items"]] == [fuehler_key]
 
 
+def test_der_rueckruf_zu_gesendeten_meldungen_bleibt_ohne_verbindung_aus(tmp_path):
+    world = World(tmp_path)
+    world.verbinden()
+    gerufen = []
+    world.device.meldungen_gesendet = gerufen.append
+    world.device.meldung("notbetrieb", meldungen.neu("meldung.notbetrieb"), offen=True)
+    world.link.connected = False  # publish liefert None: nichts ist gesendet
+    world.device.schritt()
+    assert gerufen == [] and world.link.of("up/notifications") == []
+    world.link.connected = True
+    world.device.schritt()
+    assert [[i["key"] for i in items] for items in gerufen] == [["notbetrieb"]]
+
+
+def test_der_rueckruf_zu_gesendeten_meldungen_bekommt_genau_die_gesendeten_items(tmp_path):
+    world = World(tmp_path)
+    world.verbinden()
+    gerufen = []
+    world.device.meldungen_gesendet = gerufen.append
+    for i in range(51):
+        world.device.meldung(f"raumfuehler:0x{i:02x}", meldungen.neu("meldung.raumfuehler_ok", fuehler="Bad"), offen=True)
+    world.device.schritt()
+    (batch,) = world.link.of("up/notifications")
+    assert len(gerufen) == 1 and len(gerufen[0]) == 50
+    assert [i["key"] for i in gerufen[0]] == [i["key"] for i in batch["items"]]
+
+
+def test_ein_werfender_rueckruf_zu_gesendeten_meldungen_unterbricht_den_takt_nicht(tmp_path, caplog):
+    world = World(tmp_path)
+    world.verbinden()
+
+    def wirft(items):
+        raise RuntimeError("geheim")
+
+    world.device.meldungen_gesendet = wirft
+    world.device.meldung("notbetrieb", meldungen.neu("meldung.notbetrieb"), offen=True)
+    world.device.schritt()
+    assert [i["key"] for i in world.link.of("up/notifications")[-1]["items"]] == ["notbetrieb"]
+    assert "scheiterte (RuntimeError)" in caplog.text and "geheim" not in caplog.text
+    world.clock.now += device.MELDUNGEN_MIN_SECONDS
+    world.device.schritt()
+    assert len(world.link.of("up/notifications")) == 1  # als gesendet vermerkt: nichts geht doppelt hinaus
+
+
 def test_eine_erzeugermeldung_traegt_quelle_und_roh_auf_dem_draht_andere_meldungen_nicht(tmp_path):
     world = World(tmp_path)
     world.verbinden()

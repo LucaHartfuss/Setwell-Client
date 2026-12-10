@@ -1,7 +1,8 @@
-"""Diagnoseseite auf dem Geraetekern - Zustand statt Uebernahmestatus, Hinweise, eigene Meldungen,
-abgelehnte Konfiguration, nie ein Uebernahme-Code. Schutz gegen DNS-Rebinding und
-fremde Clients. Die Seite verlangt eine Sitzung (Anmeldung: test_anmeldung.py); die Tests hier fragen mit einer
-gueltigen Sitzung (COOKIE), der Gesundheitsserver braucht keine."""
+"""Geraeteseite auf dem Geraetekern - Zustand statt Uebernahmestatus, Hinweise, eigene Meldungen, abgelehnte
+Konfiguration, nie ein Uebernahme-Code. Die Seite antwortet nur einem Handy im offenen Hotspot (Tor, Sitzung und WLAN-Wahl:
+test_diagnose_nur_hotspot.py, test_diagnose_hotspot_zugang.py); die Tests hier fragen als Handy im Hotspot (IM_BEREICH). Schutz
+gegen DNS-Rebinding und fremde Clients, Grenzen der Verbindungen und Sprache der Seite; der gesonderte Gesundheitsserver
+(`nur_health`) braucht weder Hotspot noch Sitzung."""
 import contextlib
 import http.client
 import json
@@ -9,23 +10,22 @@ import re
 import socket
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from geraet_fakes import geraet_fuer
+from hotspot_fakes import IM_BEREICH, FakeWlan, bereich_setzen, sitzung_holen
 
 from smartheat_core import dateien
 from smartheat_device import wire
 from smartheat_device.host import Anzeige
 from smartheat_gateway import diagnose as diagnostics
 from smartheat_gateway import lokale_texte
-from smartheat_gateway.anmeldung import Zugang
+from smartheat_gateway.anmeldung import passwort_eintrag
 from smartheat_gateway.diagnose import (
     host_allowed,
     parse_hostnames,
-    render_anmeldung,
     render_html,
     seite,
     start_server,
@@ -33,13 +33,52 @@ from smartheat_gateway.diagnose import (
 from smartheat_gateway.paths import Paths
 
 ZUSTAND_TEXTE = lokale_texte.gruppe("de", "zustand")
-ZUGANG = Zugang(Path("/gibt/es/nicht/werk.json"))  # ohne Werk; die Sitzung genuegt fuer die Seite
-COOKIE = f"shg_sitzung={ZUGANG.sitzungen.neu()}"
 SNAPSHOT = {
     "geraet": "shg-abcdefghijklmnop", "zustand": "nicht_uebernommen", "eingerichtet": False,
     "versionen": {"gateway": "0.6.0"}, "server_ok": True, "laufzeit": None, "zigbee_stick": True, "host": {},
     "hinweise": [], "meldungen": [], "konfiguration_abgelehnt": None,
 }
+
+
+@contextlib.contextmanager
+def _seite_server(monkeypatch, snapshot_fn=lambda: SNAPSHOT, **kwargs):
+    """Die Seite mit dem Fake-Host im offenen Hotspot (DHCP-Bereich auf Loopback gesetzt); liefert `(port, wlan)`."""
+    bereich_setzen(monkeypatch)
+    wlan = FakeWlan()
+    server = start_server(0, snapshot_fn, wlan=wlan, **kwargs)
+    try:
+        yield SimpleNamespace(port=server.server_address[1], wlan=wlan)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextlib.contextmanager
+def _gesundheit_server(snapshot_fn=lambda: SNAPSHOT, hostnames=frozenset()):
+    """Der Gesundheitsserver (nur /healthz, kein Hotspot-Tor); liefert den Port."""
+    server = start_server(0, snapshot_fn, hostnames, nur_health=True)
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _http(port: int, methode: str, pfad: str, *, host: str = "127.0.0.1", body: bytes | None = None,
+          kopf: dict | None = None, von: str = IM_BEREICH, timeout: float = 5) -> tuple[int, bytes, http.client.HTTPMessage]:
+    """Eine Anfrage als Handy im Hotspot (Quelladresse `von`) ohne Sitzung; liefert Status, Koerper und Kopfzeilen."""
+    verbindung = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout, source_address=(von, 0))
+    try:
+        verbindung.request(methode, pfad, body=body, headers={"Host": host, **(kopf or {})})
+        antwort = verbindung.getresponse()
+        return antwort.status, antwort.read(), antwort.headers
+    finally:
+        verbindung.close()
+
+
+def _verbinden(port: int) -> socket.socket:
+    """Eine offene Verbindung als Handy im Hotspot (ein Absender im Hausnetz bekaeme nie eine Antwort)."""
+    return socket.create_connection(("127.0.0.1", port), timeout=5, source_address=(IM_BEREICH, 0))
 
 
 def _anzeige(zustand="regelt", **felder) -> Anzeige:
@@ -68,11 +107,11 @@ def test_every_state_has_a_text():
     assert set(ZUSTAND_TEXTE) == set(wire.ZUSTAENDE)
 
 
-def test_the_page_has_no_script_no_link_no_qr_code_and_no_device_id():
-    """Ohne Hersteller-Anmeldung und WLAN-Wahl hat die Seite weder Link noch QR-Bild; ein Code und die Geraete-ID
-    stehen nie darauf."""
+def test_the_page_has_no_script_no_image_only_the_wlan_link_and_no_device_id():
+    """Die Seite hat nur den Link zur WLAN-Wahl, kein Script, kein Bild; ein Code und die Geraete-ID stehen nie darauf."""
     page = render_html(SNAPSHOT)
-    assert "<script" not in page and "href" not in page and "<svg" not in page and "<img" not in page
+    assert "<script" not in page and "<svg" not in page and "<img" not in page
+    assert re.findall(r'href="([^"]*)"', page) == ["/wlan"]
     assert "shg-abcdefghijklmnop" not in page and "claim code" not in page.lower()
 
 
@@ -110,24 +149,20 @@ def test_every_hint_code_of_the_device_has_a_text_in_both_languages():
         assert namen == {*wire.MELDUNGEN, "konfiguration_abgelehnt"}
 
 
-def test_healthz_and_page_over_http():
-    server = start_server(0, lambda: SNAPSHOT, zugang=ZUGANG)
-    port = server.server_address[1]
+def test_the_page_over_http_has_no_healthz(monkeypatch):
+    with _seite_server(monkeypatch) as server:
+        status, body, kopf = _http(server.port, "GET", "/")
+        page = body.decode()
+        assert status == 200 and "shg-abcdefghijklmnop" not in page and 'http-equiv="refresh"' in page
+        assert kopf["Cache-Control"] == "no-store"
+        assert _http(server.port, "GET", "/healthz")[:2] == (404, b"")
 
-    def abrufen(pfad):
-        return urllib.request.urlopen(
-            urllib.request.Request(f"http://127.0.0.1:{port}{pfad}", headers={"Cookie": COOKIE}), timeout=5)
 
-    try:
-        health = json.load(abrufen("/healthz"))
-        assert health == {"server_ok": True, "runtime_status": None, "zustand": "nicht_uebernommen"}
-        response = abrufen("/")
-        page = response.read().decode()
-        assert "shg-abcdefghijklmnop" not in page and 'http-equiv="refresh"' in page
-        assert response.headers["Cache-Control"] == "no-store"
-    finally:
-        server.shutdown()
-        server.server_close()
+def test_healthz_of_the_health_server_over_http():
+    with _gesundheit_server() as port:
+        status, body, _ = _http(port, "GET", "/healthz")
+        assert status == 200
+        assert json.loads(body) == {"server_ok": True, "runtime_status": None, "zustand": "nicht_uebernommen"}
 
 
 def test_the_page_extract_takes_only_known_host_fields(geraet):
@@ -142,19 +177,6 @@ def test_without_a_device_the_page_still_renders(geraet):
     data = seite(geraet)
     assert data["zustand"] == "startet"
     assert "<title>Setwell-Gateway</title>" in render_html(data) and "SmartHeat" not in render_html(data)
-
-
-def _get(port: int, path: str, host: str) -> tuple[int, bytes, http.client.HTTPMessage]:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        connection.putrequest("GET", path, skip_host=True)
-        connection.putheader("Host", host)
-        connection.putheader("Cookie", COOKIE)
-        connection.endheaders()
-        response = connection.getresponse()
-        return response.status, response.read(), response.headers
-    finally:
-        connection.close()
 
 
 @pytest.mark.parametrize("address, allowed", [
@@ -176,30 +198,52 @@ def test_docker_bridge_and_zone_scoped_clients_are_local():
 
 def test_foreign_client_gets_403_without_content_on_every_route(monkeypatch):
     monkeypatch.setattr(diagnostics, "client_allowed", lambda address: False)
-    server = start_server(0, lambda: {"server_ok": True, "laufzeit": "regelt", "uebernommen": False}, zugang=ZUGANG)
-    port = server.server_address[1]
-    try:
-        for path in ("/", "/healthz", "/unbekannt"):
-            status, body, _ = _get(port, path, f"127.0.0.1:{port}")
-            assert (status, body) == (403, b"")
-    finally:
-        server.shutdown()
-        server.server_close()
+    with _seite_server(monkeypatch) as server:
+        for path in ("/", "/wlan", "/unbekannt"):
+            assert _http(server.port, "GET", path, host=f"127.0.0.1:{server.port}")[:2] == (403, b""), path
+    with _gesundheit_server() as port:
+        assert _http(port, "GET", "/healthz", host=f"127.0.0.1:{port}")[:2] == (403, b"")
 
 
-@pytest.mark.parametrize("path", ["/", "/healthz"])
-def test_dns_rebinding_host_is_refused_on_every_route(path):
-    server = start_server(0, lambda: SNAPSHOT, parse_hostnames("shg.lan"), zugang=ZUGANG)
-    port = server.server_address[1]
-    try:
-        status, body, headers = _get(port, path, f"evil.example:{port}")
+def test_dns_rebinding_host_is_refused_on_the_health_server():
+    with _gesundheit_server(hostnames=parse_hostnames("shg.lan")) as port:
+        status, body, headers = _http(port, "GET", "/healthz", host=f"evil.example:{port}")
         assert status == 403 and body == b"" and headers["Cache-Control"] == "no-store"
         for host in (f"192.168.2.40:{port}", f"[::1]:{port}", "localhost", f"SHG.lan:{port}"):
-            status, body, _ = _get(port, path, host)
-            assert status == 200, host
-    finally:
-        server.shutdown()
-        server.server_close()
+            assert _http(port, "GET", "/healthz", host=host)[0] == 200, host
+
+
+_WERK_EINTRAG = None
+
+
+def _werk_mit_hostname(tmp_path: Path, hostname: str = "shg-lan") -> Path:
+    """Eine gueltige Kopie von werk.json: der Hostname der Seite kommt allein von dort."""
+    global _WERK_EINTRAG
+    if _WERK_EINTRAG is None:
+        _WERK_EINTRAG = passwort_eintrag("richtiges-Passwort", bytes(range(16)))
+    pfad = tmp_path / "werk.json"
+    pfad.write_text(json.dumps({
+        "format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": hostname, "passwort": _WERK_EINTRAG,
+        "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a",
+        "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5"}), encoding="utf-8")
+    return pfad
+
+
+def test_die_seite_nimmt_keine_hostnamen_aus_der_umgebung_an(monkeypatch):
+    """`hostnames` (SHG_DIAG_HOSTNAMES) gilt nur fuer den Gesundheitsserver; auf der Seite waere es still wirkungslos."""
+    bereich_setzen(monkeypatch)
+    with pytest.raises(ValueError):
+        start_server(0, lambda: SNAPSHOT, ["shg.lan"], wlan=FakeWlan())
+
+
+def test_dns_rebinding_host_is_refused_on_the_page_outside_the_hotspot_net(monkeypatch, tmp_path):
+    """Ausserhalb des Hotspot-Netzes gibt es keine Captive-Umleitung: ein fremder Host ist 403 ohne Inhalt."""
+    with _seite_server(monkeypatch, werk_pfad=_werk_mit_hostname(tmp_path)) as server:
+        monkeypatch.setattr(diagnostics, "im_hotspot_netz", lambda adresse: False)
+        status, body, headers = _http(server.port, "GET", "/", host=f"evil.example:{server.port}")
+        assert status == 403 and body == b"" and headers["Cache-Control"] == "no-store"
+        for host in (f"192.168.2.40:{server.port}", f"[::1]:{server.port}", "localhost", f"SHG-lan:{server.port}"):
+            assert _http(server.port, "GET", "/", host=host)[0] == 200, host
 
 
 @pytest.mark.parametrize(("header", "allowed"), [
@@ -222,41 +266,17 @@ PROBE_HOSTS = [
 PROBE_PFADE = ["/hotspot-detect.html", "/generate_204", "/connecttest.txt", "/canonical.html", "/", "/healthz", "/wlan"]
 
 
-def _anfrage_mit_host(port: int, method: str, path: str, host: str, cookie: bool = False, body: bytes | None = None):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        connection.putrequest(method, path, skip_host=True)
-        connection.putheader("Host", host)
-        if cookie:
-            connection.putheader("Cookie", COOKIE)
-        if body is not None:
-            connection.putheader("Content-Type", "application/x-www-form-urlencoded")
-            connection.putheader("Content-Length", str(len(body)))
-        connection.endheaders(body)
-        response = connection.getresponse()
-        return response.status, response.read(), response.headers
-    finally:
-        connection.close()
-
-
 @pytest.fixture
-def portal_server(monkeypatch):
-    """Server fuer Clients aus dem Hotspot-Netz (der Test-Client ist Loopback; die Netzpruefung wird gesetzt)."""
-    zustand = {"hotspot": True}
-    monkeypatch.setattr(diagnostics, "im_hotspot_netz", lambda adresse: zustand["hotspot"])
-    server = start_server(0, lambda: SNAPSHOT, parse_hostnames("shg.lan"), zugang=ZUGANG)
-    try:
-        yield server.server_address[1], zustand
-    finally:
-        server.shutdown()
-        server.server_close()
+def portal_server(monkeypatch, tmp_path):
+    """Die Seite fuer Handys im Hotspot-Netz (die Netzpruefung ist gesetzt) mit dem Hostnamen shg-lan aus werk.json."""
+    with _seite_server(monkeypatch, werk_pfad=_werk_mit_hostname(tmp_path)) as server:
+        yield server
 
 
 @pytest.mark.parametrize("host", PROBE_HOSTS)
 @pytest.mark.parametrize("pfad", PROBE_PFADE)
 def test_hotspot_client_with_a_foreign_host_is_redirected_to_the_device_without_content(portal_server, host, pfad):
-    port, _ = portal_server
-    status, body, headers = _anfrage_mit_host(port, "GET", pfad, host)
+    status, body, headers = _http(portal_server.port, "GET", pfad, host=host)
     assert status == 302 and body == b""
     assert headers["Location"] == "http://10.213.47.1/"
     assert headers["Cache-Control"] == "no-store" and "Set-Cookie" not in headers
@@ -267,50 +287,43 @@ def test_the_redirect_target_is_the_hotspot_address_of_the_device():
 
 
 def test_a_session_does_not_change_the_redirect_and_leaks_nothing(portal_server):
-    port, _ = portal_server
-    status, body, headers = _anfrage_mit_host(port, "GET", "/", "captive.apple.com", cookie=True)
+    sitzung = sitzung_holen(portal_server.port)
+    status, body, headers = _http(portal_server.port, "GET", "/", host="captive.apple.com", kopf={"Cookie": sitzung})
     assert (status, body, headers["Location"]) == (302, b"", "http://10.213.47.1/")
+    assert "Set-Cookie" not in headers
 
 
-@pytest.mark.parametrize("host", ["10.213.47.1", "10.213.47.1:80", "192.168.2.40", "localhost", "shg.lan"])
+@pytest.mark.parametrize("host", ["10.213.47.1", "10.213.47.1:80", "192.168.2.40", "localhost", "shg-lan"])
 def test_hotspot_client_with_an_own_host_gets_the_page_as_before(portal_server, host):
-    port, _ = portal_server
-    status, body, headers = _anfrage_mit_host(port, "GET", "/healthz", host, cookie=True)
-    assert status == 200 and "Location" not in headers
+    status, body, headers = _http(portal_server.port, "GET", "/", host=host)
+    assert status == 200 and "Location" not in headers and b"<table>" in body
 
 
 @pytest.mark.parametrize("methode", ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
 def test_a_foreign_host_is_never_redirected_for_other_methods_than_get(portal_server, methode):
-    port, _ = portal_server
-    status, body, headers = _anfrage_mit_host(port, methode, "/anmelden", "captive.apple.com",
-                                              body=b"passwort=x" if methode == "POST" else None)
-    assert status == (403 if methode == "POST" else 501) and body == b"" and "Location" not in headers
+    """Ein POST mit fremdem Host erreicht die WLAN-Wahl nicht (kein Host-Aufruf mit Wirkung); die anderen Methoden gibt es nicht."""
+    post = methode == "POST"
+    status, body, headers = _http(portal_server.port, methode, "/wlan", host="captive.apple.com",
+                                  body=b"ssid=Haus&passwort=x" if post else None,
+                                  kopf={"Content-Type": "application/x-www-form-urlencoded"} if post else None)
+    assert status == (403 if post else 501) and body == b"" and "Location" not in headers
+    assert portal_server.wlan.wirkungen() == []
 
 
-def test_a_post_with_a_foreign_host_does_not_reach_the_login(portal_server, monkeypatch):
-    port, _ = portal_server
-    versuche = []
-    monkeypatch.setattr(ZUGANG.pruefstelle, "anmelden", lambda passwort: versuche.append(passwort) or "falsch")
-    status, _, _ = _anfrage_mit_host(port, "POST", "/anmelden", "evil.example", body=b"passwort=x")
-    assert status == 403 and versuche == []
-
-
-def test_from_the_house_network_a_foreign_host_stays_refused_without_redirect(portal_server):
-    port, zustand = portal_server
-    zustand["hotspot"] = False
+def test_outside_the_hotspot_net_a_foreign_host_stays_refused_without_redirect(portal_server, monkeypatch):
+    monkeypatch.setattr(diagnostics, "im_hotspot_netz", lambda adresse: False)
     for pfad in PROBE_PFADE:
-        status, body, headers = _anfrage_mit_host(port, "GET", pfad, "captive.apple.com")
+        status, body, headers = _http(portal_server.port, "GET", pfad, host="captive.apple.com")
         assert (status, body) == (403, b"") and "Location" not in headers, pfad
 
 
 def test_a_non_local_client_gets_no_redirect_either(portal_server, monkeypatch):
-    port, _ = portal_server
     monkeypatch.setattr(diagnostics, "client_allowed", lambda adresse: False)
-    status, body, headers = _anfrage_mit_host(port, "GET", "/", "captive.apple.com")
+    status, body, headers = _http(portal_server.port, "GET", "/", host="captive.apple.com")
     assert (status, body) == (403, b"") and "Location" not in headers
 
 
-# --- Angreifer im LAN: nur lesend, kein Zustand aendert sich, langsame und viele Verbindungen blockieren nicht ---
+# --- Angreifer im Hotspot: nur lesend, kein Zustand aendert sich, langsame und viele Verbindungen blockieren nicht ---
 
 
 @pytest.fixture(scope="module")
@@ -322,18 +335,20 @@ def _lan_server_module():
         calls.append(1)
         return SNAPSHOT
 
-    server = start_server(0, snapshot, zugang=ZUGANG)
-    try:
-        yield SimpleNamespace(port=server.server_address[1], calls=calls)
-    finally:
-        server.shutdown()
-        server.server_close()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        bereich_setzen(monkeypatch)
+        server = start_server(0, snapshot, wlan=FakeWlan())
+        try:
+            yield SimpleNamespace(port=server.server_address[1], calls=calls)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 @pytest.fixture
 def lan_server(_lan_server_module):
-    """Echter Server auf 127.0.0.1; `calls` zaehlt, wie oft der Zustand der Seite gelesen wurde (nur GET auf / und
-    /healthz); `sockets` sind offene Verbindungen des Tests, die danach geschlossen werden."""
+    """Echter Server auf 127.0.0.1; `calls` zaehlt, wie oft der Zustand der Seite gelesen wurde (nur GET auf /);
+    `sockets` sind offene Verbindungen des Tests, die danach geschlossen werden."""
     _lan_server_module.calls.clear()
     sockets: list[socket.socket] = []
     try:
@@ -344,68 +359,62 @@ def lan_server(_lan_server_module):
 
 
 def _anfrage(port: int, method: str, path: str, body: bytes | None = None, timeout: float = 5) -> tuple[int, bytes]:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        kopf = {"Cookie": COOKIE, **({"Content-Type": "application/json"} if body else {})}
-        connection.request(method, path, body=body, headers=kopf)
-        response = connection.getresponse()
-        return response.status, response.read()
-    finally:
-        connection.close()
+    kopf = {"Content-Type": "application/json"} if body else None
+    status, antwort, _ = _http(port, method, path, body=body, kopf=kopf, timeout=timeout)
+    return status, antwort
 
 
-@pytest.mark.parametrize("path", ["/", "/healthz"])
 @pytest.mark.parametrize(("method", "body"), [
     ("POST", b'{"zustand": "regelt"}'), ("PUT", b'{"zustand": "regelt"}'), ("DELETE", None),
     ("PATCH", b'{"zustand": "regelt"}'), ("HEAD", None), ("OPTIONS", None)])
-def test_other_methods_than_get_are_not_executed(lan_server, method, body, path):
-    """POST, PUT, DELETE, PATCH, HEAD und OPTIONS: 501 ohne Zustandslesen und ohne die Geraete-ID; derselbe Pfad
-    mit GET antwortet 200 und liest den Zustand (Gegenprobe: vorher war nichts gelesen)."""
+def test_other_methods_than_get_are_not_executed(lan_server, method, body):
+    """POST, PUT, DELETE, PATCH, HEAD und OPTIONS: 501 ohne Zustandslesen und ohne die Geraete-ID; GET antwortet
+    200 und liest den Zustand (Gegenprobe: vorher war nichts gelesen)."""
     assert lan_server.calls == []
-    status, antwort = _anfrage(lan_server.port, method, path, body)
-    assert status == (404 if method == "POST" and path != "/" else 501)  # ein unbekannter POST-Pfad ist 404
+    status, antwort = _anfrage(lan_server.port, method, "/", body)
+    assert status == 501
     assert b"shg-abcdefghijklmnop" not in antwort
     assert lan_server.calls == []
-    assert _anfrage(lan_server.port, "GET", path)[0] == 200
+    assert _anfrage(lan_server.port, "GET", "/")[0] == 200
     assert lan_server.calls == [1]
 
 
-@pytest.mark.parametrize("path", ["/x", "/healthz/", "/index.html", "/admin", "/HEALTHZ", "/../etc/passwd",
+@pytest.mark.parametrize("path", ["/x", "/healthz", "/healthz/", "/index.html", "/admin", "/HEALTHZ", "/anmelden", "/../etc/passwd",
                                   "/%2e%2e/etc/passwd"])
 def test_unknown_paths_answer_404_without_content_and_without_reading_the_state(lan_server, path):
     assert _anfrage(lan_server.port, "GET", path) == (404, b"")
     assert lan_server.calls == []
-    assert _anfrage(lan_server.port, "GET", "/healthz")[0] == 200
+    assert _anfrage(lan_server.port, "GET", "/")[0] == 200
     assert lan_server.calls == [1]
 
 
 def test_a_silent_or_half_sent_connection_does_not_block_a_second_request(lan_server):
     """Ein Client, der nichts sendet, und einer, der die Anfrage nie beendet: die naechste Anfrage wird trotzdem
     beantwortet (Frist 2 s; ein Server mit nur einem Faden bliebe am ersten Client haengen)."""
-    lan_server.sockets.append(socket.create_connection(("127.0.0.1", lan_server.port), timeout=5))
-    halb = socket.create_connection(("127.0.0.1", lan_server.port), timeout=5)
+    lan_server.sockets.append(_verbinden(lan_server.port))
+    halb = _verbinden(lan_server.port)
     lan_server.sockets.append(halb)
-    halb.sendall(f"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {COOKIE}\r\n".encode())  # kein Zeilenende am Kopf: nie fertig
+    halb.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # kein Zeilenende am Kopf: nie fertig
     beginn = time.monotonic()
-    status, antwort = _anfrage(lan_server.port, "GET", "/healthz", timeout=2)
-    assert status == 200 and json.loads(antwort)["zustand"] == "nicht_uebernommen"
+    status, antwort = _anfrage(lan_server.port, "GET", "/", timeout=2)
+    assert status == 200 and b"<table>" in antwort
     assert time.monotonic() - beginn < 2
     halb.sendall(b"\r\n")  # der langsame Client darf seine Anfrage beenden und wird ebenfalls beantwortet
     assert halb.recv(12).startswith(b"HTTP/1.0 200")
 
 
-def test_fifty_silent_connections_leave_healthz_answering(lan_server):
-    """Eine Flut von 50 gleichzeitigen Verbindungen ohne Anfrage haelt den Server nicht von /healthz ab."""
+def test_fifty_silent_connections_leave_the_page_answering(lan_server):
+    """Eine Flut von 50 gleichzeitigen Verbindungen ohne Anfrage haelt den Server nicht von der Seite ab."""
     for _ in range(50):
-        lan_server.sockets.append(socket.create_connection(("127.0.0.1", lan_server.port), timeout=5))
+        lan_server.sockets.append(_verbinden(lan_server.port))
     beginn = time.monotonic()
-    status, antwort = _anfrage(lan_server.port, "GET", "/healthz", timeout=2)
-    assert status == 200 and json.loads(antwort)["server_ok"] is True
+    status, antwort = _anfrage(lan_server.port, "GET", "/", timeout=2)
+    assert status == 200 and b"<table>" in antwort
     assert time.monotonic() - beginn < 2
 
 
-def test_fifty_simultaneous_requests_are_all_answered():
-    """50 Anfragen auf /healthz, deren Zustandslesen erst endet, wenn alle 50 zugleich im Handler sind (Barriere): ein
+def test_fifty_simultaneous_requests_are_all_answered(monkeypatch):
+    """50 Anfragen auf die Seite, deren Zustandslesen erst endet, wenn alle 50 zugleich im Handler sind (Barriere): ein
     Server mit nur einem Faden lieferte nie alle 50 und scheitert an der Frist; alle bekommen 200."""
     barriere = threading.Barrier(50, timeout=10)
 
@@ -413,27 +422,24 @@ def test_fifty_simultaneous_requests_are_all_answered():
         barriere.wait()
         return SNAPSHOT
 
-    server = start_server(0, snapshot, zugang=ZUGANG)
-    port = server.server_address[1]
     ergebnisse: list[int] = []
 
-    def frage() -> None:
+    def frage(port: int) -> None:
         try:
-            ergebnisse.append(_anfrage(port, "GET", "/healthz", timeout=15)[0])
+            ergebnisse.append(_anfrage(port, "GET", "/", timeout=15)[0])
         except (OSError, http.client.HTTPException):
             ergebnisse.append(-1)
 
-    faeden = [threading.Thread(target=frage) for _ in range(50)]
-    try:
-        for faden in faeden:
-            faden.start()
-        for faden in faeden:
-            faden.join(timeout=30)
-        assert ergebnisse == [200] * 50
-    finally:
-        barriere.abort()
-        server.shutdown()
-        server.server_close()
+    with _seite_server(monkeypatch, snapshot) as server:
+        faeden = [threading.Thread(target=frage, args=(server.port,)) for _ in range(50)]
+        try:
+            for faden in faeden:
+                faden.start()
+            for faden in faeden:
+                faden.join(timeout=30)
+            assert ergebnisse == [200] * 50
+        finally:
+            barriere.abort()
 
 
 # --- Obergrenzen: Verbindungsfrist und gleichzeitige Verbindungen (BR-GW-3) ---
@@ -449,7 +455,8 @@ def server_mit_grenzen(monkeypatch):
     def starten(frist: float, maximum: int, *, nur_health: bool = False):
         monkeypatch.setattr(diagnostics, "VERBINDUNG_FRIST_SECONDS", frist)
         monkeypatch.setattr(diagnostics, "MAX_VERBINDUNGEN", maximum)
-        server = start_server(0, lambda: SNAPSHOT, nur_health=nur_health, zugang=None if nur_health else ZUGANG)
+        bereich_setzen(monkeypatch)
+        server = start_server(0, lambda: SNAPSHOT, nur_health=nur_health, wlan=None if nur_health else FakeWlan())
         gestartet.append(server)
         return SimpleNamespace(port=server.server_address[1], sockets=sockets)
 
@@ -480,18 +487,18 @@ def _geschlossen(verbindung: socket.socket, frist: float) -> bool:
 
 
 def test_a_silent_connection_is_closed_after_the_connection_deadline(kurze_grenzen):
-    stumm = socket.create_connection(("127.0.0.1", kurze_grenzen.port), timeout=5)
+    stumm = _verbinden(kurze_grenzen.port)
     kurze_grenzen.sockets.append(stumm)
     assert _geschlossen(stumm, 3)
 
 
 def test_a_connection_that_drips_the_header_is_closed_after_the_deadline_too(kurze_grenzen):
     """Ein Byte alle 0,2 s hielte jede Leseoperation einzeln unter der Frist: sie gilt fuer die ganze Verbindung."""
-    tropf = socket.create_connection(("127.0.0.1", kurze_grenzen.port), timeout=5)
+    tropf = _verbinden(kurze_grenzen.port)
     kurze_grenzen.sockets.append(tropf)
     beginn = time.monotonic()
     try:
-        for byte in b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Langsam: " + b"a" * 100:
+        for byte in b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Langsam: " + b"a" * 100:
             tropf.sendall(bytes([byte]))
             time.sleep(0.2)
             if time.monotonic() - beginn > 4:
@@ -503,15 +510,15 @@ def test_a_connection_that_drips_the_header_is_closed_after_the_deadline_too(kur
 
 def test_connections_over_the_limit_are_closed_at_once_and_a_freed_slot_serves_again(server_mit_grenzen):
     server = server_mit_grenzen(2.0, 3)  # grosse Frist: der Test haengt nicht an der Geschwindigkeit des Runners
-    belegt = [socket.create_connection(("127.0.0.1", server.port), timeout=5) for _ in range(3)]
+    belegt = [_verbinden(server.port) for _ in range(3)]
     server.sockets.extend(belegt)
     time.sleep(0.1)  # die drei Verbindungen sind im Server angenommen
-    zuviel = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    zuviel = _verbinden(server.port)
     server.sockets.append(zuviel)
     assert _geschlossen(zuviel, 1.0)  # vor Ablauf der Frist von 2 s der belegten Verbindungen
     # Gegenprobe: nach Ablauf der Frist sind die Plaetze frei, eine Anfrage wird beantwortet
     assert all(_geschlossen(verbindung, 5) for verbindung in belegt)
-    assert _anfrage(server.port, "GET", "/healthz")[0] == 200
+    assert _anfrage(server.port, "GET", "/")[0] == 200
 
 
 def test_the_health_server_answers_while_every_place_of_the_diagnostic_page_is_taken(server_mit_grenzen):
@@ -519,10 +526,10 @@ def test_the_health_server_answers_while_every_place_of_the_diagnostic_page_is_t
     Gesundheitsserver mit eigenen Plaetzen (nur auf dem Loopback des Hosts veroeffentlicht) und bekommen weiter 200."""
     diagnose = server_mit_grenzen(5.0, 3)
     health = server_mit_grenzen(5.0, 3, nur_health=True)
-    belegt = [socket.create_connection(("127.0.0.1", diagnose.port), timeout=5) for _ in range(3)]
+    belegt = [_verbinden(diagnose.port) for _ in range(3)]
     diagnose.sockets.extend(belegt)
     time.sleep(0.1)
-    zuviel = socket.create_connection(("127.0.0.1", diagnose.port), timeout=5)
+    zuviel = _verbinden(diagnose.port)
     diagnose.sockets.append(zuviel)
     assert _geschlossen(zuviel, 1.0)  # die Plaetze der Diagnoseseite sind erschoepft (Gegenprobe)
     status, antwort = _anfrage(health.port, "GET", "/healthz", timeout=2)
@@ -535,42 +542,27 @@ def test_the_health_server_serves_nothing_but_healthz(server_mit_grenzen, path):
     assert _anfrage(health.port, "GET", path) == (404, b"")
 
 
-def test_geraete_id_kommt_nie_in_eine_antwort_und_kein_code_entsteht(geraet):
-    """S-2, S-13: auch an einem nicht uebernommenen Geraet steht die Geraete-ID in keiner Antwort - nicht auf der
-    Anmeldeseite, nicht in einer Weiterleitung, nicht auf /healthz, auch mit Sitzung nicht; einen Code gibt es nicht."""
+def test_geraete_id_kommt_nie_in_eine_antwort_und_kein_code_entsteht(geraet, monkeypatch):
+    """S-2, S-13: auch an einem nicht uebernommenen Geraet steht die Geraete-ID in keiner Antwort - nicht auf der Seite,
+    nicht auf /wlan, nicht auf /healthz des Gesundheitsservers; einen Code gibt es nicht."""
     geraet.letzte_anzeige = _anzeige("nicht_uebernommen", device_state="nicht_uebernommen", eingerichtet=False)
     kennung = geraet.device.identity.device_id
     assert not {"code", "geraet", "code_hinweis"} & set(seite(geraet))
-    server = start_server(0, lambda: seite(geraet), zugang=ZUGANG)
-    port = server.server_address[1]
-    try:
-        for pfad in ("/", "/healthz", "/anmelden", "/x"):
-            status, koerper, kopf = _anfrage_ohne_sitzung(port, pfad)
-            text = koerper + str(kopf).encode()
-            assert kennung.encode() not in text, pfad
-        assert _anfrage_ohne_sitzung(port, "/")[0] == 303
-        mit = _anfrage(port, "GET", "/")
-        assert mit[0] == 200 and kennung.encode() not in mit[1]
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def _anfrage_ohne_sitzung(port: int, path: str) -> tuple[int, bytes, http.client.HTTPMessage]:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        connection.request("GET", path)
-        response = connection.getresponse()
-        return response.status, response.read(), response.headers
-    finally:
-        connection.close()
+    with _seite_server(monkeypatch, lambda: seite(geraet)) as server:
+        for pfad in ("/", "/wlan", "/healthz", "/anmelden", "/x"):
+            status, koerper, kopf = _http(server.port, "GET", pfad)
+            assert kennung.encode() not in koerper + str(kopf).encode(), pfad
+        assert _http(server.port, "GET", "/")[0] == 200
+    with _gesundheit_server(lambda: seite(geraet)) as port:
+        status, koerper, kopf = _http(port, "GET", "/healthz")
+        assert status == 200 and kennung.encode() not in koerper + str(kopf).encode()
 
 
 def test_a_client_that_resets_the_connection_leaves_no_traceback_but_a_real_error_does(capsys):
     """Trennt oder setzt ein Client mitten in der Antwort zurueck (ConnectionError, TimeoutError), schreibt der Server
     keinen Traceback ins Journal; jeder andere Fehler im Handler, auch ein sonstiger OSError (Datei, Platte), bleibt
     sichtbar (Gegenprobe)."""
-    server = start_server(0, lambda: SNAPSHOT, zugang=ZUGANG)
+    server = start_server(0, lambda: SNAPSHOT, wlan=FakeWlan())
     try:
         for fehler in (ConnectionResetError("weg"), BrokenPipeError("weg"), ConnectionAbortedError("Budget"),
                        TimeoutError("zu lang")):
@@ -595,8 +587,8 @@ def test_a_client_that_resets_the_connection_leaves_no_traceback_but_a_real_erro
 
 
 def _get_mit_fuellung(fuellzeilen: int, zeilenlaenge: int = 60) -> bytes:
-    """Eine GET-Anfrage auf /healthz mit gueltiger Sitzung und `fuellzeilen` Kopfzeilen X-Fuell."""
-    zeilen = [b"GET /healthz HTTP/1.1", b"Host: 127.0.0.1", f"Cookie: {COOKIE}".encode()]
+    """Eine GET-Anfrage auf die Seite mit `fuellzeilen` Kopfzeilen X-Fuell."""
+    zeilen = [b"GET / HTTP/1.1", b"Host: 127.0.0.1"]
     zeilen += [b"X-Fuell: " + b"a" * zeilenlaenge] * fuellzeilen
     return b"\r\n".join(zeilen) + b"\r\n\r\n"
 
@@ -624,56 +616,53 @@ def test_a_request_is_read_up_to_exactly_the_budget_per_connection(lan_server, m
     """Randwert: eine Anfrage von genau 16384 Byte wird beantwortet, ein Byte mehr schliesst die Verbindung
     ohne Antwort (Gegenprobe: ohne Budget bekaeme auch die laengere Anfrage 200)."""
     anfrage = _gesamt_anfrage(16384 + mehr)  # das Budget aus der Spec, nicht aus der Konstante gelesen
-    verbindung = socket.create_connection(("127.0.0.1", lan_server.port), timeout=5)
+    verbindung = _verbinden(lan_server.port)
     lan_server.sockets.append(verbindung)
     verbindung.sendall(anfrage)
     assert _antwort_status(verbindung) == (200 if angenommen else None)
 
 
-def test_a_header_flood_closes_the_connection_without_traceback_and_a_login_works_afterwards(lan_server, capfd):
+def test_a_header_flood_closes_the_connection_without_traceback_and_the_next_request_is_answered(lan_server, capfd):
     """98 Zeilen zu je 65 KB (das Maximum von http.client): der Server liest nur bis zum Budget, schliesst ohne Antwort und
     ohne Traceback im Journal; die naechste Anfrage wird beantwortet."""
-    verbindung = socket.create_connection(("127.0.0.1", lan_server.port), timeout=5)
+    verbindung = _verbinden(lan_server.port)
     lan_server.sockets.append(verbindung)
     with contextlib.suppress(OSError):  # der Server hat schon geschlossen
         verbindung.sendall(_get_mit_fuellung(98, 65000))
     assert _antwort_status(verbindung) is None
-    assert _anfrage(lan_server.port, "GET", "/healthz")[0] == 200
+    assert _anfrage(lan_server.port, "GET", "/")[0] == 200
     assert capfd.readouterr().err == ""
 
 
-def test_a_flood_of_connections_with_huge_headers_keeps_the_memory_of_the_process_small():
+def test_a_flood_of_connections_with_huge_headers_keeps_the_memory_of_the_process_small(monkeypatch):
     """32 Verbindungen gleichzeitig, je 98 Kopfzeilen zu 65 KB (rund 6,4 MB): ohne Budget haelt der Server je Verbindung die
     ganze Anfrage (Spitze > 200 MB, im Feld ueber 3 GB bei 64 Verbindungen); mit dem Budget bleibt die Spitze der Python-
     Allokationen unter 16 MB (gemessen rund 3 MB, ohne Budget rund 125 MB). tracemalloc statt RSS: stabil und unabhaengig vom Allokator."""
     import tracemalloc
     tracemalloc.start()
-    server = start_server(0, lambda: SNAPSHOT, zugang=ZUGANG)
-    port = server.server_address[1]
     anfrage = _get_mit_fuellung(98, 65000)
     los = threading.Barrier(32, timeout=20)
 
-    def flut() -> None:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=10) as verbindung:
-                los.wait()
-                verbindung.sendall(anfrage)
-        except (OSError, threading.BrokenBarrierError):
-            pass  # der Server hat frueh geschlossen: gewollt
+    with _seite_server(monkeypatch) as server:
+        def flut() -> None:
+            try:
+                with _verbinden(server.port) as verbindung:
+                    los.wait()
+                    verbindung.sendall(anfrage)
+            except (OSError, threading.BrokenBarrierError):
+                pass  # der Server hat frueh geschlossen: gewollt
 
-    faeden = [threading.Thread(target=flut) for _ in range(32)]
-    try:
-        tracemalloc.reset_peak()
-        basis = tracemalloc.get_traced_memory()[0]
-        for faden in faeden:
-            faden.start()
-        for faden in faeden:
-            faden.join(timeout=60)
-        spitze = tracemalloc.get_traced_memory()[1] - basis
-    finally:
-        tracemalloc.stop()
-        server.shutdown()
-        server.server_close()
+        faeden = [threading.Thread(target=flut) for _ in range(32)]
+        try:
+            tracemalloc.reset_peak()
+            basis = tracemalloc.get_traced_memory()[0]
+            for faden in faeden:
+                faden.start()
+            for faden in faeden:
+                faden.join(timeout=60)
+            spitze = tracemalloc.get_traced_memory()[1] - basis
+        finally:
+            tracemalloc.stop()
     assert not any(faden.is_alive() for faden in faeden)
     assert spitze < 16 * 1024 * 1024, spitze
 
@@ -723,10 +712,10 @@ def test_schluessel_de_gleich_en_und_nur_einfache_platzhalter():
             assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}", "{sekunden}"}
 
 
-def test_jeder_zustand_und_jedes_anmeldeergebnis_hat_einen_text_in_beiden_sprachen():
+def test_jeder_zustand_hat_einen_text_in_beiden_sprachen():
     for sprache in ("de", "en"):
         assert set(lokale_texte.gruppe(sprache, "zustand")) == set(wire.ZUSTAENDE)
-        assert set(lokale_texte.gruppe(sprache, "anmeldung")) == {"falsch", "gesperrt", "belegt", "kein_werk"}
+
 
 def _gerippe(page: str) -> list[str]:
     """Nur die Tags in Reihenfolge, ohne Text und ohne den Wert von lang."""
@@ -756,28 +745,9 @@ def test_die_seite_ohne_sprache_ist_englisch_und_mit_de_deutsch():
     assert ">yes<" in en and ">no<" in en and ">unknown<" in en and "ja" not in re.sub(r"<[^>]+>", " ", en).split()
 
 
-def test_die_anmeldeseite_gibt_es_in_beiden_sprachen():
-    for ergebnis in (None, "falsch", "gesperrt", "belegt", "kein_werk"):
-        de, en = render_anmeldung(ergebnis, "de"), render_anmeldung(ergebnis, "en")
-        assert _gerippe(de) == _gerippe(en) and de != en
-        assert LANG_RE.search(de).group(1) == "de" and LANG_RE.search(en).group(1) == "en"
-    assert "Passwort" in render_anmeldung(None, "de") and "Password" in render_anmeldung(None, "en")
-    assert LANG_RE.search(render_anmeldung()).group(1) == "en"
-
-
-def _mit_sprache(port: int, pfad: str, accept: str | None, method: str = "GET", body: bytes | None = None):
-    kopf = {"Cookie": COOKIE}
-    if accept is not None:
-        kopf["Accept-Language"] = accept
-    if body is not None:
-        kopf["Content-Type"] = "application/x-www-form-urlencoded"
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        connection.request(method, pfad, body=body, headers=kopf)
-        antwort = connection.getresponse()
-        return antwort.status, antwort.read().decode()
-    finally:
-        connection.close()
+def _mit_sprache(port: int, pfad: str, accept: str | None) -> tuple[int, str]:
+    status, body, _ = _http(port, "GET", pfad, kopf=None if accept is None else {"Accept-Language": accept})
+    return status, body.decode()
 
 
 @pytest.mark.parametrize(("accept", "erwartet"), [
@@ -785,18 +755,16 @@ def _mit_sprache(port: int, pfad: str, accept: str | None, method: str = "GET", 
     ("en, de;q=0.1", "en"),
 ])
 def test_die_seite_folgt_dem_kopf_ueber_http(lan_server, accept, erwartet):
-    for pfad in ("/", "/anmelden"):
+    for pfad in ("/", "/wlan"):
         status, page = _mit_sprache(lan_server.port, pfad, accept)
         assert status == 200 and LANG_RE.search(page).group(1) == erwartet
-    status, page = _mit_sprache(lan_server.port, "/anmelden", accept, "POST", b"passwort=x")
-    assert LANG_RE.search(page).group(1) == erwartet  # auch die Antwort auf eine Anmeldung (hier ohne Werk: 503)
 
 
 @pytest.mark.parametrize("fremd", [
     '"><script>alert(1)</script>', "xx-ZZ-evil", "de\"; onload=\"x", "FR-ch;q=0.9, <b>fett</b>", "../../etc/passwd",
 ])
 def test_der_sprachkopf_wird_nie_ausgegeben(lan_server, fremd):
-    for pfad in ("/", "/anmelden"):
+    for pfad in ("/", "/wlan"):
         status, page = _mit_sprache(lan_server.port, pfad, fremd)
         assert status == 200 and LANG_RE.search(page).group(1) == "en"
         assert fremd not in page and "evil" not in page and "<script" not in page and "fett" not in page

@@ -119,7 +119,7 @@ def test_die_konstanten_des_wlan_clients_sind_die_des_host_servers():
     from smartheat_host import wlan_uebergabe as host
 
     for name in ("STANDARD_PFAD", "BEFEHL_MAX_BYTES", "NETZE_MAX", "ART_SCAN", "ART_ZUSTAND", "ART_SPEICHERN",
-                 "ART_VERBINDEN"):
+                 "ART_VERBINDEN", "ART_LOESCHEN"):
         assert getattr(client, name) == getattr(host, name), name
     for name in ("ART_UEBERNAHME_FEHLER", "UEBERNAHME_GRUENDE"):
         assert not hasattr(client, name) and not hasattr(host, name), name
@@ -157,11 +157,11 @@ def test_der_dhcp_bereich_im_container_ist_der_des_hosts():
     import ipaddress
 
     from smartheat_gateway import diagnose
-    from smartheat_host import wlan, wlan_funk
+    from smartheat_host import wlan
 
     netz = ipaddress.ip_interface(wlan.HOTSPOT_ADRESSE).network
-    assert netz.network_address + wlan_funk.DHCP_VON == diagnose.HOTSPOT_DHCP_VON
-    assert netz.network_address + wlan_funk.DHCP_BIS == diagnose.HOTSPOT_DHCP_BIS
+    assert netz.network_address + wlan.DHCP_VON == diagnose.HOTSPOT_DHCP_VON
+    assert netz.network_address + wlan.DHCP_BIS == diagnose.HOTSPOT_DHCP_BIS
 
 
 def test_die_frist_der_erfolgsseite_ist_die_des_verbindungsversuchs_im_host():

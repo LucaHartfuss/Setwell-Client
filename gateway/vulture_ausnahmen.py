@@ -19,7 +19,7 @@ _.userdata  # smartheat_gateway/bus.py: Parameter der paho-Callback-Signatur
 
 # --- http.server: BaseHTTPRequestHandler ruft die Methoden ueber ihren Namen ---
 _.do_GET  # smartheat_gateway/diagnose.py: Antwort auf GET
-_.do_POST  # smartheat_gateway/diagnose.py: Antwort auf POST (/anmelden, /code)
+_.do_POST  # smartheat_gateway/diagnose.py: Antwort auf POST (/wlan)
 _.log_message  # smartheat_gateway/diagnose.py: ueberschreibt das Zugriffslog (still)
 _.send_response  # smartheat_gateway/diagnose.py: ueberschreibt die Antwort ohne Server-Kopf (kein Banner, S-13)
 _.send_error  # smartheat_gateway/diagnose.py: ueberschreibt die Fehlerseite der Basisklasse (nennt Methode und Version)

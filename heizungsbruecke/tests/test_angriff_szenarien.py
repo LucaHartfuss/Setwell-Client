@@ -284,8 +284,9 @@ KAPUTT_ANZAHL = 100
 #: gueltig aufgebaute Antworten mit Werten weit ausserhalb der lokalen Grenzen: zu hoch, zu niedrig
 WILDE_ANTWORTEN = ({"curve": 9.9, "room_setpoint": 99.0, "heat_limit": 99.0, "min_flow": 99.0},
                    {"curve": -5.0, "room_setpoint": -40.0, "heat_limit": -40.0, "min_flow": -40.0})
-#: Namen der Varianten, die das Geraet verwirft, bevor es sie liest (zu gross, kein JSON, keine Nachricht): keine Antwort
-UNGELESEN = {"Uebergroesse", "kein JSON", "Liste"}
+#: Namen der Varianten, die das Geraet verwirft, bevor es sie liest (zu gross, kein JSON, NaN oder Unendlich, keine
+#: Nachricht): keine Antwort
+UNGELESEN = {"Uebergroesse", "kein JSON", "Liste", "NaN im Fuehler", "NaN", "Unendlich"}
 
 
 def _grosser_text() -> str:
@@ -430,7 +431,7 @@ def test_100_kaputte_dokumente_und_antworten_im_wechsel_mit_ticks_aendern_die_ko
     assert zaehler == {"konfiguration": 34, "bedienung": 33, "antwort": 33, "gueltige_antwort": 10}
     # jedes gelesene kaputte Dokument wurde mit up/result abgelehnt (die ungelesenen schweigen), keines uebernommen
     abgelehnt = [m for m in anlage.link.of("up/result") if "dokument" in m and not m["ok"]]
-    assert len(abgelehnt) == gelesen == 57
+    assert len(abgelehnt) == gelesen == 48
     assert {(m["dokument"], m["error"]["grund"]) for m in abgelehnt} == {
         ("konfiguration", "ungueltig"), ("konfiguration", "hebelsatz_eingerastet"),
         ("bedienung", "ungueltig"), ("bedienung", "ausserhalb_bereich")}

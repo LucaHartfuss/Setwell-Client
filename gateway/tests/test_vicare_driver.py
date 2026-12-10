@@ -38,7 +38,7 @@ def _umgebung(tmp_path, clock, monkeypatch, recordings=None):
     monkeypatch.setenv("SHG_VICARE_API_BASE", base)
     paths = Paths(tmp_path)
     driver = ViCareCloudDriver(PARAMETER, paths, clock=clock, writer=True, description=BINDING)
-    assert set(driver.login_begin(BEGIN)) == {"state_hash"}
+    assert set(driver.login_begin(BEGIN)) == {"state_hash", "authorize_url"}
     driver.login_finish(FINISH)
     driver.poll_once()
     return server, driver, paths, clock
@@ -299,9 +299,13 @@ def test_erkennung_warnt_je_heizkreis_wenn_ein_hebel_ausserhalb_der_lokalen_wert
         if roh["feature"] == "heating.circuits.1.heating.curve":
             roh["properties"]["slope"]["value"] = 3.4  # ueber den lokalen Grenzen
     features.append(feature_dict("heating.circuits.2.heating.curve", {"shift": number(0), "slope": number(1.4)}))
+    features.append(feature_dict("heating.circuits.2", {"active": {"type": "boolean", "value": True}}))
+    # Kreis 3 ist bis auf das Basis-Feature ein vollstaendiger Kreis (Kommandos, Normalprogramm)
+    features += [f for f in good_features(circuits=(3,), outside=False, burner=False)
+                 if f["feature"] != "heating.circuits.3"]
     driver = ViCareCloudDriver({}, Paths(tmp_path), clock=clock, api=_EinGeraet(features))  # type: ignore[arg-type]
     warnungen = driver.erkennung()["anlagen"][0]["sicherheitswarnungen"]
-    assert set(warnungen) == {"0", "1"}  # Kreis 2 hat weder Kommandos noch Normalprogramm
+    assert set(warnungen) == {"0", "1"}  # Kreis 2 hat weder Kommandos noch Normalprogramm, Kreis 3 kein Basis-Feature
     assert warnungen["0"] != warnungen["1"] and any(warnungen["1"].values())
 
 
@@ -450,8 +454,8 @@ def test_login_phases_map_every_failure_to_a_contract_reason_without_secrets(tmp
         assert rejected.value.grund == "login_fehlgeschlagen"
         ergebnis = driver.login_begin(begin)
         pending = json.loads((Paths(tmp_path).driver_secrets_dir / "vicare.json").read_text())["pending"]
-        assert set(ergebnis) == {"state_hash"}
-        assert all(geheim not in str(ergebnis) for geheim in (pending["verifier"], pending["state"]))
+        assert set(ergebnis) == {"state_hash", "authorize_url"}
+        assert pending["verifier"] not in str(ergebnis)  # der state steckt bewusst in der Adresse, der Verifier nie
         monkeypatch.setenv("SHG_VICARE_IAM_BASE", "http://127.0.0.1:9")  # IAM nicht erreichbar
         with pytest.raises(DriverError) as unreachable:
             driver.login_finish(finish)

@@ -13,14 +13,17 @@ bis 80 s) laufen im Hintergrund (ein eigener Daemon-Thread je Kontext), nicht im
 Waiting, dessen check im Geraete-Thread nur das Future liest. Sonst stuenden down/setpoints, Dokumente und hello still,
 und die Laufzeit liefe nach zwei Ack-Timeouts in den Notbetrieb."""
 import functools
+import hashlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from urllib.parse import parse_qsl, urlsplit
 
 from smartheat_core import dateien
 from smartheat_core.zahlen import ist_endliche_zahl
@@ -34,6 +37,7 @@ from smartheat_gateway import betriebsart
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import Driver, DriverError
+from smartheat_gateway.drivers.vicare_cloud import oauth
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.quota import QuotaExhausted
 from smartheat_gateway.zigbee import ZigbeeMirror
@@ -107,6 +111,25 @@ def _driver(ctx: Kontext, driver_id, parameter: dict | None = None) -> Driver:
     if driver_id not in registry.DRIVERS:
         raise DriverError("treiber_unbekannt")
     return registry.create(driver_id, parameter or {}, ctx.paths, clock=ctx.clock, writer=False)
+
+
+def _anlagenkennung(ctx: Kontext, driver_id) -> dict:
+    """Nur die Anlagenkennung (installation_id, gateway_serial) der lokal gespeicherten Konfiguration, wenn deren Treiber
+    der angefragte ist: der Abschluss einer Anmeldung bindet das Konto daran. Ohne eingerichtete Konfiguration
+    (Ersteinrichtung) oder bei anderem Treiber leer; nie ein Wert aus der Nutzlast des Servers."""
+    konfiguration = ctx.konfiguration()
+    if not dokument_config.eingerichtet(konfiguration):
+        return {}
+    try:
+        spec = gateway_config.bindung(konfiguration).driver_spec()
+    except ConfigError:
+        return {}
+    if spec["id"] != driver_id:
+        return {}
+    installation, serial = spec["parameter"].get("installation_id"), spec["parameter"].get("gateway_serial")
+    if type(installation) is int and installation >= 0 and isinstance(serial, str) and serial:
+        return {"installation_id": installation, "gateway_serial": serial}
+    return {}
 
 
 def _im_hintergrund(ctx: Kontext, kind: str, call: Callable[[], Done | Failed],
@@ -217,6 +240,38 @@ def _zigbee_geraet(eintrag: dict) -> dict:
     return eintrag
 
 
+_ANMELDE_PARAMETER = ("response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge",
+                      "code_challenge_method")
+
+
+def _anmeldeadresse_gueltig(adresse: object, state_hash: str, payload: dict) -> bool:
+    """Positivliste fuer die Adresse zur Anmeldung beim Hersteller, bevor sie das Geraet verlaesst: genau die Adresse des
+    Herstellers (https; http nur mit dem Testschalter, den oauth.iam_base() ebenfalls verlangt) samt Pfad, ohne Zugangsdaten,
+    Port oder Fragment, jeder Parameter genau einmal mit den Werten der Anmeldung, einer Challenge von 43 Zeichen,
+    S256 und einem state von 43 URL-sicheren Zeichen (so erzeugt ihn das Geraet), dessen SHA-256 der gemeldete Hash ist. Der Server stellt nur Adressen derselben Form zu."""
+    if (not isinstance(adresse, str) or len(adresse) > wire.AUTHORIZE_URL_MAX_ZEICHEN
+            or not re.fullmatch(r"[\x21-\x7e]+", adresse) or "#" in adresse):
+        return False
+    try:
+        erwartet, teile = urlsplit(oauth.iam_base() + oauth.AUTHORIZE_PATH), urlsplit(adresse)
+        abfrage = parse_qsl(teile.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return False
+    if (teile.scheme not in ("https", "http") or teile.scheme != erwartet.scheme
+            or (teile.scheme == "http" and os.environ.get("SHG_TEST_ENDPOINTS") != "1")
+            or teile.netloc != erwartet.netloc or teile.path != erwartet.path):
+        return False
+    if sorted(name for name, _ in abfrage) != sorted(_ANMELDE_PARAMETER):
+        return False
+    werte = dict(abfrage)
+    return (werte["response_type"] == "code" and werte["client_id"] == payload.get("client_id")
+            and werte["redirect_uri"] == payload.get("redirect_uri") and werte["scope"] == payload.get("scope")
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", werte["code_challenge"]) is not None
+            and werte["code_challenge_method"] == "S256"
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", werte["state"]) is not None
+            and hashlib.sha256(werte["state"].encode()).hexdigest() == state_hash)
+
+
 @_handler("driver_login")
 def driver_login(ctx: Kontext, payload: dict) -> Outcome:
     # Phasengenau (V1 strikt): genau die Felder von wire.DRIVER_LOGIN_PHASES[phase]; die Annahme des Registers
@@ -234,7 +289,9 @@ def driver_login(ctx: Kontext, payload: dict) -> Outcome:
     for feld in erlaubt:
         if feld not in payload:
             raise InvalidPayload(feld, "fehlt")
-    driver = _driver(ctx, payload.get("driver_id"))
+    driver_id = payload.get("driver_id")
+    kennung = _anlagenkennung(ctx, driver_id) if phase == "finish" else {}
+    driver = _driver(ctx, driver_id, kennung)
     if type(driver).login_kind is None:
         raise DriverError("login_nicht_noetig")
 
@@ -244,7 +301,11 @@ def driver_login(ctx: Kontext, payload: dict) -> Outcome:
             state_hash = ergebnis.get("state_hash")
             if not isinstance(state_hash, str) or not re.fullmatch(wire.STATE_HASH_MUSTER, state_hash):
                 return Failed("login_fehlgeschlagen")  # der Hash geht nicht an den Server, wenn er nicht dem Vertrag gleicht
-            return Done(ergebnis)
+            adresse = ergebnis.get("authorize_url")
+            if not _anmeldeadresse_gueltig(adresse, state_hash, payload):
+                logger.warning("Anmeldeadresse des Geraets abgelehnt")  # nie die Adresse: sie traegt das Geheimnis des state
+                return Failed("login_fehlgeschlagen")
+            return Done({"state_hash": state_hash, "authorize_url": adresse})
         driver.login_finish(payload)
         return Done({})
 
