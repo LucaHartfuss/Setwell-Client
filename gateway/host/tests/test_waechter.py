@@ -161,8 +161,9 @@ def test_ein_liegengebliebener_container_auftrag_pausiert_nicht_endlos(root):
 
 
 def test_ein_auftrag_aus_der_zukunft_pausiert(root):
-    """Springt die Uhr zurueck (noch nicht synchron nach dem Start), ist das Alter nicht belegt: wie bisher pausieren."""
-    _state(root, in_progress=_auftrag(-3600.0))
+    """Springt die Uhr zurueck (noch nicht synchron nach dem Start), ist das Alter nicht belegt: wie bisher pausieren,
+    auch wenn `since` weiter als die Altersgrenze voraus liegt."""
+    _state(root, in_progress=_auftrag(-10 * waechter.AUFTRAG_ALTER_MAX_SEKUNDEN))
     assert waechter.pausiert(root, uhr=lambda: JETZT) is True
 
 
