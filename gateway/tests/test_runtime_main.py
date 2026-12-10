@@ -14,7 +14,7 @@ from world import GatewayWorld
 
 from smartheat_core import dateien
 from smartheat_device import prozess
-from smartheat_gateway import anmeldung, runtime_main
+from smartheat_gateway import runtime_main
 from smartheat_gateway.bus import BUS_PORT
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.zigbee import ZigbeeMirror
@@ -613,31 +613,13 @@ def test_vorbereiten_returns_host_and_device_with_the_diagnosis_page_up(world, v
         geraet, device = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
         assert geraet.device is device and device.host is geraet
         port = server[0].server_address[1]
-        # Die Seite auf Port 80 verlangt die Anmeldung mit dem Passwort aus werk.json der Host-Kopie (GW 8, echtes scrypt)
-        with pytest.raises(urllib.error.HTTPError) as ohne_sitzung:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=5)
-        assert ohne_sitzung.value.code == 401
-        eintrag = anmeldung.passwort_eintrag("Etikett-Passwort", bytes(16))
-        dateien.schreiben_json(world.host_dir / "werk.json", {
-            "format": "smartheat-werk-3", "seriennummer": "SHG-0001", "hostname": "smartheat-0001",
-            "passwort": eintrag, "bespielt": "2026-10-27", "hardware": "Raspberry Pi 5",
-            "uebernahme_hash": "ec7358e72942aa5a44cc3ead62d33bddf4b1c60847a507c4dc6553b893e2787a"},
-                              modus=dateien.LESBAR)
+        # Die Seite auf Port 80 antwortet nur Absendern im offenen Hotspot: ein Absender im Heimnetz oder im Container
+        # (hier Loopback) bekommt keine Antwort, auch nicht auf /healthz (GW 8)
         verbindung = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        verbindung.request("POST", "/anmelden", "passwort=Etikett-Passwort",
-                           {"Content-Type": "application/x-www-form-urlencoded"})
-        antwort = verbindung.getresponse()
-        antwort.read()
-        assert antwort.status == 303
-        cookie = antwort.getheader("Set-Cookie", "").split(";")[0]
+        with pytest.raises((http.client.RemoteDisconnected, ConnectionError)):
+            verbindung.request("GET", "/healthz")
+            verbindung.getresponse()
         verbindung.close()
-        sitzung = {"Cookie": cookie}
-        anfrage = urllib.request.Request(f"http://127.0.0.1:{port}/healthz", headers=sitzung)
-        with urllib.request.urlopen(anfrage, timeout=5) as antwort:
-            assert json.loads(antwort.read())["server_ok"] is False  # Geraete-Thread laeuft noch nicht
-        seite = urllib.request.Request(f"http://127.0.0.1:{port}/", headers=sitzung)
-        with urllib.request.urlopen(seite, timeout=5) as antwort:
-            assert "SHG-0001" in antwort.read().decode()
         health_port = server[1].server_address[1]  # der zweite Server ist der Gesundheitsserver (nur /healthz)
         assert health_port != port
         with urllib.request.urlopen(f"http://127.0.0.1:{health_port}/healthz", timeout=5) as antwort:
@@ -686,6 +668,22 @@ def test_the_diagnosis_page_listens_on_diag_port_whatever_the_environment_says(w
     monkeypatch.setattr(runtime_main, "HEALTH_PORT", 22)
     runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
     assert ports == [(11, False), (22, True)]
+
+
+def test_the_page_server_gets_werk_and_wlan_but_no_host_names_and_the_health_server_the_host_names(
+        world, vor_dem_start, monkeypatch):
+    """Verdrahtung: die Seite bekommt werk.json der Host-Kopie und den WLAN-Anschluss, keine Host-Namen aus der
+    Umgebung; der Gesundheitsserver bekommt die Namen, aber weder Werk-Datei noch WLAN."""
+    monkeypatch.setenv("SHG_DIAG_HOSTNAMES", "runtime")
+    aufrufe = []
+    monkeypatch.setattr(runtime_main.diagnose, "start_server", lambda *args, **kwargs: aufrufe.append((args, kwargs)))
+    geraet, _ = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
+    (seite_args, seite_kwargs), (health_args, health_kwargs) = aufrufe
+    assert len(seite_args) == 2 and seite_args[0] == runtime_main.DIAG_PORT
+    assert seite_kwargs == {"werk_pfad": world.host_dir / "werk.json", "wlan": geraet.wlan}
+    assert geraet.wlan is not None
+    assert health_args[0] == runtime_main.HEALTH_PORT and health_args[2] == frozenset({"runtime"})
+    assert health_kwargs == {"nur_health": True}
 
 
 def test_main_connects_to_the_local_bus_on_the_bus_port_whatever_the_environment_says(monkeypatch):

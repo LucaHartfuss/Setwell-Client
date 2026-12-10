@@ -4,6 +4,9 @@ After=docker.service smartheat-ablage.service
 Requires=docker.service
 Wants=smartheat-ablage.service
 RequiresMountsFor=@ROOT@
+# Exit 76 (EXIT_HEILEN): ein voriger Boot brach waehrend des Ladens ab, der Docker-Speicher gilt als verdaechtig. Kein
+# Wiederholen im 30-s-Takt (RestartPreventExitStatus), die Heilung kommt per OnFailure; Exit 1 bleibt im Takt.
+OnFailure=smartheat-dockerheilung.service
 # Bewusst kein Before= auf irgendeine Unit: das Laden der Archive dauert Minuten, der Updater (Probestart-Frist, GW 6.3)
 # darf nicht dahinter warten.
 
@@ -13,6 +16,7 @@ Environment=PYTHONPATH=/opt/smartheat/host
 EnvironmentFile=/opt/smartheat/gateway.env
 ExecStart=/usr/bin/python3 -m smartheat_host.firstboot start
 Restart=on-failure
+RestartPreventExitStatus=76
 RestartSec=30
 NoNewPrivileges=yes
 ProtectSystem=strict

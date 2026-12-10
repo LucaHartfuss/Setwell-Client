@@ -34,6 +34,7 @@ class FunkAttrappe:
         self.aufrufe = []
         self.scan_fehler = False
         self.verbinden_fehler = None
+        self.loeschen_fehler = None
 
     def scan(self):
         self.aufrufe.append("scan")
@@ -48,6 +49,11 @@ class FunkAttrappe:
 
     def profil_ersetzen(self, ssid, passwort):
         self.aufrufe.append(("profil_ersetzen", ssid, passwort))
+
+    def profile_loeschen(self):
+        self.aufrufe.append("profile_loeschen")
+        if self.loeschen_fehler is not None:
+            raise self.loeschen_fehler
 
 
 def entscheidung(funk=wlan.FUNK_HOTSPOT, fehler=None, ersetzen=False):
@@ -168,7 +174,7 @@ def test_scan_fehler_ist_abgelehnt_und_zustand_bleibt(uebergabe, funk):
 
 
 def test_unbekannte_art_abgelehnt(uebergabe):
-    for art in ("loeschen", "", None, 5, ["scan"]):
+    for art in ("formatieren", "", None, 5, ["scan"]):
         antwort = anfrage(uebergabe, art=art)
         assert antwort["ok"] is False and antwort["grund"] == "art_unbekannt"
         assert "zustand" in antwort
@@ -711,3 +717,74 @@ def test_nach_dem_ersetzen_haelt_das_objekt_das_passwort_nicht_mehr(uebergabe, f
     uebergabe.versuch_ausfuehren()
     uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT, ersetzen=True))
     assert not _haelt_passwort(uebergabe)
+
+
+# --- Gespeichertes WLAN loeschen: der Host prueft Hotspot und Absender selbst ---
+
+ABSENDER_IM_BEREICH = "10.213.47.20"
+
+
+def test_loeschen_mit_offenem_hotspot_und_absender_im_dhcp_bereich_loescht_die_profile(uebergabe, funk):
+    antwort = anfrage(uebergabe, art="loeschen", absender=ABSENDER_IM_BEREICH)
+    assert antwort["ok"] is True
+    assert funk.aufrufe == ["profile_loeschen"]
+    assert antwort["zustand"]["hotspot_aktiv"] is True and antwort["zustand"]["funk"] == wlan.FUNK_HOTSPOT
+
+
+@pytest.mark.parametrize("absender", ["10.213.47.10", "10.213.47.50"])
+def test_loeschen_gilt_an_den_grenzen_des_dhcp_bereichs(uebergabe, funk, absender):
+    assert anfrage(uebergabe, art="loeschen", absender=absender)["ok"] is True
+    assert funk.aufrufe == ["profile_loeschen"]
+
+
+@pytest.mark.parametrize("absender", [
+    "10.213.47.9", "10.213.47.51", "10.213.47.1", "10.213.48.20", "192.168.1.20", "127.0.0.1", "::1",
+    "10.213.47.20/24", " 10.213.47.20", "", None, 20, ["10.213.47.20"], "geheim"])
+def test_loeschen_lehnt_absender_ausserhalb_des_dhcp_bereichs_ab(uebergabe, funk, absender):
+    antwort = anfrage(uebergabe, art="loeschen", absender=absender)
+    assert antwort["ok"] is False and antwort["grund"] == "absender_fremd"
+    assert funk.aufrufe == []
+
+
+def test_loeschen_ohne_absender_wird_abgelehnt(uebergabe, funk):
+    antwort = anfrage(uebergabe, art="loeschen")
+    assert antwort["ok"] is False and antwort["grund"] == "absender_fremd"
+    assert funk.aufrufe == []
+
+
+def test_loeschen_ohne_offenen_hotspot_wird_abgelehnt(funk):
+    u = Uebergabe(funk)
+    u.hotspot_ist_quelle(lambda: False)
+    u.entscheidung_melden(entscheidung())
+    antwort = anfrage(u, art="loeschen", absender=ABSENDER_IM_BEREICH)
+    assert antwort["ok"] is False and antwort["grund"] == "kein_fenster"
+    assert funk.aufrufe == []
+
+
+def test_loeschen_ohne_fenster_laut_zeitsteuerung_wird_abgelehnt(funk):
+    u = Uebergabe(funk)
+    u.hotspot_ist_quelle(lambda: True)
+    u.entscheidung_melden(entscheidung(funk=wlan.FUNK_CLIENT))
+    antwort = anfrage(u, art="loeschen", absender=ABSENDER_IM_BEREICH)
+    assert antwort["ok"] is False and antwort["grund"] == "kein_fenster"
+    assert funk.aufrufe == []
+
+
+def test_loeschen_scheitert_am_funk_mit_funk_fehler(uebergabe, funk):
+    funk.loeschen_fehler = OSError("Platte")
+    antwort = anfrage(uebergabe, art="loeschen", absender=ABSENDER_IM_BEREICH)
+    assert antwort["ok"] is False and antwort["grund"] == "funk_fehler"
+
+
+def test_loeschen_verwirft_den_kandidaten_und_laesst_das_fenster_offen(uebergabe, funk):
+    assert anfrage(uebergabe, art="speichern", ssid=SSID, passwort=PASSWORT)["zustand"]["kandidat"] is True
+    antwort = anfrage(uebergabe, art="loeschen", absender=ABSENDER_IM_BEREICH)
+    assert antwort["ok"] is True and antwort["zustand"]["kandidat"] is False
+    assert anfrage(uebergabe, art="scan")["ok"] is True  # das Fenster ist weiter offen
+    assert not _haelt_passwort(uebergabe)
+
+
+def test_loeschen_nennt_den_absender_nicht_im_log(uebergabe, caplog):
+    caplog.set_level(logging.DEBUG)
+    anfrage(uebergabe, art="loeschen", absender=ABSENDER_IM_BEREICH)
+    assert ABSENDER_IM_BEREICH not in caplog.text

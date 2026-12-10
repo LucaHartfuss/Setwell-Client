@@ -30,6 +30,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from typing import cast
 
 from smartheat_core import meldungen, write_budget
 from smartheat_core.binding import PlantBinding
@@ -71,6 +72,32 @@ LIFETIME_KEY = "schreibzaehler"
 LIFETIME_STEP = 10000
 
 
+class NurLesenBinding:
+    """Zweite Barriere des Lesebetriebs ohne Abo: reicht alles Lesende an die Bindung durch, jeder Schreibaufruf tut
+    nichts (kein Aufruf, kein Zaehler). Sie sitzt hinter der Treiber-Huelle des Gateways und gilt auch, wenn die Huelle
+    fehlen sollte."""
+
+    def __init__(self, binding: PlantBinding) -> None:
+        self._binding = binding
+
+    def __getattr__(self, name: str):
+        if name == "_binding":  # nur bei halb gebautem Objekt (Kopieren): keine Endlosschleife
+            raise AttributeError(name)
+        return getattr(self._binding, name)
+
+    def write(self, lever: str, value: float) -> None:
+        return None
+
+    def write_group(self, values: Mapping[str, float]) -> None:
+        return None
+
+    def prepare(self) -> bool:
+        return False  # nichts umgestellt
+
+    def restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float] | None = None) -> None:
+        return None
+
+
 class WriteBudgetExhausted(Exception):
     """Das Tagesbudget der physischen Schreibvorgaenge (BindingDescription.daily_write_limit) ist erreicht."""
 
@@ -101,8 +128,13 @@ class LeverPipeline:
         self, store, binding: PlantBinding, safety: LocalSafety, *, clock: Callable[[], float] = time.monotonic,
         notify: Callable[[str, str, Meldung], None] | None = None,
         server_originals: Callable[[], Mapping[str, object]] | None = None,
+        schreibt_physisch: bool = True,
     ) -> None:
         self._store = store
+        # False, wenn der Host jeden Schreibaufruf an der Bindung verschluckt (Gateway: gehuellter Treiber unter der
+        # Schreibsperre): dann geht nie ein Schreibvorgang hinaus und der Merker `hat_geschrieben` bleibt aus. Der Kern
+        # kennt den Host nicht, der Host reicht es herein.
+        self._schreibt_physisch = schreibt_physisch
         self._binding = binding
         self._description = binding.description
         self._safety = safety
@@ -139,6 +171,12 @@ class LeverPipeline:
     @property
     def binding(self) -> PlantBinding:
         return self._binding
+
+    def nur_lesen(self) -> None:
+        """Ab jetzt erreicht kein Schreibaufruf mehr die Bindung (`NurLesenBinding`); nicht umkehrbar, der Neustart
+        baut die Pipeline neu."""
+        if not isinstance(self._binding, NurLesenBinding):
+            self._binding = cast(PlantBinding, NurLesenBinding(self._binding))  # gleiche Schnittstelle per __getattr__
 
     def settled(self, lever: str) -> bool:
         """True, wenn ein Read dieses Hebels nicht mehr hinter einem eigenen Schreibvorgang herhinken kann: das letzte
@@ -568,6 +606,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(lever)
+            self._vor_dem_schreiben()
             before = self._binding.physical_writes
             try:
                 self._binding.write(lever, target)
@@ -592,6 +631,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(members[0])
+            self._vor_dem_schreiben()
             before = self._binding.physical_writes
             group_write = getattr(self._binding, "write_group", None)
             try:
@@ -771,6 +811,20 @@ class LeverPipeline:
                 logger.exception("Hinweis zum Tageslimit fehlgeschlagen")
         raise WriteBudgetExhausted(lever, limit)
 
+    def _vor_dem_schreiben(self) -> None:
+        """Merkt `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
+        mitten darin, fehlt der Merker nicht (ein Lesebetrieb gaebe die Werte sonst nicht zurueck; lieber spaeter unnoetig
+        zurueckschreiben als einen Hebel stehen lassen). Best effort: ein Speicherfehler haelt den Stand im Speicher und
+        warnt, der Schreibvorgang geht trotzdem hinaus. Verschluckt der Host die Aufrufe (`schreibt_physisch=False`),
+        bleibt der Merker aus."""
+        if (self._store.state.hat_geschrieben or not self._schreibt_physisch
+                or isinstance(self._binding, NurLesenBinding)):
+            return  # im Lesebetrieb oder bei verschluckten Schreibaufrufen geht nichts hinaus
+        try:
+            self._store.update(hat_geschrieben=True)
+        except Exception as error:
+            logger.warning("Merker hat_geschrieben nicht gespeichert (%s), gilt bis zum Neustart", type(error).__name__)
+
     def _count_physical(self, count: int) -> None:
         """Zaehlt erfolgreiche physische Schreibvorgaenge (Tagesbudget, Lebensdauer). Best effort: ein Speicherfehler
         haelt den Stand im Speicher (StateStore.update aendert vor dem Schreiben)."""
@@ -845,6 +899,7 @@ class LeverPipeline:
                     raise DeviceWriteError(lever, self._binding.ref(lever), error) from error
                 if not prepared:
                     self._check_daily_budget(lever)
+            self._vor_dem_schreiben()
             before = self._binding.physical_writes
             try:
                 switched = self._binding.prepare()
@@ -1000,6 +1055,7 @@ class LeverPipeline:
             )
 
     def _restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float]) -> None:
+        self._vor_dem_schreiben()
         before = self._binding.physical_writes
         try:
             self._binding.restore_aux(values, levers=levers)

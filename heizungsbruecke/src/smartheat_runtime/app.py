@@ -147,6 +147,8 @@ class RestoreParts:
     binding: PlantBinding
     safety: LocalSafety
     plant_id: str
+    #: False, wenn der Host jeden Schreibaufruf an der Bindung verschluckt (Gateway unter der Schreibsperre).
+    schreibt_physisch: bool = True
 
 
 class Host(Protocol):
@@ -187,6 +189,12 @@ class Host(Protocol):
 
     def load(self) -> Loaded:
         """Konfiguration pruefen, Signale und Anlage vorbereiten; wirft StartFailure."""
+        ...
+
+    def lesebetrieb_moeglich(self, binding: object) -> bool:
+        """Darf der Kreis nach dem Ende des Abos lesen und melden, ohne je zu schreiben? Nur, wenn der Host die
+        Schreibsperre kennt und `binding` (der Treiber des Kreises) nachweislich gehuellt ist; sonst Ruhezustand. Der Wert
+        kommt nie aus Dokument, Umgebung oder Server. Wirft nie."""
         ...
 
     def soll_ende(self) -> SollEnde | None:
@@ -286,7 +294,8 @@ def _end_boosts(store, parts: RestoreParts | None, clock) -> bool:
         logger.error("Boost nicht zurueckgenommen: %s", GRUND_ANDERE_ANLAGE)
         return False
     try:
-        LeverPipeline(store, parts.binding, parts.safety, clock=clock).set_boosts(comfort=False, emergency=False)
+        LeverPipeline(store, parts.binding, parts.safety, clock=clock,
+                      schreibt_physisch=parts.schreibt_physisch).set_boosts(comfort=False, emergency=False)
     except Exception:
         logger.exception("Boost beim Konfigurationsfehler nicht zurueckgenommen")
         return False
@@ -332,7 +341,8 @@ def _sign_off(parts: RestoreParts | None, store, notifier, status, clock, retry_
     if andere_anlage:
         logger.error("Abmelden ohne Zuruecksetzen: %s", GRUND_ANDERE_ANLAGE)
     restorer = None if parts is None or andere_anlage else LeverPipeline(
-        store, parts.binding, parts.safety, clock=clock, server_originals=server_originals)
+        store, parts.binding, parts.safety, clock=clock, server_originals=server_originals,
+        schreibt_physisch=parts.schreibt_physisch)
     boosting = store.state.boost_active or store.state.emergency_boost_active
     restored = restorer is not None and restorer.restore_and_clear(always_restore=False)
     # Die Meldung zum Zuruecksetzen bleibt: nach dem Entfernen ist sie der einzige Hinweis, dass
@@ -571,7 +581,10 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
     state = rt.store.state
     # Nur Raumwerte senden: ausser Betrieb und in der Testphase ohne Setwell, sobald das Freiabo abgelaufen ist. Der Server
     # braucht dann den Fuehler, um den Kreis nach dem Ende ohne Wechsel in den Zustand zu setzen, den das Ende verlangt.
-    nur_raeume = (kreiszustand.ausser_betrieb(rt)
+    # Ein Kreis, der ohne Abo lesen darf (Schreibsperre, gehuellter Treiber), meldet das Kaelteschutz-Kennzeichen schon
+    # in der Frist, nicht erst nach dem Ende: Zweck ist die Kaelte-Meldung an den Besitzer (ohne gebuchten Dienst, S-11).
+    liest = rt.lesebetrieb or (rt.lesebetrieb_moeglich and state.abo_inactive_since is not None)
+    nur_raeume = (kreiszustand.ausser_betrieb(rt) or liest
                   or (testphase.aktiv(rt) and state.abo_inactive_since is not None))
     if (state.abo_inactive_since is not None and not nur_raeume) or rt.mqtt_client is None:
         return
@@ -581,14 +594,19 @@ def _on_telemetry(rt: Runtime, event: Event) -> None:
         logger.debug("Telemetrie uebersprungen, keine MQTT-Verbindung")
         return
     if nur_raeume:
-        # Ausser Betrieb gibt es weder Boost noch Notbetrieb des Kreises (die Rueckstellung beendet sie): fest falsch. In der
-        # Testphase ohne Abo stehen dieselben Werte wie im vollen Satz (der Notbetrieb gilt dort ab dem Ende des Abos).
-        ausser = kreiszustand.ausser_betrieb(rt)
+        # Ausser Betrieb gibt es weder Boost noch Notbetrieb des Kreises (die Rueckstellung beendet sie): fest falsch. Im
+        # Lesebetrieb regelt nichts (Null-Override), der gespeicherte Notbetrieb der Frist gilt nicht mehr: ebenfalls fest
+        # falsch, sonst meldet der Server einen Notbetrieb, den es nicht gibt. In der Testphase ohne Abo und in der Frist
+        # stehen dieselben Werte wie im vollen Satz (der Notbetrieb gilt dort ab dem Ende des Abos bzw. in der Frist).
+        ohne_regelung = kreiszustand.ausser_betrieb(rt) or rt.lesebetrieb
         telemetry.run_telemetry_tick(
             rt.manifest, rt.signals, rt.mqtt_client,
-            boost_active=False if ausser else state.boost_active,
-            failsafe_active=False if ausser else state.delivery.notbetrieb,
+            boost_active=False if ohne_regelung else state.boost_active,
+            failsafe_active=False if ohne_regelung else state.delivery.notbetrieb,
             kreis=rt.config.kreis, nur_raeume=True,
+            # Lesebetrieb ohne Abo: dazu die Kennzeichen, damit die Kaelte-Meldung des Servers weiterlaeuft
+            kennzeichen=liest, kaelteschutz=state.kaelteschutz_art or telemetry.KAELTESCHUTZ_AUS,
+            testphase_ohne=liest or testphase.aktiv(rt),
         )  # Schutz-Telemetrie: nur Raumwerte fuer die Frostnaehe, keine Hebel- und Regelungsdaten
         return
     datenfehler = state.delivery.datenfehler
@@ -954,9 +972,11 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
         override=LeverPipeline(
             store, loaded.binding, config.local_safety, clock=clock, notify=functools.partial(_hint, notifier),
             server_originals=host.ursprungswerte_server,
+            schreibt_physisch=not host.lesebetrieb_moeglich(loaded.binding),
         ),
         notifier=notifier, neustart=neustart, status=status, clock=clock, texts=host.texts,
         uhr_vertrauen=uhr.UhrVertrauen(host.uhr_antwort, clock=clock),
+        lesebetrieb_moeglich=host.lesebetrieb_moeglich(loaded.binding),
     )
     # Abo-Status erst hier: Abschluss-Start und lokaler Modus brauchen Manifest und Clamps.
     # "unknown" (accounts-api nicht erreichbar) startet normal -- fail-open.
@@ -976,11 +996,13 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
     elif not ausser and entitlement.ist_beendet(config.entitlement_path):
         # Das Ende ist schon einmal abgewickelt: es gilt ohne Blick auf die Uhr, bis das Abo wieder aktiv ist (nur ACTIVE
         # hebt es auf, auch ein unbekannter Status nicht). Nur das erste Ende braucht eine vertrauenswuerdige Uhr
-        # (check_grace_end, unten).
-        return _finish_at_start(rt, clock, host.soll_ende)
+        # (check_grace_end, unten). Ein zugelassener Lesebetrieb (nur Schreibsperre, gehuellter Treiber) laeuft weiter.
+        if not abo.lesebetrieb_fortsetzen(rt, now):
+            return _finish_at_start(rt, clock, host.soll_ende)
     elif abo_status == entitlement.INACTIVE:
         inactive_since = entitlement.load_inactive_since(config.entitlement_path)
-        if inactive_since is not None and rt.uhr_vertrauen() and entitlement.grace_expired(inactive_since, now):
+        if (inactive_since is not None and rt.uhr_vertrauen() and entitlement.grace_expired(inactive_since, now)
+                and not abo.lesebetrieb_beginnen(rt)):
             return _finish_at_start(rt, clock, host.soll_ende)
         abo.enter_inactive(rt, now)
     if not ausser and abo_status != entitlement.INACTIVE and rt.store.state.soll_ende_offen:
@@ -991,7 +1013,8 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
     melder = _ursprung_melder(rt, host)
     _register_handlers(rt, melder)
     abo_inactive = rt.store.state.abo_inactive_since is not None  # ausser Betrieb nie: Abo-Status oben ist unbekannt
-    if not abo_inactive or testphase.aktiv(rt):  # die Testphase sendet auch ohne Abo Raumwerte (_on_telemetry)
+    # Testphase und zugelassener Lesebetrieb (auch schon in der Frist) senden auch ohne Abo Raumwerte (_on_telemetry)
+    if not abo_inactive or testphase.aktiv(rt) or rt.lesebetrieb_moeglich:
         rt.mqtt_client = mqtt_factory(rt.worker, rt.config.kreis)
     stale_notbetrieb = not abo_inactive and not ausser and _is_stale_notbetrieb(rt)
     if stale_notbetrieb:

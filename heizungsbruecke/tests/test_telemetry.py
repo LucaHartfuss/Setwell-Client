@@ -872,6 +872,21 @@ def test_der_raumwerte_takt_sendet_keine_kennzeichen():
     assert set(payload) == {"kreis", "room_actual", "boost_active", "failsafe_active", "ts", "raeume"}
 
 
+def test_der_raumwerte_takt_sendet_mit_kennzeichen_nur_raeume_und_kaelteschutz():
+    """Lesebetrieb ohne Abo: nur Raumwerte plus das Kaelteschutz-Kennzeichen, nichts vom Regelzustand."""
+    mqtt_client = MagicMock(spec=MqttChannel)
+    ha_api = MagicMock(spec=SignalSource)
+    ha_api.get_state.return_value = 20.5
+    manifest = ChannelManifest(refs={"room_actual": "sensor.room_actual"})
+
+    telemetry.run_telemetry_tick(manifest, ha_api, mqtt_client, boost_active=False, failsafe_active=False, kreis=1,
+                                 nur_raeume=True, kennzeichen=True, testphase_ohne=True, kaelteschutz="frost")
+
+    payload = mqtt_client.publish_telemetry.call_args.args[0]
+    assert payload["kaelteschutz"] == "frost" and payload["testphase_ohne"] is True
+    assert "raeume" in payload and "room_actual" in payload
+
+
 def test_der_telemetrie_takt_sendet_ohne_angabe_keine_testphase_und_keinen_kaelteschutz():
     mqtt_client = MagicMock(spec=MqttChannel)
     ha_api = MagicMock(spec=SignalSource)

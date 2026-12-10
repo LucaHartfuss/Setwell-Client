@@ -6,19 +6,23 @@ from pathlib import Path
 
 import pytest
 
-from smartheat_host import wlan_dienst
+from smartheat_host import firstboot, wlan_dienst
 
 SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 UNITS = sorted(p.name for p in SYSTEMD.glob("smartheat-*.service"))
 GATEWAY_ENV = "EnvironmentFile=/opt/smartheat/gateway.env"
 MIT_ROOT = ("smartheat-ablage", "smartheat-werk", "smartheat-firstboot", "smartheat-updater", "smartheat-hoststatus",
-            "smartheat-led", "smartheat-waechter", "smartheat-wlan")
+            "smartheat-led", "smartheat-waechter", "smartheat-wlan", "smartheat-zigbee")
 
 
 def _eintraege(name: str) -> dict[str, list[str]]:
     """Schluessel -> alle Werte der Unit (Leerraum getrennt, ueber mehrere Zeilen), Kommentare ausgenommen."""
+    return _eintraege_aus(SYSTEMD / name)
+
+
+def _eintraege_aus(pfad: Path) -> dict[str, list[str]]:
     werte: dict[str, list[str]] = {}
-    for zeile in (SYSTEMD / name).read_text().splitlines():
+    for zeile in pfad.read_text().splitlines():
         treffer = re.fullmatch(r"([A-Za-z]+)=(.*)", zeile.strip())
         if treffer and not zeile.lstrip().startswith("#"):
             werte.setdefault(treffer.group(1), []).extend(treffer.group(2).split())
@@ -61,8 +65,24 @@ def test_nichts_wartet_auf_den_start_der_archive():
     """smartheat-firstboot hat kein Before= und keine Unit ordnet sich dahinter (After=): sonst wartete sie auf docker load."""
     assert "Before" not in _eintraege("smartheat-firstboot.service")
     for name in UNITS:
+        if name == "smartheat-zigbee.service":  # der Nachstart per udev hat mit dem Updater-Weg nichts zu tun, siehe unten
+            continue
         assert "smartheat-firstboot.service" not in _eintraege(name).get("After", []), name
         assert "smartheat-firstboot.service" not in _eintraege(name).get("Requires", []), name
+
+
+def test_der_zigbee_nachstart_ist_eine_oneshot_unit_hinter_docker_und_erststart_ohne_eigenen_boot_start():
+    """Die udev-Regel zieht sie per SYSTEMD_WANTS; hinter dem Erststart, damit sie nicht gegen das Laden der Archive arbeitet.
+    Kein [Install]: sie startet nur durch das Geraet. Nichts anderes wartet auf sie."""
+    unit = _eintraege("smartheat-zigbee.service")
+    assert unit["Type"] == ["oneshot"] and unit["Requires"] == ["docker.service"]
+    assert set(unit["After"]) == {"docker.service", "smartheat-firstboot.service"}
+    assert unit["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "zigbee"]
+    assert "WantedBy" not in unit and "Restart" not in unit
+    assert unit["NoNewPrivileges"] == ["yes"] and unit["ProtectSystem"] == ["strict"] and unit["ProtectHome"] == ["yes"]
+    assert unit["ReadWritePaths"] == ["@ROOT@", "/run/docker.sock"]
+    for name in UNITS:
+        assert "smartheat-zigbee.service" not in _eintraege(name).get("After", []), name
 
 
 def test_die_ablage_ist_schnell_und_laeuft_vor_den_anderen_in_der_kette():
@@ -112,6 +132,9 @@ def test_der_erststart_laedt_mit_docker_und_bleibt_bei_fehlern_im_wiederholen():
     assert start["Requires"] == ["docker.service"] and start["Wants"] == ["smartheat-ablage.service"]
     assert start["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "start"]
     assert start["Restart"] == ["on-failure"] and start["RestartSec"] == ["30"]
+    # Exit 76 (Heilung noetig) wiederholt nicht im 30-s-Takt, sondern loest die Heilung aus; Exit 1 bleibt im Takt
+    assert start["RestartPreventExitStatus"] == [str(firstboot.EXIT_HEILEN)] and firstboot.EXIT_HEILEN == 76
+    assert start["OnFailure"] == ["smartheat-dockerheilung.service"]
     assert "ConditionDirectoryNotEmpty" not in start  # jeder Start ruft compose.up (GPC31), nicht nur der erste
 
 
@@ -185,6 +208,50 @@ def test_der_wlan_dienst_hat_genau_die_noetigen_faehigkeiten():
 def test_es_gibt_keinen_dienst_der_die_taste_des_pi_liest():
     assert not (SYSTEMD / "smartheat-knopf.service").exists()
     assert not any("knopf" in name for name in UNITS)
+
+
+PAKET_DOCKER_UNIT = Path(__file__).resolve().parent / "fixtures" / "docker-ce-29.9.2.docker.service"
+
+
+def _ohne_gateway_aenderungen(pfad: Path) -> list[str]:
+    """Eine docker.service ohne Kommentare, Leerzeilen, OnFailure=, ExecStartPre= und network-online.target."""
+    zeilen = []
+    for zeile in pfad.read_text().splitlines():
+        if not zeile.strip() or zeile.lstrip().startswith("#") or zeile.startswith(("OnFailure=", "ExecStartPre=")):
+            continue
+        zeilen.append(zeile.replace("=network-online.target ", "=").replace(" network-online.target", ""))
+    return zeilen
+
+
+def test_docker_wartet_nicht_auf_das_netz_und_heilt_den_speicher_bei_scheitern():
+    docker = _eintraege("docker.service")
+    for art in ("After", "Wants", "Requires"):
+        assert "network-online.target" not in docker.get(art, []), art
+    assert docker["OnFailure"] == ["smartheat-dockerheilung.service"]
+    assert docker["ExecStartPre"] == ["/bin/rm", "-rf", "/var/lib/docker/buildkit"]  # ohne "-": ein Fehler fuehrt zur Heilung
+
+
+def test_docker_unterscheidet_sich_von_der_unit_des_pakets_nur_in_den_drei_aenderungen():
+    assert _ohne_gateway_aenderungen(SYSTEMD / "docker.service") == _ohne_gateway_aenderungen(PAKET_DOCKER_UNIT)
+    paket = _eintraege_aus(PAKET_DOCKER_UNIT)
+    assert _eintraege("docker.service")["ExecStart"] == paket["ExecStart"]
+
+
+def test_die_heilung_ist_eine_oneshot_unit_ohne_boot_start_die_den_speicher_beschreiben_darf():
+    heilung = _eintraege("smartheat-dockerheilung.service")
+    assert heilung["Type"] == ["oneshot"] and "Install" not in heilung and "WantedBy" not in heilung
+    assert heilung["ExecStart"] == ["/usr/bin/python3", "-m", "smartheat_host.firstboot", "heilen"]
+    assert heilung["TimeoutStartSec"] == ["infinity"]
+    assert {"/persistent", "/var/lib/docker", "/var/lib/containerd", "@ROOT@"} <= set(heilung["ReadWritePaths"])
+    assert heilung["ProtectSystem"] == ["strict"] and heilung["NoNewPrivileges"] == ["yes"]
+
+
+def test_nach_der_heilung_startet_jede_unit_die_docker_voraussetzt():
+    """Requires=/BindsTo=/PartOf=docker.service: stoppt die Heilung Docker, stoppt systemd diese Units mit; ohne neuen Start
+    blieben sie aus."""
+    abhaengig = sorted(name for name in UNITS if any(
+        "docker.service" in _eintraege(name).get(art, []) for art in ("Requires", "BindsTo", "PartOf")))
+    assert abhaengig and sorted(firstboot.DOCKER_ABHAENGIGE) == abhaengig
 
 
 def test_logind_ignoriert_den_einschaltknopf():

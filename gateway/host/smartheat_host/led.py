@@ -32,7 +32,14 @@ PATTERNS: dict[str, tuple[tuple[bool, float], ...]] = {
 # Muster ausserhalb von wire.ZUSTAENDE (der Geraetekern kennt es nicht): Hotspot der WLAN-Einrichtung offen: kurz, lang, dann Pause (3,0 s). Es hat Vorrang vor jedem anderen Muster,
 # weil der Kunde dann das Heimnetz am Handy auswaehlen muss.
 HOTSPOT_OFFEN: tuple[tuple[bool, float], ...] = ((True, 0.2), (False, 0.4), (True, 1.2), (False, 1.2))
-MUSTER = {**PATTERNS, "hotspot_offen": HOTSPOT_OFFEN}
+# Muster nur am Host: der Start hat keine Laufzeit hervorgebracht (kein frischer Stand, firstboot hat den Start nicht
+# beendet und die Frist von 15 min ist um): lang, kurz, kurz, dann Pause. Fuer den Kunden: neu starten, sonst Support.
+LAUFZEIT_FEHLT: tuple[tuple[bool, float], ...] = ((True, 1.2), (False, 0.3), (True, 0.15), (False, 0.3), (True, 0.15),
+                                                  (False, 1.2))
+MUSTER = {**PATTERNS, "hotspot_offen": HOTSPOT_OFFEN, "laufzeit_fehlt": LAUFZEIT_FEHLT}
+# Wie lange `startet` ohne frischen Stand gilt, gemessen in Sekunden seit dem Boot (time.monotonic, ohne NTP).
+START_FRIST_S = 15 * 60
+BOOT_ID_DATEI = Path("/proc/sys/kernel/random/boot_id")
 # Der WLAN-Dienst schreibt `{"hotspot_offen": bool}` mindestens alle 20 s; eine Datei, die laenger als 60 s liegt, gilt nicht.
 WLAN_DATEI = Path("/run/smartheat/led_wlan.json")
 WLAN_STALE_SECONDS = 60
@@ -42,23 +49,49 @@ def hotspot_offen(path: Path, now: Callable[[], float] = time.time) -> bool:
     """True nur, wenn die frische Datei `hotspot_offen: true` meldet; fehlende, alte oder kaputte Dateien zaehlen nicht."""
     try:
         data, info = lesen.read_stat(path)
-        if now() - info.st_mtime > WLAN_STALE_SECONDS:
+        if not 0 <= now() - info.st_mtime <= WLAN_STALE_SECONDS:  # auch hier gilt ein Stempel in der Zukunft als nicht frisch
             return False
         return lesen.parse_json(data).get("hotspot_offen") is True
     except (OSError, ValueError, AttributeError):
         return False
 
 
-def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei: Path | None = None) -> str:
+def start_beendet(startphasen: Path, boot_id: Callable[[], str]) -> bool:
+    """True nur, wenn host/startphasen zu diesem Boot gehoert (Kopfzeile `boot <Kennung>`) und `gestartet` traegt; fehlende,
+    kaputte oder fremde Phasen (frueherer Boot, firstboot nie gelaufen) zaehlen als nicht beendet."""
+    try:
+        zeilen = lesen.read_bytes(startphasen).decode().splitlines()
+        return zeilen[:1] == [f"boot {boot_id()}"] and any(z.split()[:1] == ["gestartet"] for z in zeilen[1:])
+    except (OSError, ValueError):
+        return False
+
+
+def _boot_id() -> str:
+    return BOOT_ID_DATEI.read_text().strip()
+
+
+def state_from_file(path: Path, now: Callable[[], float] = time.time, wlan_datei: Path | None = None,
+                    startphasen: Path | None = None, boot_id: Callable[[], str] = _boot_id,
+                    monoton: Callable[[], float] = time.monotonic) -> str:
     """Zustand des Geraetekerns; veraltete, unlesbare oder unbekannte Angaben zeigen stoerung. Ein gueltiger, frischer
     Zustand vorausgesetzt, gilt der Vorrang: hotspot_offen (frische `wlan_datei`, vor allem anderen, auch bei stoerung) >
-    Zustand."""
+    Zustand. Fehlt der frische Stand und gibt es `startphasen`, gilt solange der Start dieses Boots nicht beendet ist:
+    startet bis 15 min nach dem Boot, danach laufzeit_fehlt; ist er beendet, bleibt es stoerung."""
     if wlan_datei is not None and hotspot_offen(wlan_datei, now):
         return "hotspot_offen"
+
+    def ohne_frischen_stand() -> str:
+        if startphasen is None or start_beendet(startphasen, boot_id):
+            return "stoerung"
+        return "startet" if monoton() < START_FRIST_S else "laufzeit_fehlt"
+
     try:
         data, info = lesen.read_stat(path)  # data/ ist fuer Container schreibbar: begrenzt, ohne Symlink, ohne FIFO
-        if now() - info.st_mtime > STALE_SECONDS:
-            return "stoerung"
+    except OSError:
+        return ohne_frischen_stand()
+    try:
+        if not 0 <= now() - info.st_mtime <= STALE_SECONDS:  # ein Stempel in der Zukunft (Wanduhr zurueck) ist nicht frisch
+            return ohne_frischen_stand()
         inhalt = lesen.parse_json(data)
         zustand = inhalt.get("zustand")
     except (OSError, ValueError, AttributeError):
@@ -128,7 +161,9 @@ def main() -> None:  # systemd-Einstieg
     try:
         # take liegt im try: SIGTERM kann schon zwischen dem Schreiben von none und der Rueckkehr aus take eintreffen.
         led.take()
-        play(led, lambda: state_from_file(state_path, wlan_datei=WLAN_DATEI), time.monotonic, time.sleep)
+        phasen = state_path.parent.parent / "host" / "startphasen"
+        play(led, lambda: state_from_file(state_path, wlan_datei=WLAN_DATEI, startphasen=phasen), time.monotonic,
+             time.sleep)
     finally:
         led.restore()
 

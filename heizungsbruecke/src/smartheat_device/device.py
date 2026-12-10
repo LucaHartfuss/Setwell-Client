@@ -13,7 +13,6 @@ Drei Anmeldefehler in Folge am Broker -> Rettungsweg (bootstrap.Bootstrap); gesp
 6 h. up/status nur bei inhaltlicher Aenderung (ohne Zeitstempel), hoechstens alle STATUS_MIN_SECONDS;
 up/notifications gebuendelt hoechstens alle MELDUNGEN_MIN_SECONDS (Drossel des Dienstes: 20 Nachrichten/min, Plan
 S2)."""
-import json
 import logging
 import queue
 import threading
@@ -31,6 +30,7 @@ from smartheat_core.zeitquelle import echte_epoche, fachliche_epoche
 from smartheat_device import bootstrap, commands, fehler, identity, inventory, nachrichten, wire, wish
 from smartheat_device.documents import ANZEIGE, BEDIENUNG, KONFIGURATION, DocumentStore, angebot_aus
 from smartheat_device.host import Anzeige, DeviceHost
+from smartheat_device.json_strikt import loads_strikt
 from smartheat_device.laufzeit import RuntimeChannel
 from smartheat_device.link import ANMELDUNG_SCHEITERT, GESENDET, GETRENNT, NACHRICHT, VERBUNDEN, Link
 from smartheat_runtime import dokument_config
@@ -190,6 +190,9 @@ class Device:
         self._meldungen: dict[str, dict] = {}  # offene Meldungen (Geraet und Laufzeit)
         self._meldungen_neu: dict[str, dict] = {}  # geaendert, noch nicht gesendet
         self._meldungen_at: float | None = None
+        #: Rueckruf des Hosts nach jedem gesendeten up/notifications mit den gesendeten Eintraegen (Draht-Form); so
+        #: kann er eine Meldung, die einen Neustart ueberleben muss, erst danach aus seiner Datei streichen
+        self.meldungen_gesendet: Callable[[list[dict]], None] | None = None
         self._status: dict | None = None
         self._status_at: float | None = None
         self._entfernt_mid: int | None = None  # mid des gesendeten up/entfernt, solange das PUBACK aussteht
@@ -844,9 +847,9 @@ class Device:
             logger.warning("%s zu gross, verworfen", name)
             return
         try:
-            body = json.loads(raw)
+            body = loads_strikt(raw)
         except (ValueError, RecursionError):
-            logger.warning("%s ist kein JSON, verworfen", name)
+            logger.warning("%s ist kein JSON oder enthaelt eine nicht endliche Zahl, verworfen", name)
             return
         if not isinstance(body, dict):
             return
@@ -1223,6 +1226,12 @@ class Device:
         for item in items:
             if self._meldungen_neu.get(item["key"]) is item:
                 del self._meldungen_neu[item["key"]]
+        rueckruf = self.meldungen_gesendet
+        if rueckruf is not None:
+            try:
+                rueckruf(items)
+            except Exception as error:  # der Versand ist geschehen; der Host behaelt dann seinen Eintrag (doppelt statt verloren)
+                logger.warning("Rueckruf zu gesendeten Meldungen scheiterte (%s)", type(error).__name__)
 
     def _kreisnummern(self) -> list[int]:
         """Die Kreise der gespeicherten Konfiguration; ohne eingerichtete Anlage nur Kreis 1 (der Ruhezustand meldet

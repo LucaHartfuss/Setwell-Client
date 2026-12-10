@@ -12,6 +12,10 @@ import pytest
 
 IMAGE = Path(__file__).resolve().parents[2] / "image"
 HOST = Path(__file__).resolve().parents[1]
+PAKET_UNIT = HOST / "tests" / "fixtures" / "docker-ce-29.9.2.docker.service"  # die Unit des Pakets, Vergleichsstand der Kopie
+DOCKER_UNIT = "etc/systemd/system/docker.service"
+DOCKER_UNIT_PAKET = "usr/lib/systemd/system/docker.service"
+HEIL_UNIT = "etc/systemd/system/smartheat-dockerheilung.service"
 SCRIPT = IMAGE / "rootfs_checks.sh"
 OWN_URL = IMAGE / "own_url.sh"
 WANTS = "etc/systemd/system/multi-user.target.wants"
@@ -334,6 +338,11 @@ def _good(root: Path) -> Path:
     (root / "etc/default/locale").symlink_to("../locale.conf")
     for unit in UNITS:
         (root / WANTS / f"{unit}.service").symlink_to(f"/lib/systemd/system/{unit}.service")
+    # Docker-Unit: die Kopie des Gateways in /etc (install.sh) neben der Unit des Pakets in /usr/lib
+    (root / DOCKER_UNIT).write_text((HOST / "systemd" / "docker.service").read_text())
+    (root / DOCKER_UNIT_PAKET).parent.mkdir(parents=True, exist_ok=True)
+    (root / DOCKER_UNIT_PAKET).write_text(PAKET_UNIT.read_text())
+    (root / HEIL_UNIT).write_text((HOST / "systemd" / "smartheat-dockerheilung.service").read_text())
     for path in [root / "opt/smartheat", *(root / "opt/smartheat").rglob("*")]:  # wie im Image: nicht gruppen-/weltbeschreibbar
         path.chmod(path.stat().st_mode & ~0o022)
     return root
@@ -411,6 +420,20 @@ def test_uninitialized_machine_id_is_fine(tmp_path):
     lambda r: (r / "opt/smartheat/host/release-roots.pem").write_text(""),
     lambda r: (r / WANTS / "smartheat-updater.service").unlink(),
     lambda r: (r / WANTS / "docker.service").unlink(),
+    lambda r: (r / DOCKER_UNIT).unlink(),  # ohne Kopie gilt die Unit des Pakets: wartet auf das Netz, keine Heilung
+    lambda r: (r / DOCKER_UNIT).write_text(PAKET_UNIT.read_text()),  # die Unit des Pakets unveraendert
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("After=", "After=network-online.target ")),
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("OnFailure=smartheat-dockerheilung.service\n", "")),
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("ExecStartPre=/bin/rm -rf /var/lib/docker/buildkit\n", "")),
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("-H fd://", "-H fd:// --iptables=false")),  # anders als die Unit des Pakets
+    lambda r: (r / DOCKER_UNIT_PAKET).write_text(
+        PAKET_UNIT.read_text().replace("--containerd=/run/containerd/containerd.sock", "--containerd=/x")),  # Paket hat sich geaendert
+    lambda r: (r / DOCKER_UNIT_PAKET).unlink(),
+    lambda r: (r / HEIL_UNIT).unlink(),
     lambda r: (r / "etc/apt/sources.list.d/raspi.sources").unlink(),
     lambda r: (r / ENV).write_text("SHG_DEVICE_API_URL=http://x\nSHG_PORTAL_BASE_URL=https://portal.setwell.de\n"),
     lambda r: (r / ENV).unlink(),
@@ -905,7 +928,7 @@ def test_mark_good_without_mask_fails_when_the_package_ships_the_unit(tmp_path):
     (root / MARK_GOOD).unlink()
     assert _run(root).returncode == 0  # Unit nirgends vorhanden
     unit = root / "usr/lib/systemd/system/rauc-mark-good.service"
-    unit.parent.mkdir(parents=True)
+    unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text("[Service]\nExecStart=/usr/bin/rauc status mark-good\n")
     result = _run(root)
     fails = _fail_lines(result)
