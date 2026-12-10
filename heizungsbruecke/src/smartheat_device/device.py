@@ -125,7 +125,10 @@ def _vergleichbar(body: dict) -> dict:
     """Status ohne Zeitstempel (der Raum jedes Kreises traegt bei jeder Veroeffentlichung einen frischen ts)."""
     def ohne_ts(raum):
         return {k: v for k, v in raum.items() if k != "ts"} if isinstance(raum, dict) else raum
-    return {**body, "kreise": [{**eintrag, "raum": ohne_ts(eintrag["raum"])} for eintrag in body["kreise"]]}
+    # rechner und diagnose (Platz, Temperatur, Zaehler) wechseln dauernd und loesen keinen Status aus: sie fahren mit
+    # dem naechsten mit
+    rest = {k: v for k, v in body.items() if k not in ("rechner", "diagnose")}
+    return {**rest, "kreise": [{**eintrag, "raum": ohne_ts(eintrag["raum"])} for eintrag in body["kreise"]]}
 
 
 class Device:
@@ -203,6 +206,8 @@ class Device:
         self._hello_stand: dict | None = None  # Host-Felder des zuletzt gesendeten hello (ha), sonst None
         self._hello_nachgesendet_at: float | None = None  # Takt-Uhr des zuletzt nachgesendeten hello (_hello_nachsenden)
         self._hello_fehler: str | None = None  # letzte Fehlerart beim Bauen von hello (je Art einmal loggen)
+        self._startbericht_offen = True  # der Startbericht geht nur im ersten hello dieses Starts hinaus
+        self._ferndiagnose_gewarnt: set[tuple[str, str]] = set()  # verworfene Ferndiagnose-Felder (je Name und Text einmal)
         self._status_fehler: str | None = None  # letzter Vertragsverstoss beim Bauen (je Text einmal loggen)
         self._wunsch_fehler: str | None = None  # dito beim Bauen von up/wish
         self._wunsch_abgelehnt: set[str] = set()  # Gruende abgelehnter Bedienwuensche, schon geloggt (Host-Thread)
@@ -765,7 +770,25 @@ class Device:
             software_version=self.host.version, host=self.host.host, faehigkeiten=faehigkeiten, wege=wege,
             boot_id=self.boot_id,
             uhr_synchron=self._uhr_synchron() is True, device_state=bootstrap.device_state(self._dir),
+            startbericht_werte=(self._ferndiagnose("startbericht", self.host.startbericht, nachrichten.startbericht)
+                                if self._startbericht_offen else None),
             **self._hello_felder_jetzt())
+
+    def _ferndiagnose(self, name: str, rueckruf: Callable[[], dict | None],
+                      baustein: Callable[[dict], dict]) -> dict | None:
+        """Optionales Feld der Ferndiagnose (rechner, diagnose, startbericht) aus dem Host-Rueckruf. Nachrangig: ein
+        werfender Rueckruf, ein fehlender Wert oder ein Wert ausserhalb des Vertrags laesst nur das Feld weg, nie die
+        Nachricht (je Name und Text einmal loggen, ohne Wert)."""
+        werte, gescheitert = self._host_wert(name, rueckruf)
+        if gescheitert or werte is None:
+            return None
+        try:
+            return baustein(werte)
+        except nachrichten.Vertragsfehler as error:
+            if (name, str(error)) not in self._ferndiagnose_gewarnt:
+                self._ferndiagnose_gewarnt.add((name, str(error)))
+                logger.warning("Ferndiagnose %s nicht gesendet: %s", name, error)
+            return None
 
     def _hello_felder_jetzt(self) -> dict:
         """Die hello-Felder des Hosts. Der Host ha sendet auto_update und integration_version (None heisst unbekannt:
@@ -826,6 +849,7 @@ class Device:
         if self._publish("up/hello", hello) is None:
             return  # schon wieder getrennt: das naechste "verbunden" schickt hello
         self._hello_stand = {feld: hello[feld] for feld in nachrichten.HELLO_NUR_HA if feld in hello}
+        self._startbericht_offen = False
         self._hello_offen = False
         self._bereit = True
         now = self._clock()
@@ -1285,7 +1309,10 @@ class Device:
                   "kreise": kreise,
                   "ursprungswerte": self._ursprungswerte_neu() or None}
         try:
-            body = nachrichten.status(**felder, ts=_iso(self._wall()))
+            body = nachrichten.status(
+                **felder, ts=_iso(self._wall()),
+                rechner_werte=self._ferndiagnose("rechner", self.host.rechner, nachrichten.rechner),
+                diagnose_werte=self._ferndiagnose("diagnose", self.host.diagnose, nachrichten.diagnose))
         except nachrichten.Vertragsfehler as error:
             # Vertragsverstoss der Rueckruf-Ergebnisse (Baustein: nur Feldnamen im Text, nie Werte); je Text einmal
             # loggen, der Takt ruft das jede Sekunde

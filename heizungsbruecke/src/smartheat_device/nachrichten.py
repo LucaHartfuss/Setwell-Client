@@ -114,11 +114,7 @@ def rechner(werte) -> dict:
     bereiche = {"platz_frei_mib": (0, wire.RECHNER_PLATZ_MIB_MAX), "temperatur_c": wire.RECHNER_TEMPERATUR_C,
                 "neustarts": (0, wire.RECHNER_NEUSTARTS_MAX), "leiter_stufe": wire.LEITER_STUFEN}
     for feld, wert in body.items():
-        if feld == "unterspannung":
-            ok = isinstance(wert, bool)
-        else:
-            ok = _ganzzahl(wert, bereiche[feld])
-        if not ok:
+        if not (isinstance(wert, bool) if feld == "unterspannung" else _ganzzahl(wert, bereiche[feld])):
             raise Vertragsfehler(f"rechner.{feld}: ausserhalb des Vertrags")
     return body
 
