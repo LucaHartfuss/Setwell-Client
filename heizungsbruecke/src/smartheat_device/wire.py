@@ -98,7 +98,7 @@ INVENTUR_ATTRIBUTE = (
 )
 INVENTUR_GERAET_FIELDS = ("id", "name", "modell", "hersteller", "config_entries")
 # Gateway-Inventur `stunden: 0` (Spec Stufe 3 S5 5.1): rohe Features je Anlage, Features auf oberster Ebene (Stueckelung)
-INVENTUR_FILTER_GATEWAY_FIELDS = ("treiber",)
+INVENTUR_FILTER_GATEWAY_FIELDS = ("treiber", "adresse")  # treiber Pflicht, adresse optional (nur Treiber mit Adresse)
 INVENTUR_GATEWAY_FIELDS = ("treiber", "anlagen", "features")
 INVENTUR_ANLAGE_FIELDS = ("kennung", "sicherheitswarnungen")
 INVENTUR_FEATURE_FIELDS = ("anlage", "feature", "properties", "commands")

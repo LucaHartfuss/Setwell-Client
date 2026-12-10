@@ -419,6 +419,62 @@ def test_inventur_stunden_0_mit_vertragsbruch_der_erkennung_endet_mit_intern(mon
     assert "Vertragsfehler" in caplog.text and "lever_set" not in caplog.text and "settle_delay" not in caplog.text
 
 
+def _weishaupt_erkennung_merken(monkeypatch):
+    """Ersetzt die Erkennung des Weishaupt-Treibers (kein Netz) und merkt sich dessen Parameter."""
+    gebaut: list[dict] = []
+
+    def erkennung(self):
+        gebaut.append(dict(self._p))
+        return {"treiber": "weishaupt_modbus", "anlagen": [{"kennung": {}, "sicherheitswarnungen": {}}], "features": []}
+
+    monkeypatch.setattr("smartheat_gateway.drivers.weishaupt_modbus.driver.WeishauptModbusDriver.erkennung", erkennung)
+    return gebaut
+
+
+def test_erkennung_mit_adresse_baut_den_weishaupt_treiber_mit_dem_parameter(ctx, monkeypatch):
+    gebaut = _weishaupt_erkennung_merken(monkeypatch)
+    outcome = befehle.inventory(ctx, {"stunden": 0,
+                                      "filter": {"treiber": "weishaupt_modbus", "adresse": "192.168.1.20"}})
+    assert isinstance(outcome, Done) and gebaut == [{"adresse": "192.168.1.20"}]
+
+
+def test_erkennung_ohne_adresse_baut_den_treiber_wie_bisher_ohne_parameter(ctx, monkeypatch):
+    gebaut = _weishaupt_erkennung_merken(monkeypatch)
+    outcome = befehle.inventory(ctx, {"stunden": 0, "filter": {"treiber": "weishaupt_modbus"}})
+    assert isinstance(outcome, Done) and gebaut == [{}]
+
+
+@pytest.mark.parametrize("adresse", ["8.8.8.8", "wp.local", "172.30.1.2", "192.168.1.20:502", "::1", "", None, 5,
+                                     ["10.0.0.1"]])
+def test_erkennung_mit_unzulaessiger_adresse_ist_ungueltig_ohne_leseaufruf_und_ohne_wert(register, monkeypatch, caplog,
+                                                                                         adresse):
+    gebaut = _weishaupt_erkennung_merken(monkeypatch)
+
+    def gelesen(self, *args, **kwargs):
+        raise AssertionError("kein Leseaufruf bei unzulaessiger Adresse")
+
+    monkeypatch.setattr("smartheat_gateway.drivers.weishaupt_modbus.driver.WeishauptModbusDriver._lese_alles", gelesen)
+    antwort = _run(register, "inventory", {"stunden": 0, "filter": {"treiber": "weishaupt_modbus", "adresse": adresse}})
+    assert antwort["error"] == {"grund": "ungueltige_nutzlast", "details": {"feld": "adresse", "regel": "ungueltig"}}
+    assert gebaut == []
+    if isinstance(adresse, str) and adresse:
+        assert adresse not in str(antwort) and adresse not in caplog.text
+
+
+@pytest.mark.parametrize("treiber", ["vicare_cloud", "simulation"])
+def test_erkennung_mit_adresse_bei_einem_treiber_ohne_adresse_ist_nicht_erlaubt(register, treiber):
+    antwort = _run(register, "inventory", {"stunden": 0, "filter": {"treiber": treiber, "adresse": "192.168.1.20"}})
+    assert antwort["error"] == {"grund": "ungueltige_nutzlast",
+                                "details": {"feld": "adresse", "regel": "nicht_erlaubt"}}
+    assert "192.168.1.20" not in str(antwort)
+
+
+def test_erkennung_mit_adresse_und_fremdem_feld_lehnt_das_fremde_feld_ab(register):
+    antwort = _run(register, "inventory", {"stunden": 0, "filter": {"treiber": "weishaupt_modbus",
+                                                                    "adresse": "192.168.1.20", "geheim": 1}})
+    assert antwort["error"] == {"grund": "ungueltige_nutzlast", "details": {"regel": "unbekannt"}}
+
+
 def test_inventur_stunden_0_unbekannter_treiber(register):
     assert _run(register, "inventory", {"stunden": 0, "filter": {"treiber": "erfunden"}})["error"]["grund"] == \
         "treiber_unbekannt"
