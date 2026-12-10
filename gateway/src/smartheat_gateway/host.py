@@ -143,6 +143,10 @@ class GatewayHost:
     def ursprungswerte_server(self) -> dict:
         return self._geraet.ursprungswerte_server(self.konfiguration, self._leer_abmelden, self.kreis)
 
+    def lesebetrieb_moeglich(self, binding: object) -> bool:
+        """Lesebetrieb ohne Abo nur bei Schreibsperre und gehuelltem Treiber (`betriebsart.lesebetrieb_moeglich`)."""
+        return betriebsart.lesebetrieb_moeglich(binding)
+
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und das Thermostat fuers Soll-Ende im Ruhezustand (nur lesend, wirft nie): None ohne
         gemerkten Wunsch oder ohne Thermostat in der Bindung; bei der Schreibsperre immer None (nichts zu schreiben)."""
@@ -175,7 +179,7 @@ class GatewayHost:
             logger.error("Abmelden ohne Zuruecksetzen: %s (%s)", lesbar(str(error)), type(error).__name__)
             return None
         self._activate(driver)
-        return RestoreParts(driver, safety, plant_id)
+        return RestoreParts(driver, safety, plant_id, schreibt_physisch=not betriebsart.lesebetrieb_moeglich(driver))
 
     def load(self) -> Loaded:
         try:

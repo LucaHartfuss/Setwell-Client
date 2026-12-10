@@ -1,4 +1,4 @@
-"""Die festen Texte der lokalen Seite (Diagnose und Anmeldung) in Deutsch und Englisch, aus `lokale_texte.json` neben
+"""Die festen Texte der lokalen Seite (Status und WLAN-Wahl) in Deutsch und Englisch, aus `lokale_texte.json` neben
 diesem Modul: flache Schluessel, je Sprache dieselben, nur der Platzhalter `{produkt}` (eine Konstante des Images).
 Gewaehlt wird allein nach dem Kopf Accept-Language, und nur zwischen `de` und `en`: ohne passenden Eintrag gilt `en`.
 Der Kopf selbst gelangt nie in eine Antwort. Kein Text stammt von Geraet oder Server; wer einen Text in HTML setzt,

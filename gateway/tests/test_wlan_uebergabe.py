@@ -78,9 +78,15 @@ def test_scan_wartet_auf_einen_host_der_sechs_sekunden_braucht(ordner, wlan_host
     assert ergebnis.ok is True and ergebnis.zustand.netze == ("Eins", "Zwei")
 
 
+def test_loeschen_schickt_art_und_absender(ordner, wlan_host):
+    s = wlan_host(gut())
+    assert client(ordner).loeschen("10.213.47.20").ok is True
+    assert [json.loads(a) for a in s.anfragen] == [{"art": "loeschen", "absender": "10.213.47.20"}]
+
+
 def test_die_fristen_je_art_decken_den_scan_und_halten_den_rest_kurz():
     assert wlan_uebergabe.FRIST_SCAN_S >= 25.0
-    for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN):
+    for art in (wlan_uebergabe.ART_SPEICHERN, wlan_uebergabe.ART_VERBINDEN, wlan_uebergabe.ART_LOESCHEN):
         assert wlan_uebergabe.FRISTEN_S[art] <= 5.0
     assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_SCAN] == wlan_uebergabe.FRIST_SCAN_S
     assert wlan_uebergabe.FRISTEN_S[wlan_uebergabe.ART_ZUSTAND] == wlan_uebergabe.FRIST_ZUSTAND_S <= 2.0

@@ -366,12 +366,33 @@ class ViCareCloudDriver:
         code = params.get("code")
         if not (isinstance(code, str) and code):
             raise DriverError("login_fehlgeschlagen")
+        # Der Kandidat ist die Anlage der lokal gespeicherten Konfiguration (der Befehl reicht nur sie weiter): er bindet nur, wenn das Konto ihn sieht (und das bisherige auch)
+        kandidat = None
+        if "installation_id" in self._p and "gateway_serial" in self._p:
+            kandidat = (int(self._p["installation_id"]), str(self._p["gateway_serial"]))
+
+        def sichten(access_token: str) -> list[dict]:
+            try:
+                return self._api.installations_fuer(access_token)
+            except (vicare.ViCareError, QuotaExhausted) as error:  # auch ein abgelehntes Token des IAM: nicht pruefbar
+                raise oauth.TokenUnavailable() from error
+
+        def sichten_alt(access_token: str) -> list[dict]:
+            try:
+                return self._api.installations_fuer(access_token)
+            except vicare.NotAuthenticated as error:  # abgelehnt: oauth erneuert einmal und sichtet erneut, tot ist nur invalid_grant
+                raise oauth.NotLoggedIn(str(error)) from error
+            except (vicare.ViCareError, QuotaExhausted) as error:
+                raise oauth.TokenUnavailable() from error
+
         try:
-            self._tokens.anmeldung_abschliessen(code)
+            self._tokens.anmeldung_abschliessen(code, sichten=sichten, sichten_alt=sichten_alt, kandidat=kandidat)
         except oauth.LoginRejected as error:
             raise DriverError("login_fehlgeschlagen") from error
         except oauth.NotLoggedIn as error:
             raise DriverError("login_fehlgeschlagen") from error
+        except oauth.ForeignAccount as error:
+            raise DriverError("fremdes_konto") from error
         except oauth.TokenUnavailable as error:
             raise DriverError("anlage_nicht_erreichbar") from error
 
