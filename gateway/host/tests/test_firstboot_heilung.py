@@ -1,6 +1,7 @@
 """Startphasen, Sicherung nach dem Laden und Heilung eines defekten Docker-Speichers (firstboot.heilen)."""
 import contextlib
 import errno
+import fcntl
 import inspect
 import io
 import json
@@ -8,6 +9,7 @@ import logging
 import os
 import subprocess
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -831,3 +833,70 @@ def test_ein_heilgrund_dieses_boots_heilt_auch_bei_gesundem_docker(heil):
 def test_ein_nicht_lesbares_docker_ergebnis_gilt_als_nicht_erfolgreich(heil):
     heil.ergebnis = "unbekannt"
     assert heil.heilen() == 0 and heil.systemctl.docker_aufrufe() == AUFRUFE
+
+
+# --- Lade-Sperre: die Heilung loescht den Merker `laden-offen` und setzt Docker zurueck, nie unter einem ladenden Updater ---
+
+
+def _heilen_im_faden(heil):
+    """Startet `heil.heilen()` in einem Faden; liefert (Faden, Ergebnisliste)."""
+    ergebnis = []
+    faden = threading.Thread(target=lambda: ergebnis.append(heil.heilen()), daemon=True)
+    faden.start()
+    return faden, ergebnis
+
+
+def _lade_sperre_frei(root):
+    (root / "updater").mkdir(parents=True, exist_ok=True)
+    fd = os.open(root / "updater" / "laden.lock", os.O_RDONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_die_heilung_wartet_auf_einen_ladenden_updater_und_laesst_docker_und_merker_in_ruhe(heil):
+    _setze(heil.root, "laden-offen", "boot-alt")
+    with bundles.laden_sperre(heil.root):  # der Updater laedt gerade
+        faden, ergebnis = _heilen_im_faden(heil)
+        faden.join(0.5)
+        assert faden.is_alive() and heil.systemctl.aufrufe == [] and heil.ereignisse == []
+        assert _host(heil.root, "laden-offen") == "boot-alt" and _host(heil.root, "heilung") is None
+    faden.join(5)
+    assert ergebnis == [0] and heil.systemctl.docker_aufrufe() == AUFRUFE
+
+
+def test_die_verweigerung_loescht_den_merker_erst_nach_der_lade_sperre(heil):
+    _setze(heil.root, "laden-offen", "boot-alt")
+    _setze(heil.root, "speicherheilungen", "2")  # Obergrenze erreicht: Verweigerung
+    with bundles.laden_sperre(heil.root):
+        faden, ergebnis = _heilen_im_faden(heil)
+        faden.join(0.5)
+        assert faden.is_alive() and _host(heil.root, "laden-offen") == "boot-alt" and heil.systemctl.aufrufe == []
+    faden.join(5)
+    assert ergebnis == [0] and _host(heil.root, "laden-offen") is None and heil.systemctl.docker_aufrufe() == []
+
+
+def test_ohne_anstoss_wartet_die_heilung_nicht_auf_die_lade_sperre(heil):
+    heil.ergebnis = "success"  # kein Heilgrund, docker.service gesund
+    with bundles.laden_sperre(heil.root):
+        faden, ergebnis = _heilen_im_faden(heil)
+        faden.join(2)
+        assert not faden.is_alive() and ergebnis == [0]
+
+
+def test_die_lade_sperre_wird_vor_der_compose_sperre_genommen_und_danach_frei(heil):
+    stand = []
+
+    class Pruefsperre:
+        @contextlib.contextmanager
+        def sperre(self):
+            stand.append(_lade_sperre_frei(heil.root))  # unter der Compose-Sperre haelt die Heilung die Lade-Sperre schon
+            yield
+
+    heil.compose = Pruefsperre()
+    assert heil.heilen() == 0
+    assert stand == [False] and _lade_sperre_frei(heil.root)

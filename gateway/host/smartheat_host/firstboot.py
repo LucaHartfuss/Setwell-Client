@@ -472,6 +472,18 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
         logger.error("Keine Heilung: kein Anstoss (weder Heilgrund dieses Boots noch gescheitertes docker.service), "
                      "Docker bleibt unberuehrt")
         return 0
+    # Ein ladender Updater (Merker `laden-offen`, Docker mitten im `docker load`) geht vor: die Heilung loescht den Merker und
+    # setzt den Speicher zurueck, also erst nach seiner Lade-Sperre; Reihenfolge Lade-Sperre, dann Compose-Sperre. Das Warten
+    # ist durch die Frist des Ladens begrenzt (`bundles.LOAD_TIMEOUT_SECONDS` je Archiv).
+    with bundles.laden_sperre(root):
+        return _heilen_gesperrt(root, boot, weg_laden_offen, werkseinstellung, systemctl, speicher, fs_wurzel, stempel,
+                                docker_ergebnis, compose, sync)
+
+
+def _heilen_gesperrt(root: Path, boot: str, weg_laden_offen: bool, werkseinstellung: Path,
+                     systemctl: Callable[..., None], speicher: tuple[Path, ...], fs_wurzel: Path,
+                     stempel: Callable[[], str], docker_ergebnis: Callable[[], str], compose, sync: Callable[[], None]) -> int:
+    """Rest von `heilen` unter der Lade-Sperre."""
     if _lesen(root / "host" / "heilung") == boot:
         logger.error("Heilversuch in diesem Start schon unternommen, keine zweite Heilung")
         return _verweigert(root, boot, systemctl, auftrag=False)
