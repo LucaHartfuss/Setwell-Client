@@ -46,6 +46,7 @@ from runtime_helpers import (
 )
 
 from heizungsbruecke import geraet_status
+from heizungsbruecke.host import HaHost
 from heizungsbruecke.version import ADDON_VERSION
 from smartheat_core.enforce import RETRY_SECONDS
 from smartheat_core.pipeline import LeverPipeline
@@ -1785,6 +1786,40 @@ def test_inactive_status_at_start_runs_locally_without_mqtt(env):
     assert (env.ha.states["number.curve_current"], env.ha.states["number.shift_current"]) == (1.5, 25.0)
     assert len(env.ha.persistent) == 1
     assert "Abo inaktiv" in env.ha.pushes[0]
+
+
+def test_inactive_status_at_start_with_a_permitted_read_mode_keeps_the_telemetry_in_the_grace_period(env, monkeypatch):
+    """Der Host laesst den Lesebetrieb zu, der Kreis steht nicht in der Testphase (keine Klemme): die Verbindung bleibt auch
+    in der Frist offen, die Telemetrie sendet Raumwerte und Kennzeichen."""
+    monkeypatch.setattr(HaHost, "lesebetrieb_moeglich", lambda self, binding: True)
+    _quiet_backup(env)
+    env.abo["status"] = entitlement.INACTIVE
+
+    bridge = _start(env)
+
+    assert bridge.store.state.abo_inactive_since is not None and not bridge.lesebetrieb
+    assert bridge.mqtt_client is not None and len(_links(env)) == 1
+    _advance(env, bridge, 300)
+    letzte = _mqtt(env).telemetry[-1]
+    assert "raeume" in letzte and "kaelteschutz" in letzte and "room_target" not in letzte
+
+
+def test_the_read_mode_reports_neither_emergency_mode_nor_boost_in_the_room_values(env, monkeypatch):
+    """Im Lesebetrieb regelt nichts (Null-Override): das Paket mit den Raumwerten meldet weder Notbetrieb noch Boost, obwohl
+    der gespeicherte Zustand den Notbetrieb der Frist traegt (sonst meldet der Server einen Notbetrieb, den es nicht gibt)."""
+    monkeypatch.setattr(HaHost, "lesebetrieb_moeglich", lambda self, binding: True)
+    _quiet_backup(env)
+    env.abo["status"] = entitlement.INACTIVE
+    entitlement.mark_inactive(env.paths["ENTITLEMENT_PATH"], datetime.now().astimezone())
+    monkeypatch.setattr("smartheat_runtime.entitlement.grace_expired", lambda since, now: True)
+
+    bridge = _start(env)
+
+    assert bridge.lesebetrieb and bridge.store.state.delivery.notbetrieb is True
+    bridge.store.update(boost_active=True)
+    _advance(env, bridge, 300)
+    letzte = _mqtt(env).telemetry[-1]
+    assert "raeume" in letzte and letzte["failsafe_active"] is False and letzte["boost_active"] is False
 
 
 def test_inactive_after_grace_idles_as_abo_beendet_without_writes(env, monkeypatch):

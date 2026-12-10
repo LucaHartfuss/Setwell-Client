@@ -43,3 +43,15 @@ def welt(tmp_path, monkeypatch):
 @pytest.mark.parametrize("pruefung", parameter(ABWEICHUNGEN))
 def test_konformitaet(pruefung, welt):
     pruefung(welt)
+
+
+def test_the_ha_host_never_allows_the_reading_mode(welt):
+    """Im HA-Add-on gibt es keine Schreibsperre: nach dem Ende des Abos bleibt es beim Ruhezustand, was auch der
+    Treiber ist (auch einer, der sich als gehuellt ausgibt)."""
+    host = welt.laufzeit_host()
+
+    class GesperrterTreiber:  # gleicher Name wie die Huelle des Gateways, aber nicht diese
+        pass
+
+    assert host.lesebetrieb_moeglich(GesperrterTreiber()) is False
+    assert host.lesebetrieb_moeglich(None) is False
