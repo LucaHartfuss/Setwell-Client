@@ -323,20 +323,41 @@ class BundleStore:
 
     def install(self, version: str, files: dict[str, bytes]) -> Path:
         """Schreibt erst in einen temporaeren Ordner (fsync je Datei), dann ein Rename: ein halbes Bundle bleibt nie
-        unter bundles/<version>/ liegen."""
+        unter bundles/<version>/ liegen. Ein vorhandenes Ziel wird nicht geloescht, sondern erst auf `.alt-<version>` beiseite
+        gelegt (zwei Renames hintereinander statt eines langen Loeschens, in dem ein Schnitt den Ordner ganz verlieren
+        liesse) und erst nach dem fsync des Elternordners entfernt; Reste (`.tmp-*`, `.alt-*`) eines frueheren Abbruchs
+        raeumt der naechste Aufruf auf."""
         target = self.dir(version)
+        parent = target.parent
         tmp = target.with_name(f".tmp-{version}")
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
+        alt = target.with_name(f".alt-{version}")
+        parent.mkdir(parents=True, exist_ok=True)
+        for rest in (*parent.glob(".tmp-*"), *parent.glob(".alt-*")):
+            shutil.rmtree(rest, ignore_errors=True)
+        tmp.mkdir()
         for name, data in files.items():
             with open(tmp / name, "wb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-        if target.exists():
-            shutil.rmtree(target)
+        _fsync_ordner(tmp)
+        beiseite = target.exists()
+        if beiseite:
+            os.replace(target, alt)
         os.replace(tmp, target)
+        _fsync_ordner(parent)
+        if beiseite:
+            shutil.rmtree(alt, ignore_errors=True)
         return target
+
+
+def _fsync_ordner(ordner: Path) -> None:
+    """Sichert die Eintraege (Renames, neue Dateien) des Ordners auf den Datentraeger."""
+    fd = os.open(ordner, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def docker_load(archive: Path, timeout: float = LOAD_TIMEOUT_SECONDS) -> None:

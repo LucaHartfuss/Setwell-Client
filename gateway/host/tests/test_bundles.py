@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -248,6 +249,72 @@ def test_store_installs_atomically_and_replaces(tmp_path):
     assert (tmp_path / "bundles" / "0.3.0" / "mosquitto.conf").read_bytes() == b"y"
     assert [p.name for p in (tmp_path / "bundles").iterdir()] == ["0.3.0"]
     assert store.exists("0.3.0")
+
+
+def _install_ereignisse(monkeypatch, tmp_path):
+    """Spion auf os.replace, shutil.rmtree und os.fsync: (Art, Name oder Ziel) in der Reihenfolge, dazu ob bundles/0.3.0 da war."""
+    ordner = tmp_path / "bundles"
+    ereignisse = []
+    replace, rmtree, fsync = os.replace, bundles.shutil.rmtree, os.fsync
+
+    def da():
+        return (ordner / "0.3.0").is_dir()
+
+    def spy_replace(quelle, ziel, *args, **kwargs):
+        ereignisse.append(("replace", Path(quelle).name, Path(ziel).name, da()))
+        return replace(quelle, ziel, *args, **kwargs)
+
+    def spy_rmtree(pfad, *args, **kwargs):
+        ereignisse.append(("rmtree", Path(pfad).name, da()))
+        return rmtree(pfad, *args, **kwargs)
+
+    def spy_fsync(fd):
+        try:
+            ziel = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        except OSError:
+            ziel = Path("?")
+        if ziel == ordner:
+            ereignisse.append(("fsync_ordner", da()))
+        return fsync(fd)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    monkeypatch.setattr(bundles.shutil, "rmtree", spy_rmtree)
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    return ereignisse
+
+
+def test_install_ersetzt_ohne_loeschfenster_und_sichert_den_ordner(tmp_path, monkeypatch):
+    """Das alte Ziel wird nie vor dem Tausch geloescht (ein Schnitt zwischen Loeschen und Umbenennen liesse
+    bundles/<version>/ fehlen): erst beiseite, dann neu hinein, fsync des Elternordners, dann erst der Alt-Ordner weg."""
+    store = bundles.BundleStore(tmp_path)
+    store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"x"})
+    ereignisse = _install_ereignisse(monkeypatch, tmp_path)
+    store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"y"})
+    assert ereignisse == [("replace", "0.3.0", ".alt-0.3.0", True),
+                          ("replace", ".tmp-0.3.0", "0.3.0", False),
+                          ("fsync_ordner", True),
+                          ("rmtree", ".alt-0.3.0", True)]
+    assert (tmp_path / "bundles" / "0.3.0" / "mosquitto.conf").read_bytes() == b"y"
+    assert [p.name for p in (tmp_path / "bundles").iterdir()] == ["0.3.0"]
+
+
+def test_erstinstallation_sichert_den_ordner_nach_dem_rename(tmp_path, monkeypatch):
+    store = bundles.BundleStore(tmp_path)
+    ereignisse = _install_ereignisse(monkeypatch, tmp_path)
+    store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"x"})
+    kopf = [e for e in ereignisse if e[0] != "rmtree"]
+    assert kopf == [("replace", ".tmp-0.3.0", "0.3.0", False), ("fsync_ordner", True)]
+
+
+def test_install_raeumt_reste_frueherer_abbrueche_auf(tmp_path):
+    store = bundles.BundleStore(tmp_path)
+    ordner = tmp_path / "bundles"
+    for rest in (".alt-0.3.0", ".alt-0.2.9", ".tmp-0.2.9"):
+        (ordner / rest).mkdir(parents=True)
+        (ordner / rest / "docker-compose.yml").write_bytes(b"alt")
+    (ordner / "0.2.0").mkdir()  # ein echtes Bundle bleibt
+    store.install("0.3.0", {"docker-compose.yml": GOOD_COMPOSE.encode(), "mosquitto.conf": b"x"})
+    assert sorted(p.name for p in ordner.iterdir()) == ["0.2.0", "0.3.0"]
 
 
 def test_the_archive_lies_outside_the_bundle_folder_that_install_deletes(tmp_path):
