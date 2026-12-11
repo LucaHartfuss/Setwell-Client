@@ -18,6 +18,17 @@ SERVER_PROTOCOL = SERVER_REPO / "src" / "heizungsserver" / "geraete" / "device_p
 MARKER = "# --- Server-Regeln (nicht im Vertrag) ---"
 
 
+def test_driver_login_begin_returns_state_hash_and_a_bounded_authorize_url():
+    assert wire.COMMANDS["driver_login"].result == ("state_hash", "authorize_url")
+    assert wire.AUTHORIZE_URL_MAX_ZEICHEN == 2048
+
+
+def test_the_volatile_result_fields_are_result_fields_with_a_reason_of_the_kind():
+    for kind, (felder, grund) in wire.FLUECHTIGE_ERGEBNISSE.items():
+        assert set(felder) <= set(wire.COMMANDS[kind].result)
+        assert grund in wire.command_errors(kind)
+
+
 def vertragsteil(text: str) -> str:
     """Quelltext ab der ersten Anweisung nach Modul-Docstring und Importen bis vor MARKER bzw. bis zum Ende, ohne
     Leerzeilen am Rand. Dieselbe Regel nutzt tools/contract_check.py."""
@@ -50,7 +61,8 @@ def test_the_update_fields_are_part_of_the_contract():
     assert wire.UPDATES_FUNKTIONEN == ("automatisch", "aufschub", "aus")
     assert wire.UPDATES_SICHERHEIT == ("automatisch", "aus")
     assert wire.SOFTWARE_FIELDS[-1] == "einmalig"
-    assert wire.HELLO_OPTIONAL == ("device_state", "auto_update", "integration_version", "seriennummer")
+    assert wire.HELLO_OPTIONAL == ("device_state", "auto_update", "integration_version", "seriennummer",
+                                    "startbericht")
     assert {"manifest_abgelaufen", "einstellung_aus"} <= set(wire.SOFTWARE_ERRORS)
     assert {"system_download", "system_installation", "system_fehlstart", "system_ungesund",
             "system_netzprobe"} <= set(wire.SOFTWARE_ERRORS)
@@ -101,6 +113,15 @@ NUR_SERVER: set[str] = {
     "WOCHENPLAN_TAGE",  # Tage 1-7; das Geraet prueft den Wochenplan ueber plan.wochenplan_fehler, das den Bereich selbst fuehrt
     "ZURUECKGESETZT_FIELDS",  # das Geraet meldet keine Ruecksetzung mehr; der Server nimmt die Meldung weiter an
     "ZURUECKGESETZT_SIGNATUR",  # ebenso: die Signaturbasis dieser Meldung prueft nur noch der Server
+    # Rechnerzustand und Startbericht: der Server nimmt sie schon an, das Geraet sendet sie erst mit dem Geraete-Schritt dazu;
+    # mit dem Senden werden die Konstanten Leser und fallen hier weg.
+    "RECHNER_FIELDS", "RECHNER_PLATZ_MIB_MAX", "RECHNER_TEMPERATUR_C", "RECHNER_NEUSTARTS_MAX", "LEITER_STUFEN",
+    "STARTBERICHT_FIELDS", "PHASE_FIELDS", "HEILUNG_FIELDS", "HEILUNG_STUFEN", "STARTPHASEN_MAX", "PHASE_DAUER_S",
+    "STARTPHASEN",
+    # Ferndiagnose (up/status.diagnose): ebenso, bis die Geraeteseite (diag.py, gateway 1.2.0) das Objekt sendet.
+    "DIAGNOSE_FIELDS", "DIAGNOSE_ZAEHLER_MAX", "DIAGNOSE_CODES",
+    # Ferndiagnose (up/hello.startbericht.start_grund): ebenso, bis die Geraeteseite den Startgrund sendet.
+    "START_GRUENDE",
 }
 NUR_GEPINNT_GERAET: set[str] = {  # Kopien im Kern (smartheat_core darf nichts importieren), nur gepinnt (P4)
     "ABO",  # config_check.ABO_WERTE

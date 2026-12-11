@@ -6,10 +6,10 @@ ohne Echtzeituhr nach einem Stromausfall) liegt der Zeitstempel womoeglich ausse
 sondern ein Versuch nach Backoff. Zertifikat, Endpunkt und Uebernahmestatus liegen unter
 <daten>/device/; der Broker-CA wird vertraut, weil sie ueber die HTTPS-Verbindung kam. Ein Zertifikat, das
 nicht zum eigenen TLS-Schluessel passt, wird nie gespeichert. Logs nennen Route und Status, nie Inhalte (Regel 6)."""
-import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,12 +21,15 @@ from smartheat_core import dateien
 from smartheat_core.zeitquelle import echte_epoche
 from smartheat_device import anker, commands, fehler, nachrichten, wire
 from smartheat_device import identity as identity_module
+from smartheat_device.json_strikt import dumps_strikt
 from smartheat_device.tls import ALPN_443, IOT_PORTS
 
 logger = logging.getLogger(__name__)
 
 CERTIFICATE_FILE = "certificate.pem"
 NEU_SUFFIX = ".neu"  # Dateien eines laufenden Zertifikatswechsels neben den aktuellen
+#: Marker eines begonnenen Tauschs von neuem und altem Paar: liegt vor dem ersten Tausch und geht nach dem letzten.
+UEBERNAHME_MARKER = "zertifikat_tausch.marker"
 ENDPOINT_FILE = "endpoint.json"
 STATE_FILE = "bootstrap.json"
 GESPERRT_SECONDS = 6 * 3600
@@ -102,6 +105,21 @@ def _antwort(body) -> Antwort:
     return Antwort(state, Zugang(cert, Endpoint(host, port, ca, alpn)))
 
 
+#: Letzter gesendeter Zeitstempel je Geraet. Prozessweit, weil der Client je Aufruf neu gebaut wird.
+_LETZTER_TS: dict[str, int] = {}
+_LETZTER_TS_SPERRE = threading.Lock()
+
+
+def _naechster_zeitstempel(device_id: str, jetzt: int) -> int:
+    """Streng wachsend je Geraet. Der Server uebernimmt einen neuen Code-Hash beim register nur, wenn dessen Zeitstempel
+    juenger ist als der gespeicherte; zwei Anfragen in derselben Sekunde (Erstanmeldung, dann neuer Uebernahmecode) wuerden
+    sonst den zweiten Code verlieren. Der Vorlauf von einer Sekunde liegt weit im Fenster von 300 s."""
+    with _LETZTER_TS_SPERRE:
+        zeitstempel = max(jetzt, _LETZTER_TS.get(device_id, jetzt - 1) + 1)
+        _LETZTER_TS[device_id] = zeitstempel
+        return zeitstempel
+
+
 class BootstrapClient:
     """Signierte Anfragen an register und certificate (Signatur wie die Polling-API)."""
 
@@ -126,10 +144,10 @@ class BootstrapClient:
         path = template.format(device_id=self._ident.device_id)
         # allow_nan=False und MAX_BODY_BYTES (V1): ein ValueError faengt Bootstrap.holen
         # (Backoff) bzw. der Befehls-Handler (_new_claim_code, commands._guarded); gesendet wird dann nichts
-        data = json.dumps(body, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+        data = dumps_strikt(body, separators=(",", ":"), sort_keys=True).encode()
         if len(data) > wire.MAX_BODY_BYTES:
             raise ValueError(f"{route}: Koerper hat {len(data)} Bytes, erlaubt {wire.MAX_BODY_BYTES}")
-        timestamp = int(self._now())
+        timestamp = _naechster_zeitstempel(self._ident.device_id, int(self._now()))
         headers = {
             wire.HEADER_DEVICE: self._ident.device_id,
             wire.HEADER_TIMESTAMP: str(timestamp),
@@ -218,9 +236,29 @@ def erneuerung_ablegen(device_dir: Path, ident: identity_module.Identity, certif
 
 
 def erneuerung_uebernehmen(device_dir: Path) -> None:
-    """Das neue Paar ersetzt das alte (je Datei atomar, Zertifikat zuletzt: seine Datei heisst Bootstrap fertig)."""
-    os.replace(device_dir / _neu(identity_module.TLS_KEY_FILE), device_dir / identity_module.TLS_KEY_FILE)
-    os.replace(device_dir / _neu(CERTIFICATE_FILE), device_dir / CERTIFICATE_FILE)
+    """Das neue Paar ersetzt das alte (je Datei atomar, Zertifikat zuletzt: seine Datei heisst Bootstrap fertig).
+    Ein Marker liegt vor dem ersten Tausch und geht nach dem letzten; bricht der Prozess dazwischen ab, fuehrt
+    `erneuerung_fortsetzen` beim Start die Tausche zu Ende, sodass nie Schluessel und Zertifikat verschiedener Paare bleiben."""
+    dateien.schreiben_text(device_dir / UEBERNAHME_MARKER, "", modus=dateien.PRIVAT)
+    _tauschen(device_dir)
+
+
+def _tauschen(device_dir: Path) -> None:
+    """Die Tausche, die noch ausstehen (Datei mit Endung vorhanden), dann der Marker; wiederholbar."""
+    for name in (identity_module.TLS_KEY_FILE, CERTIFICATE_FILE):
+        neu = device_dir / _neu(name)
+        if neu.exists():
+            os.replace(neu, device_dir / name)
+    (device_dir / UEBERNAHME_MARKER).unlink(missing_ok=True)
+
+
+def erneuerung_fortsetzen(device_dir: Path) -> None:
+    """Beim Start: ein begonnener Tausch wird zu Ende gefuehrt, ein nicht begonnener Wechsel verworfen."""
+    if (device_dir / UEBERNAHME_MARKER).exists():
+        _tauschen(device_dir)
+        logger.info("Zertifikatswechsel nach Abbruch zu Ende gefuehrt")
+    else:
+        erneuerung_verwerfen(device_dir)
 
 
 def erneuerung_verwerfen(device_dir: Path) -> None:

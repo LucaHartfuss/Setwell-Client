@@ -20,6 +20,7 @@ Einen Werksreset am Geraet gibt es nicht; die Ursprungswerte setzt nur die Abmel
 Seriennummer aus host/werk.json."""
 import logging
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -52,6 +53,8 @@ WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"
 UHR_MAX_ALTER_SECONDS = 300
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
 SOFTWARE_SECONDS = 10
+FRISCHE_KEY = "updates_veraltet"
+FRISCHE_GRUENDE = ("ablauf", "kein_angebot")
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
 
 
@@ -146,6 +149,7 @@ def vergessen(paths: Paths) -> bool:
                        type(error).__name__)
     for path in eintraege:
         entfernen(path, eintrag_weg)
+    entfernen(paths.schutz_offen, datei_weg)  # gehoert zur alten Anlage: keine Meldung an die naechste
     if not befehle.forget_inventory(paths):  # loggt selbst, eine Zeile je Datei
         gescheitert = True
     for driver_id, driver_type in registry.DRIVERS.items():
@@ -194,12 +198,20 @@ class GatewayDeviceHost(GeraetHostBasis):
         self.zustand = GeraetZustand()
         self.status_sink = StatusSink(self.zustand, self._schutz_beobachten)
         self._schutz_gemeldet: set[int] = set()  # Kreise, deren laufender Schutz schon als "ohne Eingriff" gemeldet ist
-        # Kreise mit Ausloesung, die noch auf die Verbindung des Geraetekerns wartet; nur im Speicher: ein Neustart vor der
-        # Verbindung verliert die Meldung (bekannte Grenze, Review c3b Teil 2, K-4)
-        self._schutz_offen: set[int] = set()
+        # Kreise mit Ausloesung, deren Meldung der Geraetekern noch nicht an den Server gesendet hat; in
+        # schutz_offen.json gespeichert und erst nach dem Versand gestrichen, damit ein Neustart vor dem Versand die
+        # Meldung nicht verliert. Rueckruf des Geraetekerns (Geraete-Thread) und Beobachter (Worker) teilen sie.
+        self._schutz_offen: set[int] = self._schutz_offen_laden()
+        self._schutz_gepusht: set[int] = set()  # in diesem Prozess an den Geraetekern gegeben, Versand noch offen
+        self._schutz_sperre = threading.Lock()
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
+        self._frische_grund: str | None = None  # Grund der offenen Frische-Meldung, None = keine offen
+        # Datei zuletzt ungueltig (kaputt oder fremd): die eigene Warnung des Hosts kommt einmal je Lage, nicht je Takt
+        # (die Warnung von `dateien.lesen_json` bei kaputtem JSON kommt dagegen je Lesen und ist nicht abstellbar)
+        self._frische_ungueltig = False
+        self._frische_fehler: str | None = None  # Typ der letzten unerwarteten Ausnahme beim Lesen, einmal geloggt
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
         self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
@@ -237,8 +249,9 @@ class GatewayDeviceHost(GeraetHostBasis):
     # --- DeviceHost ---
 
     def faehigkeiten(self) -> dict:
-        """Bei jedem hello und jeder Registrierung neu gerechnet; `programm` nur mit Zonendaten, Uhr-Port und je Kreis
-        einem Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
+        """Bei jedem hello und jeder Registrierung neu gerechnet, auch je Takt verglichen; eine Aenderung loest ein
+        neues hello aus (hoechstens 1 je 60 s). `programm` nur mit Zonendaten, Uhr-Port und je Kreis einem
+        Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
         wert = {"drivers": list(registry.driver_ids()), "zigbee": True, "updater": True, "testphase": True}
         if betriebsart.schreiben_gesperrt():
             wert["nur_lesen"] = True  # ohne Schreiben weder Kaelteschutz noch Programm
@@ -413,6 +426,25 @@ class GatewayDeviceHost(GeraetHostBasis):
         except OSError as error:
             logger.warning("Stand der WLAN-Meldung nicht gespeichert (%s)", type(error).__name__)
 
+    def _schutz_offen_laden(self) -> set[int]:
+        """Gespeicherte offene Kreise; fehlende, kaputte oder unpassende Datei gilt als nichts offen."""
+        raw = dateien.lesen_json(self.paths.schutz_offen)
+        kreise = raw.get("kreise") if isinstance(raw, dict) else None
+        if not isinstance(kreise, list):
+            return set()
+        return {k for k in kreise if isinstance(k, int) and not isinstance(k, bool) and 1 <= k <= 9999}
+
+    def _schutz_offen_speichern(self) -> None:
+        """Ohne offene Kreise gibt es keine Datei; ein Schreibfehler geht nur ins Log (die Meldung bleibt im Speicher)."""
+        try:
+            if self._schutz_offen:
+                dateien.schreiben_json(self.paths.schutz_offen, {"kreise": sorted(self._schutz_offen)},
+                                       modus=dateien.PRIVAT)
+            else:
+                self.paths.schutz_offen.unlink(missing_ok=True)
+        except OSError as error:
+            logger.warning("Offene Kaelteschutz-Meldung nicht gespeichert (%s)", type(error).__name__)
+
     def _schutz_beobachten(self, event: dict) -> None:
         """Bei Sperre loest der Kaelteschutz (beide Ausloeser) und der Notfall-Boost weiter aus, schreiben aber nichts. Je
         Ausloesung eines Kreises geht einmal die Meldung "ohne Eingriff" an den Geraetekern (nie je Takt). Ist er noch
@@ -423,24 +455,101 @@ class GatewayDeviceHost(GeraetHostBasis):
         for eintrag in event.get("kreise") or []:
             kreis = eintrag["kreis"]
             aktiv = eintrag.get("kaelteschutz", "aus") != "aus" or eintrag.get("boost") == "notfall"
-            if aktiv and kreis not in self._schutz_gemeldet:
-                self._schutz_offen.add(kreis)
-            elif not aktiv:
-                self._schutz_gemeldet.discard(kreis)
-            if kreis in self._schutz_offen and self.device is not None:
-                self._schutz_offen.discard(kreis)
-                if aktiv:
-                    self._schutz_gemeldet.add(kreis)
+            neu = aktiv and kreis not in self._schutz_gemeldet
+            with self._schutz_sperre:
+                if neu and kreis not in self._schutz_offen:
+                    self._schutz_offen.add(kreis)
+                    self._schutz_offen_speichern()
+                elif not aktiv:
+                    self._schutz_gemeldet.discard(kreis)
+                # eine neue Ausloesung geht immer an den Geraetekern (gleicher Key: ersetzt eine noch ungesendete);
+                # eine aus der Datei geladene oder vor dem Neustart ausgeloeste nur einmal je Prozess
+                faellig = kreis in self._schutz_offen and (neu or kreis not in self._schutz_gepusht)
+                if faellig and self.device is not None:
+                    self._schutz_gepusht.add(kreis)
+                    if aktiv:
+                        self._schutz_gemeldet.add(kreis)
+                else:
+                    faellig = False
+            if faellig:
                 self.notify_sink.push(f"kreis-{kreis}:kaelteschutz_ohne_eingriff",
                                       meldungen.neu("meldung.kaelteschutz_ohne_eingriff"))
 
+    def verbinden(self, device) -> None:
+        super().verbinden(device)
+        device.meldungen_gesendet = self._meldungen_gesendet
+
+    def _meldungen_gesendet(self, items: list[dict]) -> None:
+        """Rueckruf des Geraetekerns nach dem Versand von up/notifications: erst jetzt gilt die Meldung "ohne Eingriff"
+        eines Kreises als zugestellt und verlaesst die Datei."""
+        gesendet = {item.get("kreis") for item in items if item.get("code") == "meldung.kaelteschutz_ohne_eingriff"}
+        with self._schutz_sperre:
+            erledigt = self._schutz_offen & gesendet
+            if not erledigt:
+                return
+            self._schutz_offen -= erledigt
+            self._schutz_gepusht -= erledigt
+            self._schutz_offen_speichern()
+
     # --- Software-Bruecke ---
+
+    def _frische_melden(self) -> None:
+        """Die Frische-Warnung des Updaters (updates_veraltet.json) als Meldung des Geraets: gueltig = offen (bei
+        Aenderung des Grundes neu), null, fehlend oder ungueltig = geschlossen, wenn offen. Der Updater darf `meldungen`
+        nicht importieren und legt nur Code, Grund und Stufe ab; hier zaehlt allein der Katalog: Code genau der des
+        Katalogs, Grund aus FRISCHE_GRUENDE, Stufe und Text nie aus der Datei. Eine Ausnahme stoert den Takt nie: der
+        Typ wird einmal geloggt, die Meldung bleibt, wie sie ist."""
+        try:
+            self._frische_abgleichen()
+            self._frische_fehler = None
+        except Exception as error:  # der Takt der Software-Bruecke darf daran nie scheitern
+            art = type(error).__name__
+            if art != self._frische_fehler:
+                logger.warning("Frische-Meldung nicht abgeglichen (%s)", art)
+            self._frische_fehler = art
+
+    def _frische_abgleichen(self) -> None:
+        pfad = self.paths.updates_veraltet
+        raw = dateien.lesen_json(pfad)
+        if raw is None and pfad.exists():
+            # `lesen_json` liefert auch fuer kaputtes JSON None: eine vorhandene Datei ohne Inhalt ist ungueltig wie eine
+            # fremde, nur eine fehlende Datei gilt als "keine Warnung"
+            grund, gueltig = None, False
+        else:
+            grund, gueltig = self._frische_lesen(raw)
+        if not gueltig and not self._frische_ungueltig:
+            logger.warning("Frische-Datei %s ungueltig (%s), keine Meldung", pfad.name, type(raw).__name__)
+        self._frische_ungueltig = not gueltig
+        if grund == self._frische_grund:
+            return
+        if grund is None:
+            self.notify_sink.withdraw(FRISCHE_KEY)
+        else:
+            self.notify_sink.show(FRISCHE_KEY, meldungen.neu("meldung.updates_veraltet", grund=grund))
+        self._frische_grund = grund
+
+    @staticmethod
+    def _frische_lesen(raw: object) -> tuple[str | None, bool]:
+        """(Grund, Datei gueltig): fehlende Datei und `meldung: null` sind gueltig ohne Grund."""
+        if raw is None:
+            return None, True
+        eintrag = raw.get("meldung", False) if isinstance(raw, dict) else False
+        if eintrag is None:
+            return None, True
+        if not isinstance(eintrag, dict) or eintrag.get("code") != "meldung.updates_veraltet":
+            return None, False
+        params = eintrag.get("params")
+        grund = params.get("grund") if isinstance(params, dict) else None
+        if not isinstance(grund, str) or grund not in FRISCHE_GRUENDE:
+            return None, False
+        return grund, True
 
     def _software_ergebnisse(self) -> None:
         now = self._clock()
         if self.device is None or (self._software_at is not None and now - self._software_at < SOFTWARE_SECONDS):
             return
         self._software_at = now
+        self._frische_melden()
         raw = dateien.lesen_json(self.paths.software_meldungen)
         eintraege = raw.get("meldungen") if isinstance(raw, dict) else None
         if not isinstance(eintraege, list):

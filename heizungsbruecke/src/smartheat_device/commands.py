@@ -254,7 +254,11 @@ class CommandRegister:
             ok, result, error = True, outcome.result, None
         else:
             ok, result, error = False, None, fehler.body(outcome.grund, outcome.details)
-        self._store(command_id, (ok, result, error))  # zuerst dauerhaft, dann melden
+        gespeichert = (ok, result, error)
+        fluechtig = wire.FLUECHTIGE_ERGEBNISSE.get(kind)
+        if ok and result is not None and fluechtig is not None and any(feld in result for feld in fluechtig[0]):
+            gespeichert = (False, None, fehler.body(fluechtig[1], None))  # das Geheimnis kommt nie auf den Datentraeger
+        self._store(command_id, gespeichert)  # zuerst dauerhaft, dann melden
         self._send_result(result_payload(command_id, ok, result, error))
 
     def _inventur_senden(self, command_id: str, kind: str, done: Done) -> Done | Failed | None:

@@ -34,7 +34,7 @@ GENERATOR_FEATURES: dict[str, tuple[tuple[str, str], ...]] = {
 GENERATOR_ACTIVE = ("heating.burners.0", "heating.compressors.0")  # Eigenschaft active (bool) -> "on"/"off"
 MODE = "heating.circuits.{n}.operating.modes.active"  # Eigenschaft value: z. B. dhwAndHeating, dhw, standby (ungeprueft)
 OPTIONAL_SIGNALS = tuple(SIGNAL_FEATURES) + ("generator_hours", "generator_starts", "generator_state", "operating_mode")
-_CIRCUIT = re.compile(r"^heating\.circuits\.(\d+)\.")
+_CIRCUIT = re.compile(r"^heating\.circuits\.([0-9]{1,3})\Z")  # Basis-Feature des Kreises; ASCII, hoechstens 3 Ziffern
 
 
 def by_name(features) -> dict[str, dict]:
@@ -42,7 +42,11 @@ def by_name(features) -> dict[str, dict]:
 
 
 def circuit_numbers(index: dict[str, dict]) -> list[int]:
-    return sorted({int(m.group(1)) for name in index if (m := _CIRCUIT.match(name))})
+    """Nur verbaute Kreise: ViCare liefert auch fuer fehlende Kreise Features, aber nur der verbaute hat am
+    Basis-Feature `heating.circuits.N` die Eigenschaft `active` mit genau dem Wert `True` (gleiche Regel wie die
+    Erkennung auf dem Server)."""
+    return sorted({int(m.group(1)) for name, feature in index.items()
+                   if (m := _CIRCUIT.match(name)) and value(feature, "active") is True})
 
 
 def _dict(value) -> dict:

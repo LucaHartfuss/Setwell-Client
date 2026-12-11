@@ -1,0 +1,20 @@
+[Unit]
+Description=SmartHeat-Gateway: Docker nach einem Fehlschlag neu starten (hoechstens dreimal je Boot, nach der Heilung)
+# Nur ueber OnFailure= von docker.service (Drop-in smartheat-neuanlauf.conf), nie beim Boot: kein [Install]. Die Heilung
+# (smartheat-dockerheilung.service, ebenfalls OnFailure=) stoppt und startet Docker selbst; dieser Neuanlauf wartet auf sie
+# (After=) und eine Frist, und stoesst Docker nur an, wenn es danach nicht laeuft.
+After=smartheat-dockerheilung.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/smartheat/host
+# Zaehler unter /run/smartheat-dockerneuanlauf, je Boot frisch; bleibt zwischen den Laeufen der Unit erhalten
+RuntimeDirectory=smartheat-dockerneuanlauf
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/sleep 120
+ExecStart=/usr/bin/python3 -m smartheat_host.dockerneuanlauf
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

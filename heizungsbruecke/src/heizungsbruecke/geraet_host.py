@@ -118,8 +118,9 @@ class HaDeviceHost(GeraetHostBasis):
     # --- DeviceHost ---
 
     def faehigkeiten(self) -> dict:
-        """Bei jedem hello und jeder Registrierung neu gerechnet; `programm` nur mit Zonendaten, Uhr-Port und je Kreis
-        einer schreibbaren Soll-Entity (nur eine Climate-Entity ist schreibbar, HaSollQuelle)."""
+        """Bei jedem hello und jeder Registrierung neu gerechnet, auch je Takt verglichen; eine Aenderung loest ein
+        neues hello aus (hoechstens 1 je 60 s). `programm` nur mit Zonendaten, Uhr-Port und je Kreis einer
+        schreibbaren Soll-Entity (nur eine Climate-Entity ist schreibbar, HaSollQuelle)."""
         wert = {"drivers": [], "zigbee": False, "testphase": True, "kaelteschutz": True}
         if programm.angeboten(uhr_port=callable(getattr(self, "uhr_synchron", None)),
                               soll_quellen=self._soll_quellen_schreibbar()):

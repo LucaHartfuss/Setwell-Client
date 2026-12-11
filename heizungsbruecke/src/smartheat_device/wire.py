@@ -71,14 +71,50 @@ HELLO_FIELDS = (
 #: null nach 900 s ohne Ereignis der Integration = unbekannt). Ein Geraet sendet beide immer, der Server speichert Wert und Zeit.
 #: seriennummer: Pflicht fuer Host gateway (Seriennummer aus dem Werk, Format `devices.seriennummer_gueltig`), fuer Host ha
 #: verboten; der Server prueft die Regel je Host.
-HELLO_OPTIONAL = ("device_state", "auto_update", "integration_version", "seriennummer")
+#: startbericht: je boot_id einmal, Dauer der Startphasen und letzte Selbstheilung (fehlt = keine Angabe). Passt es nicht zum
+#: Vertrag, verwirft der Server nur dieses Feld, die Nachricht gilt.
+HELLO_OPTIONAL = ("device_state", "auto_update", "integration_version", "seriennummer", "startbericht")
 STATUS_FIELDS = ("schema", "zustand", "runtime_status", "kreise", "ts")
 STATUS_KREIS_FIELDS = ("kreis", "raum")  # ein Eintrag je Kreis der Konfiguration, Nummern aufsteigend und einmalig
-STATUS_OPTIONAL = ("ursprungswerte",)  # fehlt = keine neuen Ursprungswerte (G-4: Hebel -> Wert vor dem ersten Schreiben)
+#: ursprungswerte: Hebel -> Wert vor dem ersten Schreiben; rechner: Zustand des Rechners (Datentraeger, Temperatur,
+#: Unterspannung seit Start, Neustarts, Stufe der Selbstheilung). Fehlt ein Feld, gibt es keine Angabe; passt `rechner` nicht
+#: zum Vertrag, verwirft der Server nur dieses Feld, die Nachricht gilt. diagnose: Zaehler und Codes zu Netz, Stick und Anzeige
+#: des Geraets (mindestens ein Feld, nur diese; wlan_grund fehlt ohne Fehlschlag, hotspot_grund ohne Oeffnung); passt sie nicht
+#: zum Vertrag, verwirft der Server nur dieses Feld.
+STATUS_OPTIONAL = ("ursprungswerte", "rechner", "diagnose")
+RECHNER_FIELDS = ("platz_frei_mib", "temperatur_c", "unterspannung", "neustarts", "leiter_stufe")  # mindestens ein Feld, nur diese; fehlt eines, gibt es dazu keine Angabe
+RECHNER_PLATZ_MIB_MAX = 16_777_216
+RECHNER_TEMPERATUR_C = (-40, 125)
+RECHNER_NEUSTARTS_MAX = 1_000_000  # Zaehler seit dem Bespielen
+LEITER_STUFEN = (0, 4)  # 0 = ruhig
+#: heilung fehlt oder null = keine Heilung bekannt; start_grund fehlt = keine Angabe (ein Code ausserhalb von START_GRUENDE
+#: verwirft den Startbericht); passt heilung nicht, gilt der Startbericht ohne heilung (der Server vermerkt es selbst)
+STARTBERICHT_FIELDS = ("phasen", "heilung", "start_grund")
+#: Grund des Geraetestarts; `laufzeit` = nur die Laufzeit (Anwendung) startete neu, der Geraetegrund bleibt dann stehen
+START_GRUENDE = ("strom", "ungeordnet", "geordnet", "update", "waechter_hw", "absturz", "laufzeit", "unbekannt")
+PHASE_FIELDS = ("phase", "dauer_s")
+HEILUNG_FIELDS = ("stufe", "at")  # at: Epoche in Sekunden
+HEILUNG_STUFEN = (1, 4)
+STARTPHASEN_MAX = 12
+PHASE_DAUER_S = (0, 86_400)  # Sekunden je Phase
+STARTPHASEN = ("ablage", "docker", "geladen", "gestartet", "laufzeit", "register")  # je Startbericht jede hoechstens einmal
 ZUSTAENDE = (
     "startet", "nicht_uebernommen", "keine_verbindung", "wartet_auf_einrichtung", "regelt", "stoerung", "gesperrt",
     "update_noetig",
 )
+# diagnose (up/status): Zaehler mit Obergrenze (0 bis Wert) und Codes aus festen Listen; Reihenfolge der Felder wie hier
+DIAGNOSE_ZAEHLER_MAX = {
+    "laufzeit_starts": 10_000, "wlan_anstoesse": 10_000, "hotspot_oeffnungen": 10_000,
+    "wlan_versuche": 100_000, "wlan_fehlschlaege": 100_000,
+}
+DIAGNOSE_CODES = {
+    "netzweg": ("kabel", "wlan", "unbekannt"),
+    "stick": ("ok", "fehlt", "unbekannt"),
+    "led": (*ZUSTAENDE, "hotspot_offen", "laufzeit_fehlt", "unbekannt"),
+    "wlan_grund": ("passwort_falsch", "netz_fehlt", "keine_adresse", "funk_fehler", "haengt", "unbekannt"),
+    "hotspot_grund": ("einrichtung", "kein_profil", "netz_weg", "passwort_falsch", "netz_fehlt", "unbekannt"),
+}
+DIAGNOSE_FIELDS = (*DIAGNOSE_ZAEHLER_MAX, *DIAGNOSE_CODES)
 RAUM_FIELDS = ("ist", "soll", "soll_quelle", "ts")
 NOTIFICATIONS_FIELDS = ("schema", "items")
 NOTIFICATION_FIELDS = ("key", "code", "params", "stufe", "offen", "ts")
@@ -267,8 +303,8 @@ COMMANDS: dict[str, Command] = {
     "zigbee_devices": Command((), ("devices",), 60, ("zigbee_nicht_bereit",)),
     "driver_login": Command(
         ("phase", "driver_id", "client_id", "redirect_uri", "scope", "code"),
-        ("state_hash",), 120,
-        ("treiber_unbekannt", "login_nicht_noetig", "login_fehlgeschlagen", "anlage_nicht_erreichbar"),
+        ("state_hash", "authorize_url"), 120,
+        ("treiber_unbekannt", "login_nicht_noetig", "login_fehlgeschlagen", "anlage_nicht_erreichbar", "fremdes_konto"),
     ),
     "inventory": Command(("stunden",), (), None,
                          (*_DRIVER_ERRORS, "nicht_eingerichtet", "keine_bestaetigung", "ha_nicht_erreichbar"),
@@ -291,6 +327,8 @@ DRIVER_LOGIN_PHASES: dict[str, tuple[str, ...]] = {
 }
 #: Form von `state_hash` im Ergebnis von `driver_login begin` (SHA-256 des `state`, den nur das Geraet und der Browser kennen).
 STATE_HASH_MUSTER = r"[0-9a-f]{64}"
+#: Laengste Adresse in `authorize_url` im Ergebnis von `driver_login begin` (die Adresse des Herstellers, https, mit dem geheimen `state`).
+AUTHORIZE_URL_MAX_ZEICHEN = 2048
 #: Ergebnisse von `weg_pruefen`.
 WEG_ERGEBNISSE = ("gleiche_anlage", "abweichung", "nicht_lesbar")
 #: Laengste Zeichenkette von `claim_state.konto_hinweis` (die Maske ist kuerzer; laenger lehnt der Server ab, das Geraet liest sie nicht).
@@ -350,6 +388,11 @@ def command_errors(kind: str) -> tuple[str, ...]:
 
 
 # --- Server-Regeln (nicht im Vertrag) ---
+# Nur im Geraet: Ergebnisfelder, die nie in den Wiederholungsspeicher (befehle.json) kommen, je Befehl (Felder, Grund). Gesendet
+# wird das volle Ergebnis; gespeichert und bei einem Duplikat oder nach einem Neustart gesendet wird der Fehler mit dem Grund.
+FLUECHTIGE_ERGEBNISSE: dict[str, tuple[tuple[str, ...], str]] = {
+    "driver_login": (("authorize_url",), "login_fehlgeschlagen"),
+}
 # Nur im Geraet (der Server hat die Gegenstuecke in einrichtung/geraetecode.py): der Nachweis fuer den Geraetecode der
 # Einrichtung. Das Geraet signiert mit canonical_string nur diese festen Werte; ein anderer Pfad oder Koerper steht
 # nirgends zur Wahl.
