@@ -5,7 +5,7 @@ antworten bei Sperre, dass nichts zurueckgestellt wurde."""
 from datetime import timedelta
 
 import pytest
-from configs import SENSOR, bedienung, konfiguration
+from configs import SENSOR, THERMOSTAT, bedienung, konfiguration
 from world import GatewayWorld
 
 from smartheat_core import kreisansicht
@@ -166,6 +166,43 @@ def test_frost_protection_reports_once_without_intervention(world, gesperrt, sch
     assert _kaelteschutz(world) == "frost"
     assert len(_kaelteschutz_meldungen(world)) == 1
     _viertelstunden(world, 12, 3.0)  # der Zustand bleibt, die Meldung wiederholt sich nicht
+    assert len(_kaelteschutz_meldungen(world)) == 1
+    assert _meldungen(world, "meldung.manueller_eingriff") == []
+    assert schreibaufrufe == [] and _set_nachrichten(world) == []
+
+
+W100 = "0x00124b0000000003"
+FUEHLER_ARTEN = {
+    "sensor": f"zigbee:{SENSOR}:temperature",
+    "thermostat_lokal": f"zigbee:{W100}:local_temperature",
+    "thermostat_temperatur": f"zigbee:{W100}:temperature",
+}
+
+
+@pytest.mark.parametrize("fuehler", FUEHLER_ARTEN, ids=list(FUEHLER_ARTEN))
+@pytest.mark.parametrize("thermostat", ["klima", "w100"])
+def test_frost_protection_reports_once_in_a_room_with_a_thermostat_as_target_source(
+        world, gesperrt, schreibaufrufe, thermostat, fuehler):
+    """Der Raum hat ein Thermostat als Soll-Quelle (meldet Modus und Soll 21 Grad): der Kaelteschutz bei 4 Grad Ist meldet
+    genau einmal ohne Eingriff und schreibt nichts, egal ob der Fuehler ein Sensor oder das Thermostat selbst ist."""
+    if fuehler.startswith("thermostat") and thermostat != "w100":
+        pytest.skip("der Fuehler am Thermostat ist nur beim W100 vorgesehen")
+    dokument = _dokument(None)
+    kreis = dokument["kreise"][0]
+    ieee = THERMOSTAT if thermostat == "klima" else W100
+    if thermostat == "w100":
+        world.z2m.add_w100(W100)
+        kreis["bindung"]["thermostat"] = W100
+    kreis["raeume"][0]["fuehler"] = [FUEHLER_ARTEN[fuehler]]
+    kreis["raeume"][0]["soll_quelle"] = True
+    _einrichten(world, dokument)
+    for _ in range(8):
+        world.z2m.report(SENSOR, temperature=4.0 if fuehler == "sensor" else 21.0, battery=90)
+        world.z2m.report(ieee, thermostat_mode="ON", system_mode="heat", occupied_heating_setpoint=21.0,
+                         local_temperature=4.0 if fuehler != "sensor" else 21.0,
+                         temperature=4.0 if fuehler != "sensor" else 21.0)
+        world.advance(900)
+    assert _kaelteschutz(world) == "frost"
     assert len(_kaelteschutz_meldungen(world)) == 1
     assert _meldungen(world, "meldung.manueller_eingriff") == []
     assert schreibaufrufe == [] and _set_nachrichten(world) == []
