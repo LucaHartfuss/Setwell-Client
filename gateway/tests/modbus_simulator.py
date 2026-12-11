@@ -14,9 +14,10 @@ Host und Port waehlbar auch als eigener Prozess fuer Labor- oder E2E-Laeufe:
 
     python modbus_simulator.py [--host 0.0.0.0] [--port 502] --tabelle tabelle.json [--zaehler zaehler.txt]
 
-Die Tabelle ist eine JSON-Liste von Objekten {"unit", "fc", "register", "wert"}. Schreibversuche (Funktionscode 5, 6, 15,
-16) lehnt der Simulator mit der Ausnahme 0x01 ab und zaehlt sie (`schreibversuche`); mit `--zaehler` steht die Zahl nach
-jedem Versuch atomar als Text in der Datei (beim Start 0). Der Prozess laeuft im Vordergrund und endet auf SIGTERM oder
+Die Tabelle ist eine JSON-Liste von Objekten {"unit", "fc", "register", "wert"}. Jeden Funktionscode ausser 3 und 4
+(Schreiben, aber auch 22, 23 und unbekannte) lehnt der Simulator mit der Ausnahme 0x01 ab und zaehlt ihn
+(`schreibversuche`); mit `--zaehler` steht die Zahl nach jedem Versuch atomar als Text in der Datei (fehlt sie beim
+Start, wird sie mit 0 angelegt, sonst zaehlt der Simulator ab ihrem Wert weiter). Der Prozess laeuft im Vordergrund und endet auf SIGTERM oder
 SIGINT mit Code 0. Die Registerbelegung eines Geraets gehoert nicht hierher, sie kommt als Tabelle vom Aufrufer."""
 import argparse
 import contextlib
@@ -45,7 +46,6 @@ FEHLERARTEN = frozenset({
 _KOPF = struct.Struct(">HHHB")
 _ANFRAGE_DATEN = struct.Struct(">HH")
 _LESEN = (3, 4)
-_SCHREIBEN = frozenset({5, 6, 15, 16})
 _MAX_REGISTER = 125
 _ABWEISEN_NACH_S = 0.3
 
@@ -118,12 +118,22 @@ class ModbusSimulator:
             def handle(self) -> None:
                 sim._bedienen(self.request)
 
-        self._zaehler_schreiben(0)
+        self._zaehler_anlegen()
         self._server = _Server((self.host, self._bind_port), Handler)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self._thread.start()
         return self
+
+    def _zaehler_anlegen(self) -> None:
+        """Legt die Zaehlerdatei mit 0 an; eine vorhandene behaelt ihren Wert und der Zaehler zaehlt von dort weiter."""
+        if self._zaehler_datei is None:
+            return
+        if os.path.exists(self._zaehler_datei):
+            with open(self._zaehler_datei, encoding="utf-8") as datei:
+                self.schreibversuche = int(datei.read())
+        else:
+            self._zaehler_schreiben(0)
 
     def _zaehler_schreiben(self, zahl: int) -> None:
         """Schreibt die Zahl atomar in die Zaehlerdatei (im Betrieb haelt der Aufrufer die Sperre)."""
@@ -216,7 +226,7 @@ class ModbusSimulator:
                 with self._lock:
                     self.anfragen += 1
                     self.funktionscodes.append(pdu[0])
-                    if pdu[0] in _SCHREIBEN:
+                    if pdu[0] not in _LESEN:
                         self.schreibversuche += 1
                         self._zaehler_schreiben(self.schreibversuche)
                 if not self._antworten(conn, tid, unit, pdu):

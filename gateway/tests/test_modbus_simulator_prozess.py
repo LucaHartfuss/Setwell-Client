@@ -97,6 +97,33 @@ def test_schreibversuch_wird_abgelehnt_und_gezaehlt(prozess):
     assert zaehler.read_text() == "2"
 
 
+@pytest.mark.parametrize("fc", [15, 16, 22, 23, 0x41])
+def test_jeder_nicht_lese_code_wird_abgelehnt_und_gezaehlt(prozess, fc):
+    _proc, port, zaehler = prozess
+    assert _anfrage(port, struct.pack(">BHH", fc, 100, 1)) == bytes([fc | 0x80, 1])
+    _warten(lambda: zaehler.read_text() == "1", f"Zaehlerdatei zeigt 1 nach Funktionscode {fc}")
+
+
+def test_zaehler_ueberlebt_neustart(prozess):
+    proc, port, zaehler = prozess
+    _anfrage(port, struct.pack(">BHH", 6, 100, 5))
+    _warten(lambda: zaehler.read_text() == "1", "Zaehlerdatei zeigt 1")
+    proc.kill()
+    proc.wait(timeout=5)
+    neu_port = _freier_port()
+    neu = subprocess.Popen([sys.executable, str(SIMULATOR), "--host", "127.0.0.1", "--port", str(neu_port),
+                            "--tabelle", str(zaehler.with_name("tabelle.json")), "--zaehler", str(zaehler)])
+    try:
+        _warten(lambda: neu.poll() is not None or _erreichbar(neu_port), "Simulator erreichbar")
+        assert zaehler.read_text() == "1"
+        _anfrage(neu_port, struct.pack(">BHH", 6, 100, 5))
+        _warten(lambda: zaehler.read_text() == "2", "Zaehlerdatei zeigt 2")
+    finally:
+        if neu.poll() is None:
+            neu.kill()
+        neu.wait(timeout=5)
+
+
 def test_sigterm_beendet_mit_code_null(prozess):
     proc, _port, _zaehler = prozess
     proc.send_signal(signal.SIGTERM)
