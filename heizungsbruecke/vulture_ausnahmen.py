@@ -89,6 +89,24 @@ _.ABSENKUNG_K_STEP  # Contract-Check (Fixture-Pruefung der freigegebenen Absenku
 _.SOLL_ARTEN  # Contract-Check (soll_arten der Fixture gegen die SOLL_ART_*-Werte in plan.py), im Geraet gepinnt (test_device_wire.py)
 _.KONFIG_PROGRAMM  # smartheat_core/config_check.py: Kopie von wire.KONFIGURATION_PROGRAMM, test_core_vertrag_pin.py haelt beide gleich
 
+# --- Rechnerzustand, Startbericht, Ferndiagnose (V1, smartheat_device/wire.py): Leser nur im Server bis zum Geraete-Schritt ---
+# Server: geraete/device_protocol.py prueft die Felder; im Geraet nur gepinnt (test_device_wire.py NUR_SERVER). Mit dem Senden
+# durch die Geraeteseite (gateway 1.2.0) werden die Konstanten Leser und fallen hier weg.
+_.RECHNER_FIELDS  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.RECHNER_PLATZ_MIB_MAX  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.RECHNER_TEMPERATUR_C  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.RECHNER_NEUSTARTS_MAX  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.LEITER_STUFEN  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.STARTBERICHT_FIELDS  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.START_GRUENDE  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.PHASE_FIELDS  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.HEILUNG_FIELDS  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.HEILUNG_STUFEN  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.STARTPHASEN_MAX  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.PHASE_DAUER_S  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.STARTPHASEN  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+_.DIAGNOSE_FIELDS  # Server: geraete/device_protocol.py; im Geraet nur gepinnt (NUR_SERVER), Leser erst mit dem Senden
+
 # --- Push-Regeln der Person (V1): die Kopie der Feldliste in wire.py ---
 _.PUSH_REGELN_FIELDS  # smartheat_device/wire.py: Vertragskopie, Leser auf der Server-Seite (geraete/device_protocol.py push_regeln_gueltig) und im Vertragscheck
 # --- Hausmodell-Kopie (smartheat_core/hausmodell.py): byte-gleich der Quelle im Server, daher nicht kuerzbar ---
