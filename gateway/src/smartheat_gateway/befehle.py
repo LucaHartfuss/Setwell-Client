@@ -338,7 +338,7 @@ def _erkennung(ctx: Kontext, payload: dict) -> Outcome:
         raise InvalidPayload("treiber", "fehlt" if fehlt else "ungueltig")
     parameter: dict = {}
     if "adresse" in filter_:
-        if treiber in registry.DRIVERS and "adresse" not in registry.DRIVERS[treiber].IDENTITY_PARAMETERS:
+        if treiber in registry.DRIVERS and "adresse" not in registry.identity_parameters(treiber):
             raise InvalidPayload("adresse", "nicht_erlaubt")
         parameter["adresse"] = filter_["adresse"]
     try:

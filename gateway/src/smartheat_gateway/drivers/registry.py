@@ -19,6 +19,11 @@ def driver_ids() -> tuple[str, ...]:
     return tuple(sorted(DRIVERS))
 
 
+def identity_parameters(driver_id: str) -> tuple[str, ...]:
+    """Identitaetsparameter des Treibers, ohne ihn zu bauen (nur die Klassenkonstante). KeyError bei unbekannter ID."""
+    return tuple(DRIVERS[driver_id].IDENTITY_PARAMETERS)
+
+
 def create(
     driver_id: str, parameter: dict, paths: Paths, *, clock=time.monotonic, writer: bool = False,
     description: BindingDescription | None = None, **extra,
