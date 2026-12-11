@@ -6,7 +6,6 @@ ohne Echtzeituhr nach einem Stromausfall) liegt der Zeitstempel womoeglich ausse
 sondern ein Versuch nach Backoff. Zertifikat, Endpunkt und Uebernahmestatus liegen unter
 <daten>/device/; der Broker-CA wird vertraut, weil sie ueber die HTTPS-Verbindung kam. Ein Zertifikat, das
 nicht zum eigenen TLS-Schluessel passt, wird nie gespeichert. Logs nennen Route und Status, nie Inhalte (Regel 6)."""
-import json
 import logging
 import os
 import re
@@ -21,6 +20,7 @@ from smartheat_core import dateien
 from smartheat_core.zeitquelle import echte_epoche
 from smartheat_device import anker, commands, fehler, nachrichten, wire
 from smartheat_device import identity as identity_module
+from smartheat_device.json_strikt import dumps_strikt
 from smartheat_device.tls import ALPN_443, IOT_PORTS
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ class BootstrapClient:
         path = template.format(device_id=self._ident.device_id)
         # allow_nan=False und MAX_BODY_BYTES (V1): ein ValueError faengt Bootstrap.holen
         # (Backoff) bzw. der Befehls-Handler (_new_claim_code, commands._guarded); gesendet wird dann nichts
-        data = json.dumps(body, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+        data = dumps_strikt(body, separators=(",", ":"), sort_keys=True).encode()
         if len(data) > wire.MAX_BODY_BYTES:
             raise ValueError(f"{route}: Koerper hat {len(data)} Bytes, erlaubt {wire.MAX_BODY_BYTES}")
         timestamp = int(self._now())

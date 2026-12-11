@@ -47,6 +47,8 @@ class Funk(Protocol):
     def hotspot_tabelle_da(self) -> bool: ...
     def hotspot_schliessen_still(self) -> bool: ...
     def profile_zurueckspielen(self) -> None: ...
+    def profile_heilen(self) -> None: ...
+    def iwd_neustarten(self) -> None: ...
     def ergebnis_abholen(self) -> str | None: ...
 
 
@@ -56,7 +58,7 @@ class Dienst:
 
     def __init__(self, funk: Funk, uebergabe: Uebergabe, server: UebergabeServer, adressen: Callable[[], tuple[list[str], list[str]]],
                  uebernommen: Callable[[], bool], uebernommen_ausdruecklich: Callable[[], bool],
-                 probestart: Callable[[], bool], werk: Callable[[], dict | None],
+                 laufzeit_lebt: Callable[[], bool], probestart: Callable[[], bool], werk: Callable[[], dict | None],
                  profil_gespeichert: Callable[[], bool], led_datei: str | Path = LED_DATEI,
                  wechsel_datei: str | Path | None = None, uhr: Callable[[], float] = time.monotonic):
         self._funk = funk
@@ -65,6 +67,7 @@ class Dienst:
         self._adressen = adressen
         self._uebernommen = uebernommen
         self._uebernommen_ausdruecklich = uebernommen_ausdruecklich
+        self._laufzeit_lebt = laufzeit_lebt
         self._probestart = probestart
         self._werk = werk
         self._profil_gespeichert = profil_gespeichert
@@ -80,6 +83,7 @@ class Dienst:
         self._led_stand: bool | None = None
         self._led_zeit = 0.0
         self._tabelle_ok = False  # die Absender-Sperre des Hotspots war beim letzten Takt geladen
+        self._anstoss_naechster = wlan.ANSTOSS_NACH_START_S  # Sekunde (seit dem Start) des naechsten Anstosses zum WLAN
         uebergabe.hotspot_ist_quelle(self._hotspot_aktiv)
         self._halt = False
 
@@ -97,6 +101,10 @@ class Dienst:
             self._funk.profile_zurueckspielen()
         except OSError as fehler:
             log.warning("Profile nicht zurueckgespielt: %s", type(fehler).__name__)
+        try:
+            self._funk.profile_heilen()
+        except OSError as fehler:
+            log.warning("Profile nicht geheilt: %s", type(fehler).__name__)
         self._schliessen()
         self._server.oeffnen()
 
@@ -139,6 +147,7 @@ class Dienst:
         eingabe = wlan.Eingabe(
             sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),
             profil_gespeichert=self._profil_gespeichert(), uebernommen=self._uebernommen(), probestart=self._probestart(),
+            laufzeit_lebt=self._laufzeit_lebt(),
             versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
         self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
         if self._uebergabe.entscheidung_melden(entscheidung) and self._uebernommen_ausdruecklich():
@@ -166,9 +175,29 @@ class Dienst:
             self._schliessen()
             # ein Schliessen, das nicht gelingt, nicht alle 2 s wiederholen (nft, networkd, Adresse, iwd)
             self._schliessen_pause_bis = None if not self._schliessen_offen else self._uhr() + OEFFNEN_PAUSE_S
+            if not self._schliessen_offen:
+                # iwd ist eben erst wieder gestartet: nicht im selben Takt gegen es anstossen, sondern erst nach der Wartezeit
+                self._anstoss_naechster = eingabe.sekunden + wlan.ANSTOSS_NACH_START_S
+        if entscheidung.funk == wlan.FUNK_CLIENT:
+            self._wlan_anstossen(eingabe)
         self._led_schreiben()
 
     # --- Funk ---
+
+    def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
+        """Nach dem Start haengt iwd beim Autoconnect mitunter in `connecting`, ohne weiteres Ereignis (Stromschnitt, Boot
+        ueber brcmfmac): ohne Verbindung wird iwd neu gestartet, ein ausdrueckliches `connect` hilft gegen die haengende
+        Station nicht. Nie bei offenem Hotspot, laufendem Versuch, ohne Profil oder mit Adresse am Kabel (das Netz steht, der
+        Funk wird nicht gebraucht); ein Fehler wird nur gelogt, der naechste Neustart folgt nach dem Abstand."""
+        sekunden = eingabe.sekunden
+        if (not eingabe.profil_gespeichert or eingabe.wlan_adresse or eingabe.kabel_adresse or self._funk.hotspot_offen
+                or self._schliessen_offen or self._uebergabe.versuch_steht_an or sekunden < self._anstoss_naechster):
+            return
+        self._anstoss_naechster = sekunden + wlan.ANSTOSS_ABSTAND_S
+        try:
+            self._funk.iwd_neustarten()
+        except OSError as fehler:
+            log.warning("Anstoss zum WLAN gescheitert: %s", type(fehler).__name__)
 
     def _oeffnen(self) -> None:
         if self._funk.hotspot_offen and self._funk.hotspot_lebt():
@@ -279,6 +308,7 @@ def main() -> None:  # pragma: no cover - systemd-Einstieg
         adressen=lambda: adressen_beider(laeufer),
         uebernommen=lambda: wlan.uebernommen_lesen(root / "data" / "agent_state.json"),
         uebernommen_ausdruecklich=lambda: wlan.uebernommen_ausdruecklich(root / "data" / "agent_state.json"),
+        laufzeit_lebt=lambda: wlan.laufzeit_lebt(root / "data" / "agent_state.json"),
         probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert,
         wechsel_datei=root / "host" / WECHSEL_DATEI)
     signal.signal(signal.SIGTERM, lambda *_: dienst.anhalten())

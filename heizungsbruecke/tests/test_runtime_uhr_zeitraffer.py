@@ -70,7 +70,7 @@ abo._enter_idle = lambda rt: None
 abo.report_restore = lambda notifier, ok: True
 zustand = SimpleNamespace(abo_finished=False, abo_inactive_since=beginn)
 rt = SimpleNamespace(store=SimpleNamespace(state=zustand), config=SimpleNamespace(entitlement_path=Path(ARG) / "e.json"),
-                     uhr_vertrauen=vertrauen, notifier=None)
+                     uhr_vertrauen=vertrauen, notifier=None, lesebetrieb_moeglich=False, lesebetrieb=False)
 abo.check_grace_end(rt)
 print(json.dumps([len(enden), zustand.abo_finished, zustand.abo_inactive_since == beginn]))
 """
