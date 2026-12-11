@@ -970,9 +970,82 @@ def test_layer_installs_iwd_hostapd_iw_and_the_wlan_firmware():
 
 def test_overlay_lets_iwd_configure_the_network_and_ships_no_profile():
     overlay = IMAGE / "layer" / "smartheat-gateway.d" / "customize.overlay"
-    conf = [ln for ln in (overlay / "etc/iwd/main.conf").read_text().splitlines() if ln and not ln.startswith("#")]
-    assert conf == ["[General]", "EnableNetworkConfiguration=true"]
+    lines = [ln.strip() for ln in (overlay / "etc/iwd/main.conf").read_text().splitlines()]
+    general = [ln for ln in _section_lines(lines, "[General]") if ln.partition("=")[0].strip() == "EnableNetworkConfiguration"]
+    assert general and general[-1].partition("=")[2].strip() == "true"  # die letzte Zuweisung gilt
     assert not (overlay / "var/lib/iwd").exists()  # Profile legt der Betrieb auf der Datenpartition an
+
+
+def _section_lines(lines: list[str], section: str) -> list[str]:
+    """Zeilen (ohne Kommentare und Leerzeilen) aller Vorkommen eines Abschnitts, in Dateireihenfolge."""
+    out: list[str] = []
+    current = ""
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            current = line
+        elif current == section:
+            out.append(line)
+    return out
+
+
+def _ini(path: Path) -> dict[str, dict[str, str]]:
+    """Abschnitte und Schluessel einer systemd- bzw. iwd-Datei (ohne Kommentare)."""
+    out: dict[str, dict[str, str]] = {}
+    section = ""
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            section = line
+            out.setdefault(section, {})
+        else:
+            key, _, value = line.partition("=")
+            out[section][key.strip()] = value.strip()
+    return out
+
+
+OVERLAY = IMAGE / "layer" / "smartheat-gateway.d" / "customize.overlay"
+
+
+def test_eth_dhcp_gives_the_cable_a_smaller_route_metric_than_iwd(tmp_path):
+    """Sind Kabel und WLAN zugleich verbunden, nimmt der Kernel die Standardroute mit der kleineren Metrik. iwd setzt
+    sie auf RoutePriorityOffset (Standard 300, iwd.config, [Network]), networkd auf DHCPv4-Routen 1024 (systemd.network,
+    [DHCPv4] RouteMetric=): ohne Eingriff gewaenne das WLAN. Das Kabel braucht eine Metrik unter dem Wert von iwd."""
+    root = _wlan_root(tmp_path)
+    assert _eth_dhcp(root).returncode == 0
+    dropin = root / "etc/systemd/network/01-eth0.network.d/20-smartheat-route-metric.conf"
+    metric = int(_ini(dropin)["[DHCPv4]"]["RouteMetric"])
+    iwd_offset = int(_ini(OVERLAY / "etc/iwd/main.conf").get("[Network]", {}).get("RoutePriorityOffset", "300"))
+    assert 0 < metric < iwd_offset
+    text = dropin.read_text()
+    assert _eth_dhcp(root).returncode == 0 and dropin.read_text() == text  # ein zweiter Lauf aendert nichts
+
+
+def test_iwd_leaves_the_wlan_chip_without_power_save():
+    """Der Stromsparmodus des WLAN-Chips (brcmfmac) laesst das Gateway im Heimnetz sporadisch Pakete verlieren; iwd
+    schaltet ihn je Treiber ab (iwd.config, [DriverQuirks] PowerSaveDisable)."""
+    quirks = _ini(OVERLAY / "etc/iwd/main.conf")["[DriverQuirks]"]
+    assert quirks["PowerSaveDisable"] in ("*", "brcmfmac")
+
+
+def test_layer_installs_timesyncd_explicitly():
+    """systemd-timesyncd ist ein eigenes Paket (seit Debian 12 nicht mehr in systemd); ohne ausdrueckliche Nennung haengt
+    es von der Paketauswahl des Basis-Images ab, und ohne Zeitdienst scheitert TLS zum Server."""
+    layer = (IMAGE / "layer" / "smartheat-gateway.yaml").read_text()
+    assert "    - systemd-timesyncd\n" in layer
+
+
+def test_timesyncd_has_several_european_time_servers_and_no_fallback_line():
+    """systemd-timesyncd nimmt Server von Verbindungen (Kabel per networkd) vor NTP=; iwd reicht keine DHCP-Zeitserver
+    weiter. FallbackNTP= gilt nur, wenn NTP= leer ist (timesyncd.conf), waere neben NTP= wirkungslos."""
+    conf = _ini(OVERLAY / "etc/systemd/timesyncd.conf.d/10-smartheat.conf")["[Time]"]
+    assert "FallbackNTP" not in conf
+    ntp = conf["NTP"].split()
+    assert len(ntp) >= 5
+    assert not [h for h in ntp if "cloudflare" in h or "google" in h]
 
 
 def _roots_pem(path: Path, *namen: str) -> Path:

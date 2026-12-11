@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import inspect
 import json
 import logging
@@ -7,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -928,3 +930,62 @@ def test_ohne_erkannte_dienste_startet_der_teilstart_nichts_und_endet_mit_exit_1
     assert code == 1 and compose.ups == []
     assert "Teilstart: keine Dienste erkannt" in caplog.text
     assert "gestartet" not in _phasen_namen(root)
+
+
+# --- Lade-Sperre: der Merker `laden-offen` gehoert dem, der gerade laedt -------------------------------------------------
+
+
+def _lade_sperre_frei(root):
+    """Ist die Lade-Sperre frei? (Nicht blockierend: ein zweiter Besitzer scheitert, solange sie gehalten wird.)"""
+    fd = os.open(root / "updater" / "laden.lock", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_der_erststart_haelt_die_lade_sperre_vom_merker_bis_zu_dessen_loeschen(root, werkein):
+    offen = root / "host" / "laden-offen"
+    beim_laden, andere = [], []
+
+    def laden(archiv):
+        beim_laden.append((_lade_sperre_frei(root), offen.exists()))
+        if archiv.stem == ARCHIV_B and not andere:  # ein Updater will mitten im Rest-Laden laden
+            def updater_seite():
+                with bundles.laden_sperre(root):
+                    andere.append(offen.exists())  # er sieht den Merker des Erststarts nicht mehr
+            faden = threading.Thread(target=updater_seite, daemon=True)
+            faden.start()
+            faden.join(0.3)
+            andere.append(faden.is_alive())  # er wartet
+    assert _lauf(root, FakeCompose(), werkein, load=laden) == 0
+    assert beim_laden == [(False, True), (False, True)]
+    assert andere[0] is True
+    deadline = time.monotonic() + 5
+    while len(andere) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert andere == [True, False] and not offen.exists() and _lade_sperre_frei(root)
+
+
+def test_der_erststart_wartet_auf_einen_ladenden_updater(root, werkein):
+    offen = root / "host" / "laden-offen"
+    geladen, fertig = [], threading.Event()
+    with bundles.laden_sperre(root):  # der Updater laedt gerade
+        faden = threading.Thread(target=lambda: (_lauf(root, FakeCompose(), werkein, load=geladen.append), fertig.set()),
+                                 daemon=True)
+        faden.start()
+        assert not fertig.wait(0.5) and geladen == [] and not offen.exists()
+    assert fertig.wait(5)
+    faden.join(5)
+    assert len(geladen) == 2 and not offen.exists()
+
+
+def test_die_lade_sperre_ist_nach_einem_fehler_im_laden_frei_und_der_merker_bleibt(root, werkein):
+    def laden(archiv):
+        raise bundles.LoadError("Frist")
+    with pytest.raises(bundles.LoadError):
+        _lauf(root, FakeCompose(), werkein, load=laden)
+    assert (root / "host" / "laden-offen").exists() and _lade_sperre_frei(root)

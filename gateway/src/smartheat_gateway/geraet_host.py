@@ -53,6 +53,8 @@ WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"
 UHR_MAX_ALTER_SECONDS = 300
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
 SOFTWARE_SECONDS = 10
+FRISCHE_KEY = "updates_veraltet"
+FRISCHE_GRUENDE = ("ablauf", "kein_angebot")
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
 
 
@@ -205,6 +207,11 @@ class GatewayDeviceHost(GeraetHostBasis):
         self._datei = ZustandsDatei(paths.agent_state, lambda: _iso(self._wall()), clock)
         self._software_at: float | None = None
         self._led_fehler: str | None = None  # Fehlerart des letzten gescheiterten Schreibens der LED-Datei
+        self._frische_grund: str | None = None  # Grund der offenen Frische-Meldung, None = keine offen
+        # Datei zuletzt ungueltig (kaputt oder fremd): die eigene Warnung des Hosts kommt einmal je Lage, nicht je Takt
+        # (die Warnung von `dateien.lesen_json` bei kaputtem JSON kommt dagegen je Lesen und ist nicht abstellbar)
+        self._frische_ungueltig = False
+        self._frische_fehler: str | None = None  # Typ der letzten unerwarteten Ausnahme beim Lesen, einmal geloggt
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
         self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
@@ -242,8 +249,9 @@ class GatewayDeviceHost(GeraetHostBasis):
     # --- DeviceHost ---
 
     def faehigkeiten(self) -> dict:
-        """Bei jedem hello und jeder Registrierung neu gerechnet; `programm` nur mit Zonendaten, Uhr-Port und je Kreis
-        einem Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
+        """Bei jedem hello und jeder Registrierung neu gerechnet, auch je Takt verglichen; eine Aenderung loest ein
+        neues hello aus (hoechstens 1 je 60 s). `programm` nur mit Zonendaten, Uhr-Port und je Kreis einem
+        Thermostat als Soll-Ziel (_ZigbeeQuelle schreibt das Soll dorthin)."""
         wert = {"drivers": list(registry.driver_ids()), "zigbee": True, "updater": True, "testphase": True}
         if betriebsart.schreiben_gesperrt():
             wert["nur_lesen"] = True  # ohne Schreiben weder Kaelteschutz noch Programm
@@ -485,11 +493,63 @@ class GatewayDeviceHost(GeraetHostBasis):
 
     # --- Software-Bruecke ---
 
+    def _frische_melden(self) -> None:
+        """Die Frische-Warnung des Updaters (updates_veraltet.json) als Meldung des Geraets: gueltig = offen (bei
+        Aenderung des Grundes neu), null, fehlend oder ungueltig = geschlossen, wenn offen. Der Updater darf `meldungen`
+        nicht importieren und legt nur Code, Grund und Stufe ab; hier zaehlt allein der Katalog: Code genau der des
+        Katalogs, Grund aus FRISCHE_GRUENDE, Stufe und Text nie aus der Datei. Eine Ausnahme stoert den Takt nie: der
+        Typ wird einmal geloggt, die Meldung bleibt, wie sie ist."""
+        try:
+            self._frische_abgleichen()
+            self._frische_fehler = None
+        except Exception as error:  # der Takt der Software-Bruecke darf daran nie scheitern
+            art = type(error).__name__
+            if art != self._frische_fehler:
+                logger.warning("Frische-Meldung nicht abgeglichen (%s)", art)
+            self._frische_fehler = art
+
+    def _frische_abgleichen(self) -> None:
+        pfad = self.paths.updates_veraltet
+        raw = dateien.lesen_json(pfad)
+        if raw is None and pfad.exists():
+            # `lesen_json` liefert auch fuer kaputtes JSON None: eine vorhandene Datei ohne Inhalt ist ungueltig wie eine
+            # fremde, nur eine fehlende Datei gilt als "keine Warnung"
+            grund, gueltig = None, False
+        else:
+            grund, gueltig = self._frische_lesen(raw)
+        if not gueltig and not self._frische_ungueltig:
+            logger.warning("Frische-Datei %s ungueltig (%s), keine Meldung", pfad.name, type(raw).__name__)
+        self._frische_ungueltig = not gueltig
+        if grund == self._frische_grund:
+            return
+        if grund is None:
+            self.notify_sink.withdraw(FRISCHE_KEY)
+        else:
+            self.notify_sink.show(FRISCHE_KEY, meldungen.neu("meldung.updates_veraltet", grund=grund))
+        self._frische_grund = grund
+
+    @staticmethod
+    def _frische_lesen(raw: object) -> tuple[str | None, bool]:
+        """(Grund, Datei gueltig): fehlende Datei und `meldung: null` sind gueltig ohne Grund."""
+        if raw is None:
+            return None, True
+        eintrag = raw.get("meldung", False) if isinstance(raw, dict) else False
+        if eintrag is None:
+            return None, True
+        if not isinstance(eintrag, dict) or eintrag.get("code") != "meldung.updates_veraltet":
+            return None, False
+        params = eintrag.get("params")
+        grund = params.get("grund") if isinstance(params, dict) else None
+        if not isinstance(grund, str) or grund not in FRISCHE_GRUENDE:
+            return None, False
+        return grund, True
+
     def _software_ergebnisse(self) -> None:
         now = self._clock()
         if self.device is None or (self._software_at is not None and now - self._software_at < SOFTWARE_SECONDS):
             return
         self._software_at = now
+        self._frische_melden()
         raw = dateien.lesen_json(self.paths.software_meldungen)
         eintraege = raw.get("meldungen") if isinstance(raw, dict) else None
         if not isinstance(eintraege, list):
