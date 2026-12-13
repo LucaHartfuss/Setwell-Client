@@ -164,7 +164,6 @@ def test_kreise_einer_anlage_haben_denselben_hebelsatz():
 
 # --- Wege --------------------------------------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="wartet auf Regel-4-Freigabe config_check.py WEG_DES_TREIBERS (Task 4)")
 def test_die_wege_des_vertrags():
     assert cc.WEGE == wire.WEGE and "vaillant_ebus" in cc.WEGE
     assert cc.WEG_DER_PLATTFORM == wire.WEG_DER_PLATTFORM and cc.WEG_DES_TREIBERS == wire.WEG_DES_TREIBERS
@@ -236,6 +235,17 @@ def test_ein_hebelsatz_am_eigenen_weg_wird_angenommen():
     neu["kreise"][0]["bindung"]["kreis"]["plattform"] = "vicare"
     neu["weg"] = "viessmann_vicare"
     assert _geprueft(neu, None, host=cc.HOST_HA) is None
+
+
+@pytest.mark.parametrize("hebelsatz", ["weishaupt_wwp", "weishaupt_wwp_basis"])
+def test_der_weishaupt_treiber_am_gateway_hat_seinen_weg(hebelsatz):
+    """Der Treiber weishaupt_modbus gehoert zum Weg weishaupt_modbus (wire.WEG_DES_TREIBERS); ohne die Zuordnung lehnte
+    das Gateway jede Weishaupt-Konfiguration mit weg_unbekannt ab (E2E client2_durchstich, 13.12.)."""
+    neu = gateway_konfiguration(hebelsatz=hebelsatz, bindungsparameter=parameter(hebelsatz), verteilsystem="Fussbodenheizung",
+                                weg="weishaupt_modbus")
+    neu["kreise"][0]["bindung"] = {"treiber": {"id": "weishaupt_modbus", "parameter": {
+        "adresse": "10.231.77.2", "heizkreis": 0, "poll_seconds": 30.0}}, "thermostat": None}
+    assert _geprueft(neu, None) is None
 
 
 def test_ein_ha_hebelsatz_ohne_zeile_am_weg_der_plattform_wird_abgelehnt():
