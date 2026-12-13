@@ -144,6 +144,8 @@ system_files() {
   for unit in emergency rescue; do
     put "/etc/systemd/system/$unit.service.d/smartheat-probestart.conf" 0644 0:0 <"$HERE/systemd/$unit.service.d/smartheat-probestart.conf"
   done
+  # Docker-Neuanlauf: zusaetzlich zur Heilung ruft docker.service bei Scheitern den Neuanlauf (hoechstens 3x je Boot)
+  put /etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf 0644 0:0 <"$HERE/systemd/docker.service.d/smartheat-neuanlauf.conf"
   put /etc/udev/rules.d/99-smartheat-zigbee.rules 0644 0:0 < <(subst "$HERE/udev/99-smartheat-zigbee.rules")
   [ -n "$PILOT_KEY" ] && ssh_rule="tcp dport 22 accept"
   WROTE=0
@@ -216,7 +218,7 @@ activate() {
   udevadm trigger --subsystem-match=tty
   systemctl restart systemd-journald
   systemctl enable --now smartheat-ablage.service smartheat-werk.service smartheat-firewall.service \
-    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service
+    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service smartheat-herunterfahren.service
   # Oneshot mit RemainAfterExit: geaenderte Regeln (z. B. Pilot-SSH an/aus) greifen erst nach einem Neustart der Unit.
   if [ "$FIREWALL_CHANGED" = 1 ]; then systemctl restart smartheat-firewall.service; fi
   # smartheat-firstboot hat Requires=docker.service: nur mit Docker aktivieren (sonst bricht enable --now ab).
@@ -234,7 +236,8 @@ activate() {
 enable_offline() {
   [ "$IMAGE" = 1 ] || return 0
   systemctl enable smartheat-ablage.service smartheat-werk.service smartheat-firewall.service \
-    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service smartheat-probestart-frist.timer
+    smartheat-hoststatus.service smartheat-led.service smartheat-wlan.service smartheat-herunterfahren.service \
+    smartheat-probestart-frist.timer
   if [ "$DOCKER" = 1 ]; then
     systemctl enable docker.service smartheat-updater.service smartheat-firstboot.service smartheat-waechter.service
   fi

@@ -21,5 +21,6 @@ def zonendaten_vorhanden() -> bool:
 def angeboten(*, uhr_port: bool, soll_quellen: Sequence[bool]) -> bool:
     """True nur mit Zonendaten, Uhr-Port und schreibbarer Soll-Quelle. soll_quellen: je Kreis der Konfiguration, ob sein
     Soll-Ziel schreibbar ist; jeder Kreis braucht eines (strengere Lesart). Leer = noch kein Kreis bekannt (etwa bei
-    der Registrierung): der Host kann dann eine Soll-Quelle haben."""
-    return uhr_port and zonendaten_vorhanden() and all(soll_quellen)
+    der Registrierung): ohne bekanntes Soll-Ziel meldet der Host die Faehigkeit nicht; mit der Konfiguration kommt
+    sie ueber ein nachgesendetes hello (Device._hello_nachsenden)."""
+    return uhr_port and zonendaten_vorhanden() and bool(soll_quellen) and all(soll_quellen)

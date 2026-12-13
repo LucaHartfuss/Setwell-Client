@@ -1,5 +1,20 @@
 [
  {
+  "feature": "heating.circuits.0",
+  "isEnabled": true,
+  "properties": {
+   "active": {
+    "type": "boolean",
+    "value": true
+   },
+   "type": {
+    "type": "string",
+    "value": "heatingCircuit"
+   }
+  },
+  "commands": {}
+ },
+ {
   "feature": "heating.circuits.0.heating.curve",
   "isEnabled": true,
   "properties": {

@@ -14,6 +14,7 @@ import logging
 import os
 import signal
 import time
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +22,8 @@ from typing import Protocol
 
 from smartheat_core import dateien
 
-from smartheat_host import waechter, werk, wlan
+from smartheat_host import diag, waechter, werk, wlan
+from smartheat_host.diag import WlanZaehler
 from smartheat_host.updater import State
 from smartheat_host.wlan_funk import IWD_ORDNER, SCHNITTSTELLE, FunkAnbindung, Laeufer, SchliessenOffen, SystemLaeufer
 from smartheat_host.wlan_uebergabe import STANDARD_PFAD, Uebergabe, UebergabeServer
@@ -35,6 +37,7 @@ LED_DATEI = "/run/smartheat/led_wlan.json"
 # unter SHG_ROOT/host, vom Container gelesen (im Container SHG_HOST_DIR); der Ordner `wlan` ist der einzige, den die Unit
 # dort schreiben darf (ReadWritePaths), firstboot legt ihn an (ORDNER)
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"
+DIAG_DATEI = "wlan/diag-wlan.json"  # Diagnosezaehler (`diag.py`), gleicher Ordner
 KABEL = "eth0"
 CONTAINER_UID = 1000  # uid der Container; nur sie darf den Socket benutzen
 
@@ -47,6 +50,8 @@ class Funk(Protocol):
     def hotspot_tabelle_da(self) -> bool: ...
     def hotspot_schliessen_still(self) -> bool: ...
     def profile_zurueckspielen(self) -> None: ...
+    def profile_heilen(self) -> None: ...
+    def iwd_neustarten(self) -> None: ...
     def ergebnis_abholen(self) -> str | None: ...
 
 
@@ -56,21 +61,27 @@ class Dienst:
 
     def __init__(self, funk: Funk, uebergabe: Uebergabe, server: UebergabeServer, adressen: Callable[[], tuple[list[str], list[str]]],
                  uebernommen: Callable[[], bool], uebernommen_ausdruecklich: Callable[[], bool],
-                 probestart: Callable[[], bool], werk: Callable[[], dict | None],
+                 laufzeit_lebt: Callable[[], bool], probestart: Callable[[], bool], werk: Callable[[], dict | None],
                  profil_gespeichert: Callable[[], bool], led_datei: str | Path = LED_DATEI,
-                 wechsel_datei: str | Path | None = None, uhr: Callable[[], float] = time.monotonic):
+                 wechsel_datei: str | Path | None = None, uhr: Callable[[], float] = time.monotonic,
+                 zaehler: WlanZaehler | None = None, diag_datei: str | Path | None = None):
         self._funk = funk
         self._uebergabe = uebergabe
         self._server = server
         self._adressen = adressen
         self._uebernommen = uebernommen
         self._uebernommen_ausdruecklich = uebernommen_ausdruecklich
+        self._laufzeit_lebt = laufzeit_lebt
         self._probestart = probestart
         self._werk = werk
         self._profil_gespeichert = profil_gespeichert
         self._led_datei = Path(led_datei)
         self._wechsel_datei = Path(wechsel_datei) if wechsel_datei is not None else None
         self._uhr = uhr
+        self._zaehler = zaehler if zaehler is not None else WlanZaehler()
+        self._diag_datei = Path(diag_datei) if diag_datei is not None else None
+        self._diag_stand: tuple | None = None  # zuletzt erfolgreich geschriebener Stand
+        self._diag_zeit = 0.0
         self._start = uhr()
         self._zustand = wlan.Zustand()
         self._pause_bis: float | None = None
@@ -80,6 +91,7 @@ class Dienst:
         self._led_stand: bool | None = None
         self._led_zeit = 0.0
         self._tabelle_ok = False  # die Absender-Sperre des Hotspots war beim letzten Takt geladen
+        self._anstoss_naechster = wlan.ANSTOSS_NACH_START_S  # Sekunde (seit dem Start) des naechsten Anstosses zum WLAN
         uebergabe.hotspot_ist_quelle(self._hotspot_aktiv)
         self._halt = False
 
@@ -93,10 +105,15 @@ class Dienst:
     def starten(self) -> None:
         """Mit einem sauberen Funk beginnen und den Socket oeffnen (laut bei Fehler): ein unterbrochener Verbindungsversuch
         wird zurueckgenommen (die Profile stehen wie vor dem Versuch), Reste eines frueheren Hotspots sind weg, iwd laeuft."""
+        log.info("WLAN-Dienst gestartet")
         try:
             self._funk.profile_zurueckspielen()
         except OSError as fehler:
             log.warning("Profile nicht zurueckgespielt: %s", type(fehler).__name__)
+        try:
+            self._funk.profile_heilen()
+        except OSError as fehler:
+            log.warning("Profile nicht geheilt: %s", type(fehler).__name__)
         self._schliessen()
         self._server.oeffnen()
 
@@ -107,7 +124,9 @@ class Dienst:
                 try:
                     self.takt()
                 except Exception as fehler:  # Fangnetz: ein unerwarteter Fehler beendet den Dienst nicht, der naechste Takt folgt
-                    log.error("Takt abgebrochen: %s", type(fehler).__name__)
+                    # Typname und Stack (nur Datei, Zeile, Funktion), nie der Meldungstext: er koennte SSID oder Passwort tragen
+                    log.error("Takt abgebrochen: %s\n%s", type(fehler).__name__,
+                              "".join(traceback.format_tb(fehler.__traceback__)).rstrip())
                 if self._halt:
                     break
                 self._server.bedienen(TAKT_S)
@@ -139,6 +158,7 @@ class Dienst:
         eingabe = wlan.Eingabe(
             sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),
             profil_gespeichert=self._profil_gespeichert(), uebernommen=self._uebernommen(), probestart=self._probestart(),
+            laufzeit_lebt=self._laufzeit_lebt(),
             versuch=self._funk.ergebnis_abholen(), netz_kollision=wlan.netz_kollision([*kabel, *drahtlos]))
         self._zustand, entscheidung = wlan.schritt(self._zustand, eingabe)
         if self._uebergabe.entscheidung_melden(entscheidung) and self._uebernommen_ausdruecklich():
@@ -156,7 +176,7 @@ class Dienst:
                     self._schliessen()
                     self._pause_bis = self._uhr() + OEFFNEN_PAUSE_S
             else:
-                self._oeffnen()
+                self._oeffnen(entscheidung.hotspot_grund)
                 # `hotspot_oeffnen` laedt und prueft die Tabelle schon; das Ist prueft sie trotzdem selbst, damit es nicht an
                 # einer Annahme ueber das Oeffnen und Schliessen haengt (ein nft-Aufruf je Oeffnen)
                 self._tabelle_ok = (self._funk.hotspot_offen and self._funk.hotspot_lebt()
@@ -166,11 +186,34 @@ class Dienst:
             self._schliessen()
             # ein Schliessen, das nicht gelingt, nicht alle 2 s wiederholen (nft, networkd, Adresse, iwd)
             self._schliessen_pause_bis = None if not self._schliessen_offen else self._uhr() + OEFFNEN_PAUSE_S
+            if not self._schliessen_offen:
+                # iwd ist eben erst wieder gestartet: nicht im selben Takt gegen es anstossen, sondern erst nach der Wartezeit
+                self._anstoss_naechster = eingabe.sekunden + wlan.ANSTOSS_NACH_START_S
+        if entscheidung.funk == wlan.FUNK_CLIENT:
+            self._wlan_anstossen(eingabe)
         self._led_schreiben()
+        self._diag_schreiben()
 
     # --- Funk ---
 
-    def _oeffnen(self) -> None:
+    def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
+        """Nach dem Start haengt iwd beim Autoconnect mitunter in `connecting`, ohne weiteres Ereignis (Stromschnitt, Boot
+        ueber brcmfmac): ohne Verbindung wird iwd neu gestartet, ein ausdrueckliches `connect` hilft gegen die haengende
+        Station nicht. Nie bei offenem Hotspot, laufendem Versuch, ohne Profil oder mit Adresse am Kabel (das Netz steht, der
+        Funk wird nicht gebraucht); ein Fehler wird nur gelogt, der naechste Neustart folgt nach dem Abstand."""
+        sekunden = eingabe.sekunden
+        if (not eingabe.profil_gespeichert or eingabe.wlan_adresse or eingabe.kabel_adresse or self._funk.hotspot_offen
+                or self._schliessen_offen or self._uebergabe.versuch_steht_an or sekunden < self._anstoss_naechster):
+            return
+        self._anstoss_naechster = sekunden + wlan.ANSTOSS_ABSTAND_S
+        self._zaehler.anstoss()
+        log.info("WLAN-Anstoss: iwd wird neu gestartet")
+        try:
+            self._funk.iwd_neustarten()
+        except OSError as fehler:
+            log.warning("Anstoss zum WLAN gescheitert: %s", type(fehler).__name__)
+
+    def _oeffnen(self, hotspot_grund: str | None = None) -> None:
         if self._funk.hotspot_offen and self._funk.hotspot_lebt():
             return
         jetzt = self._uhr()
@@ -192,6 +235,20 @@ class Dienst:
         self._pause_bis = None
         self._schliessen_offen = False
         self._schliessen_pause_bis = None
+        self._zaehler.hotspot_oeffnung(hotspot_grund)
+        log.info("Hotspot geoeffnet: %s", hotspot_grund if hotspot_grund in diag.HOTSPOT_GRUENDE else diag.UNBEKANNT)
+
+    def _diag_schreiben(self) -> None:
+        """Die Zaehler nach `diag_datei`, wenn sich der Stand aenderte und spaetestens alle 20 s; ein Fehler gilt nicht als
+        geschrieben, der naechste Takt versucht es erneut."""
+        if self._diag_datei is None:
+            return
+        stand = self._zaehler.stand()
+        jetzt = self._uhr()
+        if stand == self._diag_stand and jetzt - self._diag_zeit < LED_ERNEUERN_S:
+            return
+        if diag.schreiben(self._diag_datei, self._zaehler.als_dict()):
+            self._diag_stand, self._diag_zeit = stand, jetzt
 
     def _schliessen(self) -> None:
         try:
@@ -272,15 +329,17 @@ def main() -> None:  # pragma: no cover - systemd-Einstieg
     logging.basicConfig(level=logging.INFO)
     root = Path(os.environ.get("SHG_ROOT", "/var/lib/smartheat"))
     laeufer = SystemLaeufer()
-    funk = FunkAnbindung(laeufer)
+    zaehler = WlanZaehler()
+    funk = FunkAnbindung(laeufer, zaehler=zaehler)
     uebergabe = Uebergabe(funk)
     dienst = Dienst(
         funk=funk, uebergabe=uebergabe, server=UebergabeServer(STANDARD_PFAD, uebergabe, CONTAINER_UID),
         adressen=lambda: adressen_beider(laeufer),
         uebernommen=lambda: wlan.uebernommen_lesen(root / "data" / "agent_state.json"),
         uebernommen_ausdruecklich=lambda: wlan.uebernommen_ausdruecklich(root / "data" / "agent_state.json"),
+        laufzeit_lebt=lambda: wlan.laufzeit_lebt(root / "data" / "agent_state.json"),
         probestart=lambda: probestart_laeuft(root), werk=werk.lesen, profil_gespeichert=profil_gespeichert,
-        wechsel_datei=root / "host" / WECHSEL_DATEI)
+        wechsel_datei=root / "host" / WECHSEL_DATEI, zaehler=zaehler, diag_datei=root / "host" / DIAG_DATEI)
     signal.signal(signal.SIGTERM, lambda *_: dienst.anhalten())
     dienst.starten()
     dienst.lauf()

@@ -49,8 +49,8 @@ def _ungueltig(ident, antwort):
 
 
 def test_der_aktive_schluessel_und_die_reserve_gelten(ident, antwort):
-    for key in (None, ANKER_RESERVE):
-        client, _ = _client(ident, FakeResponse(200, _signiert(antwort, ident, key=key), signieren=False))
+    for nummer, key in enumerate((None, ANKER_RESERVE)):  # der Zeitstempel waechst je Anfrage desselben Geraets
+        client, _ = _client(ident, FakeResponse(200, _signiert(antwort, ident, ts=NOW + nummer, key=key), signieren=False))
         assert client.register(**ARGS).device_state == "nicht_uebernommen"
 
 

@@ -12,11 +12,17 @@ import pytest
 
 IMAGE = Path(__file__).resolve().parents[2] / "image"
 HOST = Path(__file__).resolve().parents[1]
+PAKET_UNIT = HOST / "tests" / "fixtures" / "docker-ce-29.9.2.docker.service"  # die Unit des Pakets, Vergleichsstand der Kopie
+DOCKER_UNIT = "etc/systemd/system/docker.service"
+DOCKER_UNIT_PAKET = "usr/lib/systemd/system/docker.service"
+HEIL_UNIT = "etc/systemd/system/smartheat-dockerheilung.service"
+NEUANLAUF_UNIT = "etc/systemd/system/smartheat-dockerneuanlauf.service"
+NEUANLAUF_DROPIN = "etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf"
 SCRIPT = IMAGE / "rootfs_checks.sh"
 OWN_URL = IMAGE / "own_url.sh"
 WANTS = "etc/systemd/system/multi-user.target.wants"
 UNITS = ("smartheat-ablage", "smartheat-werk", "smartheat-firewall", "smartheat-hoststatus", "smartheat-led",
-         "smartheat-wlan", "smartheat-firstboot", "smartheat-updater", "smartheat-waechter", "docker")
+         "smartheat-wlan", "smartheat-firstboot", "smartheat-updater", "smartheat-waechter", "smartheat-herunterfahren", "docker")
 TIMER = "etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer"
 ENV = "opt/smartheat/gateway.env"  # die einzige Quelle fuer Units und Compose (kein host/gateway.env unter SHG_ROOT)
 WERK = "opt/smartheat/werkseinstellung"
@@ -29,6 +35,8 @@ SHARED = "etc/rpi-image-gen/slot-shared.d/smartheat.conf"
 WERK_MOUNT = "etc/systemd/system/werk.mount"
 WATCHDOG = "etc/systemd/system.conf.d/smartheat-watchdog.conf"
 LOGIND = "etc/systemd/logind.conf.d/smartheat.conf"
+NFTABLES = "etc/smartheat/nftables.conf"
+JOURNALD = "etc/systemd/journald.conf.d/smartheat.conf"
 RAUC_CONF = "etc/rauc/system.conf"
 MARK_GOOD = "etc/systemd/system/rauc-mark-good.service"
 TOOLS = ("ss", "ip", "iw", "vcgencmd")
@@ -48,6 +56,8 @@ GOOD_WERK_MOUNT = (
 )
 GOOD_WATCHDOG = "[Manager]\nRuntimeWatchdogSec=10s\nRebootWatchdogSec=5min\n"
 GOOD_LOGIND = (HOST / "logind" / "smartheat.conf").read_text()  # die Datei, die install.sh ablegt
+GOOD_NFTABLES = (HOST / "nftables.conf").read_text()  # die Datei, die install.sh ablegt (mit Platzhalter)
+GOOD_JOURNALD = (HOST / "journald.conf.d" / "smartheat.conf").read_text()  # dito
 GOOD_RAUC_CONF = "[system]\ncompatible=smartheat-gateway-pi5\n\n[slot.rootfs.0]\nbootname=A\n\n[slot.rootfs.1]\nbootname=B\n"
 EMERGENCY_DROPIN = "etc/systemd/system/emergency.service.d/smartheat-probestart.conf"
 RESCUE_DROPIN = "etc/systemd/system/rescue.service.d/smartheat-probestart.conf"
@@ -293,6 +303,8 @@ def _good(root: Path) -> Path:
         WERK_MOUNT: GOOD_WERK_MOUNT,
         WATCHDOG: GOOD_WATCHDOG,
         LOGIND: GOOD_LOGIND,
+        NFTABLES: GOOD_NFTABLES,
+        JOURNALD: GOOD_JOURNALD,
         RAUC_CONF: GOOD_RAUC_CONF,
         # Zeitzone und Locale (locale_default.sh, Layer locale-base/locale-gen): so sieht es nach dem Bau aus
         "usr/share/zoneinfo/Europe/Berlin": "TZif",
@@ -334,6 +346,14 @@ def _good(root: Path) -> Path:
     (root / "etc/default/locale").symlink_to("../locale.conf")
     for unit in UNITS:
         (root / WANTS / f"{unit}.service").symlink_to(f"/lib/systemd/system/{unit}.service")
+    # Docker-Unit: die Kopie des Gateways in /etc (install.sh) neben der Unit des Pakets in /usr/lib
+    (root / DOCKER_UNIT).write_text((HOST / "systemd" / "docker.service").read_text())
+    (root / DOCKER_UNIT_PAKET).parent.mkdir(parents=True, exist_ok=True)
+    (root / DOCKER_UNIT_PAKET).write_text(PAKET_UNIT.read_text())
+    (root / HEIL_UNIT).write_text((HOST / "systemd" / "smartheat-dockerheilung.service").read_text())
+    (root / NEUANLAUF_UNIT).write_text((HOST / "systemd" / "smartheat-dockerneuanlauf.service").read_text())
+    (root / NEUANLAUF_DROPIN).parent.mkdir(parents=True, exist_ok=True)
+    (root / NEUANLAUF_DROPIN).write_text((HOST / "systemd" / "docker.service.d" / "smartheat-neuanlauf.conf").read_text())
     for path in [root / "opt/smartheat", *(root / "opt/smartheat").rglob("*")]:  # wie im Image: nicht gruppen-/weltbeschreibbar
         path.chmod(path.stat().st_mode & ~0o022)
     return root
@@ -378,7 +398,7 @@ def test_uninitialized_machine_id_is_fine(tmp_path):
     or (r / "etc/systemd/system/sockets.target.wants/ssh.socket").symlink_to("/lib/systemd/system/ssh.socket"),
     lambda r: (r / "root/.ssh").mkdir(parents=True) or (r / "root/.ssh/authorized_keys").write_text("ssh-ed25519 A"),
     lambda r: (r / "home/pi/.ssh/authorized_keys").write_text("ssh-ed25519 AAAA test-key\n"),
-    lambda r: (r / "etc/smartheat").mkdir() or (r / "etc/smartheat/pilot-ssh-tunnel.env").write_text("TUNNEL_TOKEN=x"),
+    lambda r: (r / "etc/smartheat/pilot-ssh-tunnel.env").write_text("TUNNEL_TOKEN=x"),
     lambda r: (r / WERK / "images" / _archiv_name(ARCHIV_INHALT)).unlink(),
     lambda r: (r / WERK / "images" / ("0" * 64 + ".tar")).write_bytes(b"anderer inhalt"),
     lambda r: (r / WERK / "images" / "01.tar").write_bytes(b"x"),
@@ -396,6 +416,10 @@ def test_uninitialized_machine_id_is_fine(tmp_path):
     lambda r: (r / RESCUE_DROPIN).unlink(),
     lambda r: (r / EMERGENCY_DROPIN).write_text("[Service]\nExecStartPre=-/opt/smartheat/probestart-frist\n"),
     lambda r: (r / RESCUE_DROPIN).write_text("[Service]\n# ExecStartPre=-/opt/smartheat/probestart-frist sofort\n"),
+    lambda r: (r / NEUANLAUF_UNIT).unlink(),
+    lambda r: (r / NEUANLAUF_DROPIN).unlink(),
+    lambda r: (r / NEUANLAUF_DROPIN).write_text("[Unit]\n# OnFailure=smartheat-dockerneuanlauf.service\n"),
+    lambda r: (r / NEUANLAUF_DROPIN).write_text("[Unit]\nOnFailure=smartheat-dockerheilung.service\n"),
     lambda r: (r / DAEMON_JSON).unlink(),
     lambda r: (r / DAEMON_JSON).write_text('{"features": {"containerd-snapshotter": true}}'),
     lambda r: (r / DAEMON_JSON).write_text('{"default-address-pools": [{"base": "172.30.0.0/16", "size": 24}]}'),
@@ -411,6 +435,20 @@ def test_uninitialized_machine_id_is_fine(tmp_path):
     lambda r: (r / "opt/smartheat/host/release-roots.pem").write_text(""),
     lambda r: (r / WANTS / "smartheat-updater.service").unlink(),
     lambda r: (r / WANTS / "docker.service").unlink(),
+    lambda r: (r / DOCKER_UNIT).unlink(),  # ohne Kopie gilt die Unit des Pakets: wartet auf das Netz, keine Heilung
+    lambda r: (r / DOCKER_UNIT).write_text(PAKET_UNIT.read_text()),  # die Unit des Pakets unveraendert
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("After=", "After=network-online.target ")),
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("OnFailure=smartheat-dockerheilung.service\n", "")),
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("ExecStartPre=/bin/rm -rf /var/lib/docker/buildkit\n", "")),
+    lambda r: (r / DOCKER_UNIT).write_text(
+        (r / DOCKER_UNIT).read_text().replace("-H fd://", "-H fd:// --iptables=false")),  # anders als die Unit des Pakets
+    lambda r: (r / DOCKER_UNIT_PAKET).write_text(
+        PAKET_UNIT.read_text().replace("--containerd=/run/containerd/containerd.sock", "--containerd=/x")),  # Paket hat sich geaendert
+    lambda r: (r / DOCKER_UNIT_PAKET).unlink(),
+    lambda r: (r / HEIL_UNIT).unlink(),
     lambda r: (r / "etc/apt/sources.list.d/raspi.sources").unlink(),
     lambda r: (r / ENV).write_text("SHG_DEVICE_API_URL=http://x\nSHG_PORTAL_BASE_URL=https://portal.setwell.de\n"),
     lambda r: (r / ENV).unlink(),
@@ -839,6 +877,15 @@ def _replace(path: Path, old: str, new: str) -> None:
     (lambda r: _replace(r / LOGIND, "HandlePowerKey=ignore", "HandlePowerKey=poweroff"), "HandlePowerKey=ignore"),
     (lambda r: _replace(r / LOGIND, "HandlePowerKeyLongPress=ignore", "HandlePowerKeyLongPress=poweroff"),
      "HandlePowerKeyLongPress=ignore"),
+    # Firewall: Eingang verwirft standardmaessig, die Tabelle heisst smartheat (der WLAN-Dienst und die Heilung nennen sie)
+    (lambda r: (r / NFTABLES).unlink(), "nftables.conf fehlt"),
+    (lambda r: _replace(r / NFTABLES, "policy drop", "policy accept"), "policy drop"),
+    (lambda r: _replace(r / NFTABLES, "table inet smartheat {", "table inet andere {"), "table inet smartheat"),
+    # Journal: persistent, hoechstens 30 s ungesichert, begrenzte Groesse
+    (lambda r: (r / JOURNALD).unlink(), "journald-Drop-in fehlt"),
+    (lambda r: _replace(r / JOURNALD, "Storage=persistent", "Storage=volatile"), "Storage=persistent"),
+    (lambda r: _replace(r / JOURNALD, "SyncIntervalSec=30s", "SyncIntervalSec=5min"), "SyncIntervalSec=30s"),
+    (lambda r: _replace(r / JOURNALD, "SystemMaxUse=200M", "SystemMaxUse=2G"), "SystemMaxUse=200M"),
     # RAUC
     (lambda r: (r / RAUC_CONF).unlink(), "system.conf fehlt"),
     (lambda r: (r / RAUC_CONF).write_text(""), "system.conf fehlt oder ist leer"),
@@ -864,7 +911,8 @@ def _replace(path: Path, old: str, new: str) -> None:
         "shared-no-rauc", "shared-no-timesync", "shared-no-iwd", "no-werk-mount", "werk-where", "werk-what", "werk-not-ro",
         "werk-no-nodev", "werk-no-nosuid", "werk-no-noexec", "werk-no-nofail", "werk-not-enabled", "no-werk-dir", "no-watchdog",
         "watchdog-30s", "reboot-watchdog-10min", "reboot-watchdog-missing", "no-logind", "logind-power", "logind-longpress",
-        "no-rauc-conf", "empty-rauc-conf",
+        "no-nftables", "nft-policy-accept", "nft-table-name", "no-journald", "journald-volatile", "journald-sync",
+        "journald-maxuse", "no-rauc-conf", "empty-rauc-conf",
         "rauc-bootname", "rauc-not-enabled", "mark-good-linked", "mark-good-enabled",
         "usbboot-rule", "usbboot-hook", "unattended-upgrades", "docker-io", "docker-compose-v1", "apt-conf"])
 def test_ab_system_is_checked(tmp_path, breakit, problem):
@@ -905,7 +953,7 @@ def test_mark_good_without_mask_fails_when_the_package_ships_the_unit(tmp_path):
     (root / MARK_GOOD).unlink()
     assert _run(root).returncode == 0  # Unit nirgends vorhanden
     unit = root / "usr/lib/systemd/system/rauc-mark-good.service"
-    unit.parent.mkdir(parents=True)
+    unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text("[Service]\nExecStart=/usr/bin/rauc status mark-good\n")
     result = _run(root)
     fails = _fail_lines(result)
