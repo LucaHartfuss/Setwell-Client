@@ -277,6 +277,21 @@ def test_vergessen_removes_the_plant_state_but_keeps_device_and_simulation(welt)
     assert (welt.paths.device_dir / "konfiguration.json").exists() and (welt.paths.sim_dir / "plant.json").exists()
 
 
+def test_vergessen_removes_the_migration_backups_but_keeps_the_lock_and_its_backup(welt):
+    """Die Sicherungen `*.pre-<Release>` der Migrationen (device/, Kreisordner, runtime/) gehoeren zur alten Anlage und
+    fallen mit; die Rastung und ihre Sicherung bleiben wie die Rastung selbst."""
+    device_dir = welt.paths.device_dir
+    weg = [device_dir / "konfiguration.json.pre-0.0.2", welt.paths.backup(1).with_name("backup.json.pre-0.0.2"),
+           welt.paths.runtime_dir / "room_target.json.pre-0.0.2"]
+    bleibt = [welt.paths.rastung, device_dir / "sicherheitssatz.json.pre-0.0.2"]
+    for path in weg + bleibt + [welt.paths.backup(1)]:
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    assert gh.vergessen(welt.paths) is True
+    assert not any(path.exists() for path in weg)
+    assert all(path.exists() for path in bleibt)
+    assert not welt.paths.runtime_dir.exists()
+
+
 def _dokument(inhalt: dict, version: int) -> dict:
     return {"schema": 2, "version": version, **inhalt}
 

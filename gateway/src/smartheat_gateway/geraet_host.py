@@ -147,6 +147,14 @@ def vergessen(paths: Paths) -> bool:
         gescheitert = True
         logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", paths.runtime_dir.name,
                        type(error).__name__)
+    # Die Sicherungen `*.pre-<Release>` der Migrationen in device/ gehoeren zur alten Anlage, die der Rastung bleiben
+    # mit ihr stehen; die im Laufzeit-Ordner sind oben schon erfasst.
+    try:
+        eintraege.extend(zustandspfade.migrationssicherungen(paths.device_dir))
+    except OSError as error:
+        gescheitert = True
+        logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", paths.device_dir.name,
+                       type(error).__name__)
     for path in eintraege:
         entfernen(path, eintrag_weg)
     entfernen(paths.schutz_offen, datei_weg)  # gehoert zur alten Anlage: keine Meldung an die naechste

@@ -48,6 +48,22 @@ def ohne_wiederherstellungspunkt(runtime_dir: Path) -> list[Path]:
     return eintraege
 
 
+#: Die Rastung des Sicherheitssatzes und ihre Sicherung (`<Datei>.pre-<Release>`) bleiben beim Zuruecksetzen stehen.
+RASTUNG_DATEI = "sicherheitssatz.json"
+_MIGRATIONSSICHERUNG = re.compile(r".+\.pre-.+")
+
+
+def migrationssicherungen(ordner: Path) -> list[Path]:
+    """Die Sicherungen `<Datei>.pre-<Release>` der Migrationen, die unmittelbar in `ordner` liegen, ohne die der
+    Rastung. Sie gehoeren zur alten Anlage und fallen beim Zuruecksetzen mit. Wirft OSError, wenn der Ordner nicht
+    lesbar ist."""
+    if not ordner.is_dir():
+        return []
+    return sorted(pfad for pfad in ordner.iterdir()
+                  if _MIGRATIONSSICHERUNG.fullmatch(pfad.name) and not pfad.name.startswith(RASTUNG_DATEI + ".pre")
+                  and (pfad.is_symlink() or not pfad.is_dir()))
+
+
 def wiederherstellungspunkte(runtime_dir: Path) -> list[Path]:
     """Die vorhandenen `backup.json` der Kreise: Bindung an Einrichtung und Anlage, die beim Zuruecksetzen zuletzt
     fallen."""
