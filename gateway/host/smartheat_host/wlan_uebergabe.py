@@ -9,7 +9,8 @@ Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilen
 das Ist, nicht das Soll `funk`; wahr nur, wenn der Hotspot jetzt wirklich offen ist). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
 - `zustand`: nur den Zustand lesen; ohne Funkaktion und auch ohne offenes Fenster (immer `ok`).
-- `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
+- `speichern` (`ssid`, `passwort`): pruefen, die SSID mit dem letzten Scan abgleichen (`ssid_abgleichen`: genau ein
+  normalisierter Treffer ersetzt sie), den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
 - `verbinden`: den Kandidaten verwenden (Funk-Anbindung startet den Versuch). Das gespeicherte Profil ersetzt der Host erst
   nach Erfolg des Versuchs (`Entscheidung.profil_ersetzen`), sonst bleibt das alte.

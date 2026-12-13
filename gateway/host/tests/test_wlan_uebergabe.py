@@ -142,7 +142,7 @@ def test_passwort_muss_text_sein():
     ("Heimnetz", ["Heimnetz", "Anderes"], "Heimnetz"),  # exakt
     ("  Heimnetz ", ["Heimnetz"], "Heimnetz"),  # Randleerzeichen
     ("heimnetz", ["Heimnetz"], "Heimnetz"),  # Gross-/Kleinschreibung
-    ("Lucas iPhone", ["Lucas’ iPhone", "Lucas iPhone"], "Lucas iPhone"),  # exakter Treffer geht vor
+    ("Lucas iPhone", ["Lucas’ iPhone", "Lucas iPhone"], "Lucas iPhone"),  # exakter Treffer bleibt (andere Schluessel)
     ("Lucas' iPhone", ["Lucas’ iPhone"], "Lucas’ iPhone"),  # typografischer Apostroph im Scan
     ("Lucas’ iPhone", ["Lucas' iPhone"], "Lucas' iPhone"),  # Autokorrektur beim Tippen
     ("“Cafe”-Netz", ['"Cafe"-Netz'], '"Cafe"-Netz'),  # typografische Anfuehrungszeichen
