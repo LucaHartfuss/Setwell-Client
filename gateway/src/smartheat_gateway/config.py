@@ -71,10 +71,17 @@ def parse_dokument(konfiguration, paths: Paths, abo_source: Callable[[], str], k
     return runtime, bindung(konfiguration, kreis)
 
 
+def hebelsatz_passt(driver, hebelsatz) -> bool:
+    """Der Treiber bedient genau diesen Hebelsatz (Regel 4: Binding und lokale Sicherheitswerte meinen denselben)."""
+    return isinstance(hebelsatz, str) and driver.lever_set_id == hebelsatz
+
+
 def treiber_pruefen(paths: Paths, bindung_inhalt) -> dict | None:
-    """Rueckruf fuer config_check (DeviceHost.treiber_pruefen): der Treiber nimmt die Parameter an. Ohne Schreiben
-    (writer=False, die Simulation legt keine Anlage an), ohne Netz; details nennen nur das Feld, die Fehlerart steht
-    im Log (Regel 6)."""
+    """Rueckruf fuer config_check (DeviceHost.treiber_pruefen): der Treiber nimmt die Parameter an und bedient den
+    Hebelsatz des Kreises (config_check legt ihn als `hebelsatz` in die Bindung; fehlt er, wird abgelehnt). Das
+    geschieht vor dem Einrasten: ein Hebelsatz, den der Treiber nicht kann, liesse das Gateway danach nie mehr starten
+    (host.check_lever_set). Ohne Schreiben (writer=False, die Simulation legt keine Anlage an), ohne Netz; details
+    nennen nur das Feld, die Fehlerart steht im Log (Regel 6)."""
     treiber = bindung_inhalt.get("treiber") if isinstance(bindung_inhalt, Mapping) else None
     driver_id = treiber.get("id") if isinstance(treiber, Mapping) else None
     if driver_id not in registry.DRIVERS:
@@ -89,10 +96,13 @@ def treiber_pruefen(paths: Paths, bindung_inhalt) -> dict | None:
             # die Unterscheidung des Codes bleibt im Geraet (Anzeige, Log).
             return fehler.details("parameter", "ungueltig" if error.code == CODE_UNGUELTIG else "nicht_erlaubt")
     try:
-        registry.create(driver_id, dict(parameter or {}), paths, writer=False)
+        driver = registry.create(driver_id, dict(parameter or {}), paths, writer=False)
     except (KeyError, TypeError, ValueError) as error:
         logger.info("Treiberparameter abgelehnt (%s)", type(error).__name__)
         return fehler.details("parameter", "ungueltig")
+    if not hebelsatz_passt(driver, bindung_inhalt.get("hebelsatz")):
+        logger.info("Hebelsatz des Kreises vom Treiber nicht bedient")
+        return fehler.details("hebelsatz", "nicht_erlaubt")
     return None
 
 

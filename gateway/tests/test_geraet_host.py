@@ -628,11 +628,12 @@ def test_a_bound_thermostat_that_the_mirror_knows_as_a_sensor_is_refused(welt, c
 
 def test_a_bound_thermostat_is_accepted_when_it_is_a_thermostat_unknown_undefined_or_not_bound(welt):
     _z2m_dazu(welt)
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": THERMO}) is None
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": FERN}) is None  # kein definiertes Geraet
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": None}) is None
-    assert welt.host.treiber_pruefen(SIM_BINDUNG) is None
+    sim = {**SIM_BINDUNG, "hebelsatz": "viessmann_vicare"}  # config_check legt den Hebelsatz des Kreises mit hinein
+    assert welt.host.treiber_pruefen({**sim, "thermostat": THERMO}) is None
+    assert welt.host.treiber_pruefen({**sim, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
+    assert welt.host.treiber_pruefen({**sim, "thermostat": FERN}) is None  # kein definiertes Geraet
+    assert welt.host.treiber_pruefen({**sim, "thermostat": None}) is None
+    assert welt.host.treiber_pruefen(sim) is None
 
 
 def test_the_thermostat_check_comes_before_the_driver_check(welt):

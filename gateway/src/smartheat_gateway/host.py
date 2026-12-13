@@ -79,10 +79,9 @@ def build_manifest(driver, raeume: tuple[tuple[int, tuple[str, ...]], ...] = ())
 
 def check_lever_set(driver, lever_set_id: str) -> None:
     """Binding (Treiber) und lokale Sicherheitswerte (Konfiguration) muessen denselben Hebelsatz meinen (Regel 4)."""
-    driver_set = driver.lever_set_id
-    if driver_set != lever_set_id:
+    if not gateway_config.hebelsatz_passt(driver, lever_set_id):
         raise ConfigError(
-            f"Hebelsatz des Treibers ({driver_set}) weicht von der Konfiguration ({lever_set_id}) ab – "
+            f"Hebelsatz des Treibers ({driver.lever_set_id}) weicht von der Konfiguration ({lever_set_id}) ab – "
             f"{dokument_config.RECONFIGURE_HINT}"
         )
 

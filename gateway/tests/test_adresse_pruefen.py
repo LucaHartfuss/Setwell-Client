@@ -47,5 +47,7 @@ def test_die_treiberpruefung_prueft_nur_den_parameter_adresse(tmp_path):
     # Eine zulaessige Adresse besteht die Adresspruefung; was der Treiber mit dem Parameter tut, entscheidet er selbst
     # (die Simulation ignoriert ihn). Ohne den Parameter wird nichts an der Adresse geprueft.
     paths = Paths(tmp_path)
-    assert config.treiber_pruefen(paths, {"treiber": {"id": "simulation", "parameter": {"adresse": "192.168.1.10"}}}) is None
-    assert config.treiber_pruefen(paths, {"treiber": {"id": "simulation", "parameter": {}}}) is None
+    hebelsatz = "viessmann_vicare"  # die Simulation ohne `lever_set` nimmt diesen
+    assert config.treiber_pruefen(paths, {"treiber": {"id": "simulation", "parameter": {"adresse": "192.168.1.10"}},
+                                          "hebelsatz": hebelsatz}) is None
+    assert config.treiber_pruefen(paths, {"treiber": {"id": "simulation", "parameter": {}}, "hebelsatz": hebelsatz}) is None
