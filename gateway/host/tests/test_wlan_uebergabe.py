@@ -21,6 +21,7 @@ from smartheat_host.wlan_uebergabe import (
     UebergabeFehler,
     UebergabeServer,
     passwort_pruefen,
+    ssid_abgleichen,
     ssid_pruefen,
 )
 
@@ -132,6 +133,44 @@ def test_passwort_pruefen(passwort, ok):
 def test_passwort_muss_text_sein():
     assert passwort_pruefen(None) == "passwort_ungueltig"
     assert passwort_pruefen(12345678) == "passwort_ungueltig"
+
+
+# --- Abgleich der getippten SSID mit dem Scan ---
+
+
+@pytest.mark.parametrize("eingabe,scan,erwartet", [
+    ("Heimnetz", ["Heimnetz", "Anderes"], "Heimnetz"),  # exakt
+    ("  Heimnetz ", ["Heimnetz"], "Heimnetz"),  # Randleerzeichen
+    ("heimnetz", ["Heimnetz"], "Heimnetz"),  # Gross-/Kleinschreibung
+    ("Lucas iPhone", ["Lucas’ iPhone", "Lucas iPhone"], "Lucas iPhone"),  # exakter Treffer bleibt (andere Schluessel)
+    ("Lucas' iPhone", ["Lucas’ iPhone"], "Lucas’ iPhone"),  # typografischer Apostroph im Scan
+    ("Lucas’ iPhone", ["Lucas' iPhone"], "Lucas' iPhone"),  # Autokorrektur beim Tippen
+    ("“Cafe”-Netz", ['"Cafe"-Netz'], '"Cafe"-Netz'),  # typografische Anfuehrungszeichen
+    ("Netz–Gast", ["Netz-Gast"], "Netz-Gast"),  # Halbgeviertstrich
+    ("Café", ["Café"], "Café"),  # Unicode-Normalisierung
+    ("Heimnetz", ["HEIMNETZ", "heimnetz"], "Heimnetz"),  # mehrdeutig: unveraendert
+    ("Versteckt", ["Heimnetz", "Anderes"], "Versteckt"),  # kein Treffer: verstecktes Netz bleibt moeglich
+    ("Heimnetz", [], "Heimnetz"),  # leerer Scan
+])
+def test_ssid_abgleichen(eingabe, scan, erwartet):
+    assert ssid_abgleichen(eingabe, scan) == erwartet
+
+
+def test_speichern_nimmt_den_namen_aus_dem_scan(uebergabe, funk):
+    funk.netze = ["Lucas’ iPhone", "Zwei"]
+    anfrage(uebergabe, art="scan")
+    assert anfrage(uebergabe, art="speichern", ssid=" lucas' iphone ", passwort=PASSWORT)["ok"] is True
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert funk.aufrufe[-1] == ("verbinden", "Lucas’ iPhone", PASSWORT)
+
+
+def test_speichern_laesst_ein_unbekanntes_netz_unveraendert(uebergabe, funk):
+    anfrage(uebergabe, art="scan")
+    anfrage(uebergabe, art="speichern", ssid="Versteckt ", passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert funk.aufrufe[-1] == ("verbinden", "Versteckt ", PASSWORT)
 
 
 # --- Protokoll ohne Socket ---
