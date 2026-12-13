@@ -110,3 +110,13 @@ def test_der_hebelsatz_name_allein_schaltet_die_lesepflicht_nicht(data_dir, cloc
     assert simulation.has("room_setpoint")
     refs = build_manifest(simulation).refs
     assert set(REQUIRED_ROLES_BY_LEVER_SET["weishaupt_wwp_basis"]) <= set(refs)
+
+
+def test_der_hebelsatz_name_allein_erleichtert_die_pflicht_nicht_auch_ohne_bedienrolle(data_dir, clock):
+    """Die Simulation unter weishaupt_wwp_basis hat Hebel: fehlt ihr eine Bedienrolle (mode_select), scheitert das
+    Manifest, obwohl der Hebelsatz-Name derselbe wie beim Nur-Lese-Treiber ist."""
+    simulation = registry.create("simulation", {"lever_set": "weishaupt_wwp_basis"}, Paths(data_dir), clock=clock,
+                                 writer=True, description=BINDINGS["weishaupt_wwp_basis"])
+    signale = {rolle: ref for rolle, ref in simulation.signals().items() if rolle != "mode_select"}
+    with pytest.raises(ManifestError, match="mode_select"):
+        build_manifest(_Attrappe(simulation, True, signale))

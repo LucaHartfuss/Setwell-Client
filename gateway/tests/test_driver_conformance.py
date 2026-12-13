@@ -99,6 +99,16 @@ def test_a_read_only_driver_covers_the_read_roles_and_has_no_lever(driver):
     assert not any(driver.has(hebel) for hebel in driver.description.lever_set.levers)
 
 
+@pytest.mark.parametrize("driver", [fall for fall in CASES if fall[0] in NUR_LESEN], indirect=True)
+def test_a_read_only_driver_never_writes(driver):
+    hebel = next(iter(driver.description.lever_set.levers))
+    for aufruf in (lambda: driver.write(hebel, 1.0), lambda: driver.write_group({hebel: 1.0}), driver.prepare,
+                   lambda: driver.restore_aux({"x": 1.0})):
+        with pytest.raises(RuntimeError):
+            aufruf()
+    assert driver.needs_preparation() is False and driver.read_aux() == {}
+
+
 @pytest.mark.parametrize("driver", CASES, indirect=True)
 def test_erkennung_follows_the_contract(driver):
     daten = driver.erkennung()
