@@ -64,12 +64,7 @@ _VERTRAG_GEPINNT_ABO_LAUFZEIT =(wire.ABO, tuple(dokument_config.ABO))  # Schlues
 PINS = {name: wert for name, wert in sorted(globals().items()) if name.startswith("_VERTRAG_GEPINNT_")}
 
 
-_WARTET_AUF_FREIGABE = pytest.mark.xfail(
-    strict=True, reason="wartet auf Regel-4-Freigabe config_check.py WEG_DES_TREIBERS (Task 4)")
-
-
-@pytest.mark.parametrize("name", [pytest.param(n, marks=_WARTET_AUF_FREIGABE)
-                                  if n == "_VERTRAG_GEPINNT_WEG_DES_TREIBERS" else n for n in PINS])
+@pytest.mark.parametrize("name", list(PINS))
 def test_die_kopie_im_kern_gleicht_dem_vertrag(name):
     vertrag, kopie = PINS[name]
     assert kopie == (frozenset(vertrag) if isinstance(kopie, frozenset) else vertrag), name
