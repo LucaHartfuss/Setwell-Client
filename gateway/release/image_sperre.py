@@ -5,7 +5,14 @@ Dockerfile und darf nie signiert werden).
 Gelesen wird die Datei `betriebsart.py` aus den Schichten jedes Images im Archiv (Index, Manifeste, Schichten als tar oder
 tar+gzip, in Reihenfolge; Loesch-Markierungen beachtet; Herkunftsnachweise von buildx und Manifeste ohne Schichten uebersprungen).
 Das Literal wird nicht ausgefuehrt, sondern per `ast` gelesen: genau eine Zuweisung `GESPERRT = True` auf Modulebene,
-kein weiterer Schreibzugriff auf den Namen, kein Import unter diesem Namen. Alles andere ist abgelehnt."""
+kein weiterer Schreibzugriff auf den Namen, kein Import unter diesem Namen. Alles andere ist abgelehnt.
+
+Ueber die Betriebsart hinaus gilt fuer den ganzen Baum `app/` des fertigen Images (nach den Schichten und ihren
+Loesch-Markierungen): kein anderes Python-Modul schreibt den Namen (Zuweisung, `global`, Attributzuweisung, Zeichenkette
+`"GESPERRT"` etwa fuer `setattr`, Import unter diesem Namen) und jedes Modul ist lesbar; mitgelieferte `.pyc`/`.pyo` sind
+abgelehnt, weil sie das gelesene Literal umgehen koennten. Der Wert wird nie durch Import oder Ausfuehren des Images geprueft:
+das Gate fuehrte sonst fremden Code aus. Dynamische Umgehungen, die nur zur Laufzeit entstehen, erkennt eine statische Pruefung
+nicht; dafuer gelten Review und die Bau-Argument-Regel im Dockerfile."""
 import ast
 import gzip
 import io
@@ -15,6 +22,8 @@ from pathlib import Path
 
 BETRIEBSART = "app/src/smartheat_gateway/betriebsart.py"
 NAME = "GESPERRT"
+BAUM = "app/"
+BYTECODE = (".pyc", ".pyo")
 
 
 class SperreFehlt(Exception):
@@ -62,8 +71,13 @@ def _schicht_tar(daten: bytes) -> tarfile.TarFile:
     return tarfile.open(fileobj=io.BytesIO(daten), mode="r:")
 
 
-def _betriebsart_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> bytes | None:
-    inhalt: bytes | None = None
+def _relevant(name: str) -> bool:
+    return name.startswith(BAUM) and name.endswith((".py", *BYTECODE))
+
+
+def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, bytes]:
+    """Python-Dateien und Bytecode unter `app/` des fertigen Images (Pfad -> Inhalt; Bytecode ohne Inhalt)."""
+    stand: dict[str, bytes] = {}
     for digest in schichten:
         with _schicht_tar(_blob(archiv, digest)) as schicht:
             eigene: dict[str, bytes] = {}
@@ -75,14 +89,32 @@ def _betriebsart_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> byte
                 elif datei.startswith(".wh."):
                     ziel = f"{ordner}/{datei[4:]}" if ordner else datei[4:]
                 else:
-                    if name == BETRIEBSART and eintrag.isfile():
+                    if _relevant(name) and eintrag.isfile():
                         gelesen = schicht.extractfile(eintrag)
-                        eigene[name] = gelesen.read() if gelesen else b""
+                        eigene[name] = b"" if name.endswith(BYTECODE) else (gelesen.read() if gelesen else b"")
                     continue
-                if BETRIEBSART.startswith(ziel + "/") or ziel == BETRIEBSART:
-                    inhalt = None
-            inhalt = eigene.get(BETRIEBSART, inhalt)
-    return inhalt
+                for pfad in [p for p in stand if p == ziel or p.startswith(ziel + "/")]:
+                    del stand[pfad]
+            stand.update(eigene)
+    return stand
+
+
+def _schreibt_sperre(quelle: bytes) -> bool:
+    """Ein fremdes Modul beschreibt den Namen oder ist nicht lesbar (nicht lesbar zaehlt als Verstoss)."""
+    try:
+        baum = ast.parse(quelle)
+    except (SyntaxError, ValueError):
+        return True
+    for k in ast.walk(baum):
+        if isinstance(k, ast.Name | ast.Attribute) and not isinstance(k.ctx, ast.Load) and NAME in (getattr(k, "id", None), getattr(k, "attr", None)):
+            return True
+        if isinstance(k, ast.Constant) and k.value == NAME:
+            return True
+        if isinstance(k, ast.alias) and k.asname == NAME:
+            return True
+        if isinstance(k, ast.Global | ast.Nonlocal) and NAME in k.names:
+            return True
+    return False
 
 
 def _ist_gesperrt(quelle: bytes) -> bool:
@@ -110,7 +142,14 @@ def pruefe_sperre(archiv: Path) -> None:
             if not bilder:
                 raise SperreFehlt("das Image-Archiv enthaelt kein Image")
             for schichten in bilder:
-                quelle = _betriebsart_im_image(tar, schichten)
+                baum = _baum_im_image(tar, schichten)
+                bytecode = sorted(p for p in baum if p.endswith(BYTECODE))
+                if bytecode:
+                    raise SperreFehlt(f"das Image liefert Bytecode unter {BAUM} mit (pyc/pyo): {bytecode[0]}")
+                fremde = sorted(p for p, q in baum.items() if p != BETRIEBSART and _schreibt_sperre(q))
+                if fremde:
+                    raise SperreFehlt(f"{fremde[0]} schreibt `{NAME}` oder ist nicht lesbar: die Sperre ist nicht belastbar")
+                quelle = baum.get(BETRIEBSART)
                 if quelle is None:
                     raise SperreFehlt(f"das Image enthaelt {BETRIEBSART} nicht: die Sperre ist nicht nachweisbar")
                 if not _ist_gesperrt(quelle):
