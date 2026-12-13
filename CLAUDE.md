@@ -7,18 +7,9 @@ released sind. Die Sicherheitsregeln aus `../CLAUDE.md` gelten unverändert.
 
 ## Struktur und Module
 
-Dateien, Schnittstellen, Daten, Invarianten (Regel 4, Boost, Notbetrieb) und Tests je Modul stehen in der Modul-Doku des
-Dev-Roots, nicht hier:
-
-- Modulkarte, Verträge V1–V5, Paketgrenzen („Abhängigkeiten im Geräte-Repo“): `../docs/module/README.md`
-- Client-Kern (`heizungsbruecke/src/smartheat_{core,runtime,device}`, hostfrei; lokale Sicherheit in
-  `smartheat_core/safety.py`, `pipeline.py` ist die einzige Stelle, die Hebel schreibt; Grenztests unter „Tests“):
-  `../docs/module/client-kern.md`
-- Gateway-Host (`gateway/`, kein Add-on): `../docs/module/gateway-host.md`
-- HA-Host (`heizungsbruecke/src/heizungsbruecke/`, Discovery, Bindings) und Integration als Oberfläche:
-  `../docs/module/ha-host.md`
-- Überblick, Datenflüsse, Deployment: `../docs/architecture.md`; Branches, Releases, Versionen, CI, Pins:
-  `../docs/ci-cd-runbook.md`
+Dateien, Schnittstellen, Daten, Invarianten (Regel 4, Boost, Notbetrieb) und Tests je Modul stehen im Dev-Root, nicht
+hier: Einstieg `../docs/module/README.md`, Detail je Modul `../docs/module/<modul>.md`, für dieses Repo vor allem
+`client-kern.md`, `gateway-host.md` und `ha-host.md`; Überblick und Deployment: `../docs/architecture.md`.
 
 ## Prüfen
 
@@ -50,8 +41,9 @@ Profile über `HYPOTHESIS_PROFILE`, `--full` setzt `voll`; `pyproject.toml`: `py
 `cd gateway && pip install -e ".[dev]" && pytest` (`pythonpath = ["src", "../heizungsbruecke/src",
 "../heizungsbruecke/testhilfen"]`); `gateway/host` und `gateway/release` setzen eigene Pfade in ihrer `pyproject.toml`.
 
-Releases (Tag-Muster, signierte Tags, Probelauf, Freigabe): `../docs/ci-cd-runbook.md` §4 und §13. Ein Push nach `main`
-ist ein Release an alle Kunden-Pis, deren Supervisor den Default-Branch verfolgt.
+Releases (Tag-Muster, signierte Tags, Probelauf, Freigabe): `../docs/ci-cd-runbook.md` §4 und §13; `main` nur per
+Release-Workflow (Regel 2 der Wurzel). Ein Push dorthin erreicht alle Kunden-Pis, deren Supervisor den Default-Branch
+verfolgt.
 
 ## Regeln und Fallen
 

@@ -2,6 +2,25 @@
 
 ## Unveröffentlicht
 
+- Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
+  Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
+- Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund
+  (nur feste Codes, kein Netzname, kein Passwort) und legt sie für die Diagnose ab.
+- Der WLAN-Dienst schreibt neue Journalzeilen: beim Start des Dienstes, bei jedem Anstoß (Neustart von iwd) und bei jeder
+  Hotspot-Öffnung samt Grund (nur feste Codes, kein Netzname, kein Passwort).
+- Der Hoststatus nennt den Grund eines DNS-Fehlers (Frist, Auflösung, sonstiger Fehler, kein Host) und legt LED-Muster,
+  Zigbee-Stick und Netzweg (Kabel oder WLAN) für die Diagnose ab.
+- Das Gateway holt sich nach einem Fehlstart der Ablage oder des Werks selbst wieder: beide Dienste versuchen es alle
+  10 s neu, statt bis zum nächsten Neustart auszubleiben.
+- Der Hoststatus bleibt nicht mehr stehen, wenn die Namensauflösung hängt (er wartet höchstens 5 s darauf, „DNS“ gilt dann
+  als nicht erreichbar) oder die Statusdatei nicht geschrieben werden kann (Warnung im Log, nächster Versuch nach 60 s).
+- Gibt Docker nach mehreren Fehlstarts auf, versucht das Gateway nach der Heilung noch bis zu dreimal je Start, es wieder
+  zu starten, statt bis zum nächsten Neustart auszubleiben.
+- Der Hoststatus meldet, ob die Firewall des Geräts erfolgreich geladen hat (wahr, falsch oder unbekannt; ob die
+  Regeln im Einzelnen greifen, prüft er nicht); die Angabe steht nur in der Statusdatei, die Diagnoseseite zeigt sie noch nicht.
+- Bricht im WLAN-Dienst ein Takt ab, steht im Log nun auch der Ort des Fehlers (Stack ohne Meldungstext, damit kein
+  Netzname oder Passwort ins Log gelangt).
+
 - Viessmann-Anmeldung: Das Gateway bindet die gespeicherte Anmeldung lokal an die Anlage und ersetzt sie nur durch ein Konto,
   das diese Anlage sieht (bei noch ungebundener alter Anmeldung müssen das bisherige und das neue Konto die Anlage der
   lokal gespeicherten Konfiguration sehen); sonst meldet es `fremdes_konto` und die Anmeldung bleibt unverändert. Lehnt die API
@@ -37,8 +56,17 @@
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
   braucht (Gesamtfrist ab Beginn; das Schließen des Hotspots zählt mit, wird aber nicht gekürzt); danach gilt „Netz nicht
   gefunden“, die Altprofile kommen zurück.
+- Die Frische-Warnung des Updaters (Manifest läuft bald ab oder lange kein neues Angebot) erreicht die Kunden: die
+  Laufzeit liest `updates_veraltet.json` im Takt der Software-Brücke und meldet die orange Meldung nur an den Server
+  (Portal), nicht auf der lokalen Seite; Stufe und Text kommen aus dem Katalog, eine fremde oder kaputte Datei zeigt nichts.
+- Die Fähigkeit `programm` meldet das Gateway nur mit bekanntem Soll-Thermostat (nicht mehr ohne Kreise), und eine
+  geänderte Fähigkeit (etwa durch eine neue Konfiguration) geht binnen einer Minute in einem neuen hello zum Server.
 - Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
+- Hotspot-Seite: Bleibt eine WLAN-Verbindung ohne verwertbare Antwort des Funks aus (typisch bei falschem Passwort, wenn
+  der Router mehrere Zugangspunkte hat), nennt der Text das Passwort als mögliche Ursache statt nur „Funk hat nicht reagiert“.
+- Auch die lokalen Meldungen des Geräts (Präfix „Setwell-Gateway“, Hinweis zur erneuerten Anmeldung im „Setwell-Portal“)
+  tragen den Namen Setwell statt „SmartHeat“.
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
 

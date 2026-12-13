@@ -16,3 +16,9 @@ mkdir -p "$NET.d"
 printf '%s\n' '# SmartHeat-Gateway: MAC als DHCPv4-Client-ID (gateway/image/eth_dhcp.sh)' '[DHCPv4]' \
   'ClientIdentifier=mac' >"$NET.d/10-smartheat-client-id.conf"
 echo "DHCPv4 auf eth0 mit der MAC als Client-ID"
+# Kabel vor WLAN: sind beide verbunden, gilt die Standardroute mit der kleineren Metrik. iwd setzt sie auf
+# RoutePriorityOffset (Standard 300, /etc/iwd/main.conf bleibt dabei), networkd auf DHCPv4-Routen 1024 (systemd.network,
+# [DHCPv4] RouteMetric=): ohne Eingriff gewaenne das WLAN. 100 liegt unter dem Wert von iwd.
+printf '%s\n' '# SmartHeat-Gateway: Kabel vor WLAN, kleinere Routenmetrik als iwd (gateway/image/eth_dhcp.sh)' '[DHCPv4]' \
+  'RouteMetric=100' >"$NET.d/20-smartheat-route-metric.conf"
+echo "Routenmetrik 100 auf eth0 (iwd: 300)"

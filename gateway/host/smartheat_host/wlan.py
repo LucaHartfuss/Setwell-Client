@@ -97,6 +97,9 @@ class Entscheidung:
     grund: str  # lesbar, ohne SSID, MAC und Passwort
     profil_ersetzen: bool = False  # nur beim Erfolg eines Versuchs
     verbindungsfehler: str | None = None  # VERSUCH_PASSWORT_FALSCH oder VERSUCH_NETZ_FEHLT, solange er gilt
+    #: Code der Diagnose, nur bei `funk == FUNK_HOTSPOT`: passwort_falsch, netz_fehlt (Fehlschlag oder Fenster mit
+    #: gespeichertem WLAN), kein_profil (Fenster ohne Profil nach der Uebernahme), einrichtung (ohne Profil, nicht uebernommen)
+    hotspot_grund: str | None = None
 
 
 def _phase(zustand: Zustand, eingabe: Eingabe) -> str:
@@ -148,8 +151,8 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return zustand, Entscheidung(FUNK_CLIENT if client else FUNK_NICHTS, grund,
                                      profil_ersetzen=eingabe.versuch == VERSUCH_ERFOLG, verbindungsfehler=fehler)
 
-    def hotspot(grund: str) -> tuple[Zustand, Entscheidung]:
-        return zustand, Entscheidung(FUNK_HOTSPOT, grund, verbindungsfehler=fehler)
+    def hotspot(grund: str, code: str) -> tuple[Zustand, Entscheidung]:
+        return zustand, Entscheidung(FUNK_HOTSPOT, grund, verbindungsfehler=fehler, hotspot_grund=code)
 
     if eingabe.kabel_adresse:
         return ohne_hotspot("Kabel hat Vorrang, der Hotspot bleibt zu")
@@ -165,11 +168,15 @@ def schritt(zustand: Zustand, eingabe: Eingabe) -> tuple[Zustand, Entscheidung]:
         return ohne_hotspot("Laufzeit fehlt: kein Hotspot")
     if zustand.fehlschlag_bis is not None and t < zustand.fehlschlag_bis and not netz:  # mit Netz: nichts mehr zu oeffnen
         return hotspot(f"Verbindung fehlgeschlagen: {_FEHLSCHLAEGE[fehler]}; Hotspot offen" if fehler in _FEHLSCHLAEGE
-                       else "Verbindung fehlgeschlagen; Hotspot offen")
+                       else "Verbindung fehlgeschlagen; Hotspot offen", fehler if fehler in _FEHLSCHLAEGE else "unbekannt")
     if netz:
         return ohne_hotspot("Netz vorhanden")
     if phase == "fenster":
-        return hotspot("Kein Netz: Hotspot offen")
+        if eingabe.profil_gespeichert:
+            code = VERSUCH_NETZ_FEHLT
+        else:
+            code = "kein_profil" if eingabe.uebernommen else "einrichtung"
+        return hotspot("Kein Netz: Hotspot offen", code)
     if phase == "suche":
         return ohne_hotspot("Kein Netz: Suche nach dem WLAN, Hotspot zu", suche=True)
     return ohne_hotspot("Kein Netz: wartet auf das Fenster des Hotspots")
@@ -193,36 +200,20 @@ def uebernommen_lesen(pfad: Path, jetzt: Callable[[], float] = time.time) -> boo
     """`uebernommen` aus agent_state.json. Nur ein echtes `false` heisst nicht uebernommen; fehlendes Feld, fehlende, kaputte,
     zu grosse oder aelter als 5 min alte Datei (Wanduhr `jetzt`) gelten als uebernommen: im Zweifel kein Fenster nach den ersten
     30 Minuten."""
-    try:
-        daten, info = lesen.read_stat(pfad)
-        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
-            return True
-        return lesen.parse_json(daten).get("uebernommen") is not False
-    except (OSError, ValueError, AttributeError):
-        return True
+    inhalt = lesen.frisch_json(pfad, jetzt(), STAND_ALTER_MAX_S)  # auch ein Stempel in der Zukunft ist Zweifel
+    return not isinstance(inhalt, dict) or inhalt.get("uebernommen") is not False
 
 
 def uebernommen_ausdruecklich(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
     """Nur ein echtes `true` in `uebernommen` einer frischen, lesbaren agent_state.json gilt als uebernommen; jeder Zweifel
     (fehlendes Feld, kaputte, grosse oder alte Datei) ist `False`. Gegenstueck zu `uebernommen_lesen`: das Zaehlen eines
     WLAN-Wechsels (Meldung an den Server) darf nie aus einem Zweifel entstehen."""
-    try:
-        daten, info = lesen.read_stat(pfad)
-        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
-            return False
-        return lesen.parse_json(daten).get("uebernommen") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    inhalt = lesen.frisch_json(pfad, jetzt(), STAND_ALTER_MAX_S)  # auch ein Stempel in der Zukunft ist Zweifel
+    return isinstance(inhalt, dict) and inhalt.get("uebernommen") is True
 
 
 def laufzeit_lebt(pfad: Path, jetzt: Callable[[], float] = time.time) -> bool:
     """Lebt die Laufzeit? Nur eine frische (hoechstens 5 min nach `st_mtime`, Wanduhr `jetzt`), lesbare agent_state.json mit
     einem JSON-Objekt gilt als lebend; jeder Zweifel (fehlende, kaputte, grosse, alte Datei, kein Objekt) ist `False`: ohne
     Laufzeit bleibt der Hotspot zu."""
-    try:
-        daten, info = lesen.read_stat(pfad)
-        if not 0 <= jetzt() - info.st_mtime <= STAND_ALTER_MAX_S:  # auch ein Stempel in der Zukunft ist Zweifel
-            return False
-        return isinstance(lesen.parse_json(daten), dict)
-    except (OSError, ValueError, AttributeError):
-        return False
+    return isinstance(lesen.frisch_json(pfad, jetzt(), STAND_ALTER_MAX_S), dict)  # Stempel in der Zukunft ist Zweifel

@@ -1,0 +1,29 @@
+[Unit]
+Description=SmartHeat-Gateway: Merker des geordneten Herunterfahrens ablegen (Startgrund beim naechsten Start)
+# Tut beim Start nichts (ExecStart=/usr/bin/true) und laeuft bis zum Herunterfahren; dann legt ExecStop host/herunterfahren mit
+# der Kennung dieses Boots ab, die der naechste Start auswertet (smartheat_host.startgrund). Systemd stoppt sie vor der Ablage und
+# vor dem Aushaengen von @ROOT@ (umgekehrte Reihenfolge des Starts). Ein Stromschnitt laesst sie nicht laufen: kein Merker, also
+# nie "geordnet". Nur Beobachtung: ein Scheitern haelt weder das Herunterfahren noch einen Start auf; der Updater wartet nicht
+# auf sie.
+After=smartheat-ablage.service
+Wants=smartheat-ablage.service
+RequiresMountsFor=@ROOT@
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PYTHONPATH=/opt/smartheat/host
+EnvironmentFile=/opt/smartheat/gateway.env
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/python3 -m smartheat_host.startgrund herunterfahren
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ReadWritePaths=@ROOT@/host
+
+[Install]
+WantedBy=multi-user.target
