@@ -59,6 +59,7 @@ def migrationssicherungen(ordner: Path) -> list[Path]:
     lesbar ist."""
     if not ordner.is_dir():
         return []
+    # `startswith(...)` schuetzt die Rastungssicherung auch dann, wenn das Muster oder der Suffix sich einmal aendert.
     return sorted(pfad for pfad in ordner.iterdir()
                   if _MIGRATIONSSICHERUNG.fullmatch(pfad.name) and not pfad.name.startswith(RASTUNG_DATEI + ".pre")
                   and (pfad.is_symlink() or not pfad.is_dir()))
