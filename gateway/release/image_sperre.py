@@ -81,6 +81,7 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
     for digest in schichten:
         with _schicht_tar(_blob(archiv, digest)) as schicht:
             eigene: dict[str, bytes] = {}
+            ersetzt: list[str] = []
             for eintrag in schicht:
                 name = _bereinigt(eintrag.name)
                 ordner, _, datei = name.rpartition("/")
@@ -89,11 +90,21 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                 elif datei.startswith(".wh."):
                     ziel = f"{ordner}/{datei[4:]}" if ordner else datei[4:]
                 else:
-                    if _relevant(name) and eintrag.isfile():
-                        gelesen = schicht.extractfile(eintrag)
-                        eigene[name] = b"" if name.endswith(BYTECODE) else (gelesen.read() if gelesen else b"")
+                    if name == BAUM.rstrip("/") or name.startswith(BAUM):
+                        if eintrag.issym() or eintrag.islnk() or not (eintrag.isfile() or eintrag.isdir()):
+                            raise SperreFehlt(f"Link oder Sondereintrag unter {BAUM}: {name}: der gelesene Stand waere nicht der des Images")
+                        if eintrag.isdir():
+                            stand.pop(name, None)  # ein Ordner ersetzt eine Datei gleichen Namens, Inhalt darunter bleibt
+                        else:
+                            ersetzt.append(name)  # eine Datei ersetzt Ordner und Datei gleichen Namens samt Inhalt
+                            if _relevant(name):
+                                gelesen = schicht.extractfile(eintrag)
+                                eigene[name] = b"" if name.endswith(BYTECODE) else (gelesen.read() if gelesen else b"")
                     continue
                 for pfad in [p for p in stand if p == ziel or p.startswith(ziel + "/")]:
+                    del stand[pfad]
+            for name in ersetzt:
+                for pfad in [p for p in stand if p.startswith(name + "/")]:
                     del stand[pfad]
             stand.update(eigene)
     return stand

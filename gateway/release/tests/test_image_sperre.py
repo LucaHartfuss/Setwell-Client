@@ -1,10 +1,12 @@
 """Das Gate liest die Betriebsart aus den Schichten des fertigen Images (nicht aus dem Quellbaum), das Test-Image ohne
 Sperre entsteht nur per Bau-Argument im Dockerfile, und keine Compose-Datei kann die Sperre schalten."""
 import ast
+import io
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -136,6 +138,64 @@ def test_ein_fremdes_modul_in_einer_geloeschten_schicht_stoert_nicht(tmp_path):
 def test_ein_fremdes_modul_das_nur_liest_stoert_nicht(tmp_path):
     lesen = b"from smartheat_gateway.betriebsart import GESPERRT as gesperrt\nprint(gesperrt)\n"
     pruefe_sperre(_mit_zusatz(tmp_path, {FREMDES_MODUL: lesen}))
+
+
+# --- Nicht regulaere Eintraege spaeterer Schichten -------------------------------------------------------------------------
+def _schicht_mit(eintraege: list[tuple[str, str, bytes | str]]) -> bytes:
+    """Schicht aus (Art, Name, Inhalt bzw. Ziel): Art `datei`, `ordner`, `symlink`, `hardlink`."""
+    puffer = io.BytesIO()
+    with tarfile.open(fileobj=puffer, mode="w") as tar:
+        for art, name, inhalt in eintraege:
+            info = tarfile.TarInfo(name)
+            if art == "datei":
+                info.size = len(inhalt)
+                tar.addfile(info, io.BytesIO(inhalt))
+                continue
+            info.type = {"ordner": tarfile.DIRTYPE, "symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE}[art]
+            if art != "ordner":
+                info.linkname = str(inhalt)
+            tar.addfile(info)
+    return puffer.getvalue()
+
+
+def _unten() -> bytes:
+    return _schicht_mit([("datei", BETRIEBSART, betriebsart_quelle(True))])
+
+
+@pytest.mark.parametrize("art", ["symlink", "hardlink"])
+def test_ein_link_in_einer_spaeteren_schicht_an_der_betriebsart_wird_abgelehnt(tmp_path, art):
+    oben = _schicht_mit([(art, BETRIEBSART, "app/src/smartheat_gateway/andere.py")])
+    with pytest.raises(SperreFehlt, match="Link"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_ein_link_auf_einen_ordner_unter_app_wird_abgelehnt(tmp_path):
+    oben = _schicht_mit([("symlink", "app/src/smartheat_gateway", "/fremd")])
+    with pytest.raises(SperreFehlt, match="Link"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_ein_ordner_an_der_stelle_der_betriebsart_ersetzt_die_datei(tmp_path):
+    oben = _schicht_mit([("ordner", BETRIEBSART, b"")])
+    with pytest.raises(SperreFehlt, match="nicht nachweisbar"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_eine_datei_an_der_stelle_eines_ordners_entfernt_dessen_inhalt(tmp_path):
+    unten = _schicht_mit([("datei", BETRIEBSART, betriebsart_quelle(True)),
+                          ("datei", "app/src/paket/x.py", b"GESPERRT = False\n")])
+    oben = _schicht_mit([("datei", "app/src/paket", b"kein python")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[unten, oben]))
+
+
+def test_ein_ordnereintrag_einer_spaeteren_schicht_laesst_den_inhalt_bestehen(tmp_path):
+    oben = _schicht_mit([("ordner", "app/src/smartheat_gateway/", b"")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_ein_link_ausserhalb_von_app_stoert_nicht(tmp_path):
+    oben = _schicht_mit([("symlink", "usr/bin/python", "python3.12")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
 
 
 def test_der_echte_quellbaum_besteht_das_gate(tmp_path):
