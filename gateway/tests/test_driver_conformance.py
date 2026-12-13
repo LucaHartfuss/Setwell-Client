@@ -104,7 +104,7 @@ def test_a_read_only_driver_never_writes(driver):
     hebel = next(iter(driver.description.lever_set.levers))
     for aufruf in (lambda: driver.write(hebel, 1.0), lambda: driver.write_group({hebel: 1.0}), driver.prepare,
                    lambda: driver.restore_aux({"x": 1.0})):
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="kann nur lesen"):
             aufruf()
     assert driver.needs_preparation() is False and driver.read_aux() == {}
 
