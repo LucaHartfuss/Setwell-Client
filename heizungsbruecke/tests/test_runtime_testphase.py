@@ -394,3 +394,40 @@ def test_die_testphase_beendet_die_soll_quelle_nicht_die_betriebsarten_laufen_we
     rt, _ = _stub(OHNE)
     assert testphase.pruefen(rt) is True
     assert rt.ereignisse == []
+
+
+@pytest.mark.parametrize("dokument_zuerst", [True, False], ids=["dokument_vor_antwort", "antwort_vor_dokument"])
+def test_wechsel_auf_testphase_mit_offenem_tick_schreibt_hoechstens_einmal_und_stellt_zurueck(env, dokument_zuerst):
+    """Der Server antwortet auf den offenen Tick ohne Versionsabgleich. Kommt das neue Konfigurationsdokument vor der
+    Antwort, wird die Antwort nur quittiert; kommt die Antwort davor, schreibt das Geraet sie hoechstens einmal, und
+    der naechste Check stellt die Ursprungswerte zurueck."""
+    bridge = _lauf_mit_serverwerten(env)
+    ursprung = _ursprung(bridge)
+    _advance(env, bridge, 20 * MINUTE)
+    _set_room_target(env, bridge, 20.0)  # offener Tick: Snapshot gesendet, Antwort steht aus
+    offen = _mqtt(env).snapshots[-1]["seq"]
+    vorher = len(env.ha.writes)
+
+    if dokument_zuerst:
+        _zustand(env, OHNE)
+        _answer(env, bridge, offen, curve=0.5, shift=19.0)
+        assert _hebel_schreibvorgaenge(env, vorher) == []
+        assert env.ha.states["number.curve_current"] == 0.95  # die Serverwerte sind nicht angekommen
+    else:
+        _answer(env, bridge, offen, curve=0.5, shift=19.0)
+        je_hebel = [entity for entity, _ in _hebel_schreibvorgaenge(env, vorher)]
+        assert len(je_hebel) == len(set(je_hebel))  # kein Hebel mehr als einmal
+        assert env.ha.states["number.curve_current"] == 0.5
+        _zustand(env, OHNE)
+
+    _check(env, bridge)
+    assert env.ha.states["number.curve_current"] == ursprung["curve"]
+    assert env.ha.states["number.shift_current"] == ursprung["room_setpoint"]
+    assert env.ha.states["number.heat_limit"] == ursprung["heat_limit"]
+    assert env.ha.states["number.min_flow"] == ursprung["min_flow"]
+    assert _ursprung(bridge) == ursprung
+
+    danach = len(env.ha.writes)
+    _advance(env, bridge, 30 * MINUTE)
+    _check(env, bridge)
+    assert env.ha.writes[danach:] == []  # in Ruhe: keine weitere Rueckstellung
