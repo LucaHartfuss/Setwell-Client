@@ -281,7 +281,7 @@ def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STAND
         f"<p>{html.escape(t['wlan.http_hinweis'])}</p>"
         f'<form method="post" action="/wlan" autocomplete="off">{_csrf_feld(csrf)}'
         f'<p><label>{html.escape(t["wlan.label.ssid"])} <input type="text" name="ssid" list="netze" required '
-        'maxlength="32" autocapitalize="none" spellcheck="false"></label>'
+        'maxlength="32" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></label>'
         f'<datalist id="netze">{optionen}</datalist></p>'
         f'<p><label>{html.escape(t["wlan.label.passwort"])} <input type="password" name="passwort" required '
         'maxlength="64" autocomplete="off"></label></p>'
