@@ -711,6 +711,7 @@ class LeverPipeline:
         force_prepared = switched and self._description.preparation_resets_setpoint
         written: list[str] = []
         done: set[str] = set()
+        gesperrt: list[str] = []
         for lever in self._description.lever_set.levers:
             if lever in done or lever not in values or not self._binding.has(lever):
                 continue
@@ -720,12 +721,17 @@ class LeverPipeline:
                 if name in group and name in values and self._binding.has(name)
             ]
             done.update(members)
+            if self._ursprung_gesperrt(lever):
+                gesperrt.append(lever)  # die uebrigen Hebel schreiben weiter, der Fehler folgt am Ende
+                continue
             if len(members) > 1:
                 self._write_group(members, values, exempt=exempt)
             else:
                 self._write_lever(lever, values[lever], force=force_prepared and lever == prepared_lever, exempt=exempt)
             written.extend(members)
         self._clear_deferred(written)
+        if gesperrt:
+            self._ursprung_sperre(gesperrt[0])
         return held
 
     def _ready_for_setpoint(self, lever: str) -> bool:
@@ -1082,10 +1088,15 @@ class LeverPipeline:
         gelesen sind, scheitert jedes Schreiben als normaler Schreibfehler (der Server wiederholt); `erledigt`
         ruft die Pipeline einmal, sobald sie vollstaendig sind.
 
-        Hat der Kern schon geschrieben (`hat_geschrieben`), sind die gemerkten Werte die richtigen und die Live-Werte
-        gelernte: dann wird nichts verworfen und `erledigt` sofort gerufen."""
+        Hat der Kern schon geschrieben (`hat_geschrieben`, etwa der Kaelteschutz unter der Sperre), sind die gemerkten
+        Werte die richtigen und die Live-Werte gelernte: dann wird nichts verworfen. Fehlt noch ein Ursprungswert
+        (ein nicht lesbarer Hebel blieb gesperrt, also ungeschrieben), gilt die Sperre je Hebel weiter und `erledigt`
+        folgt erst, wenn er gemerkt ist; sind alle da, wird `erledigt` sofort gerufen."""
         if self._store.state.hat_geschrieben:
-            erledigt()
+            self._ursprung_erledigt = erledigt
+            self._ursprung_seit = self._clock()
+            self._ursprung_gemeldet = False
+            self.capture_originals()
             return
         try:
             self._store.update(

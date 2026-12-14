@@ -452,9 +452,10 @@ class UnlesbarHa(Ha):
         return super().get_state(entity_id)
 
 
-def _neu_merken(make_store, clock, ha, safety=SAFETY, notify=None, backup=None, beschreibung=None):
+def _neu_merken(make_store, clock, ha, safety=SAFETY, notify=None, backup=None, beschreibung=None, aux_error=None):
     store = make_store(backup=backup)
     binding = AuxBinding(ha)
+    binding.aux_error = aux_error
     if beschreibung is not None:
         binding.description = beschreibung
     pipeline = LeverPipeline(store, binding, safety, clock=clock, notify=notify)
@@ -483,10 +484,56 @@ def test_an_unreadable_extra_lever_does_not_block_the_cold_protection(make_store
     assert erledigt == [], "der Marker faellt erst, wenn auch der unlesbare Hebel gemerkt ist"
 
 
+def test_a_restart_after_the_cold_protection_wrote_keeps_the_marker_until_every_original_is_taken(make_store, clock):
+    """Der Kaelteschutz hat unter der Sperre geschrieben (`hat_geschrieben`): der naechste Neustart verwirft nichts, laesst
+    den Marker aber nicht fallen, solange der nicht lesbare Hebel ohne gemerkten Ursprung ist (G-1)."""
+    nur_steigung = dataclasses.replace(SAFETY, comfort_boost={}, emergency_boost_levers=("curve",))
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, binding, erledigt = _neu_merken(make_store, clock, ha, safety=nur_steigung)
+    assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+    assert store.state.hat_geschrieben
+
+    neustart = LeverPipeline(store, binding, nur_steigung, clock=clock)  # derselbe Stand, der Marker steht noch
+    spaeter = []
+    neustart.ursprung_neu_merken(lambda: spaeter.append(True))
+    assert spaeter == [] and erledigt == []
+    assert store.state.originals == {"curve": 0.75, "room_setpoint": 20.0}, "nichts verworfen"
+    assert store.state.emergency_boost_active
+    store.update(emergency_boost_active=False)  # sonst stellte der laufende Boost den Serverwert nur zurueck
+    with pytest.raises(DeviceWriteError) as error:  # der unlesbare Hebel bleibt gesperrt
+        neustart.apply_server_values({"heat_limit": 17.0})
+    assert error.value.lever == "heat_limit"
+
+    ha.unlesbar.clear()
+    neustart.capture_originals()
+    assert spaeter == [True]
+    assert store.state.originals["heat_limit"] == 18.0
+
+
+def test_the_lock_stops_only_the_locked_lever_of_a_server_answer(make_store, clock):
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha)
+    with pytest.raises(DeviceWriteError) as error:
+        pipeline.apply_server_values({"curve": 1.0, "room_setpoint": 21.0, "heat_limit": 17.0})
+    assert error.value.lever == "heat_limit"
+    assert ha.states["number.hk"] == 1.0 and ha.states["number.normal"] == 21.0 and ha.states["number.swu"] == 18.0
+    assert erledigt == []
+
+
+def test_a_restart_after_a_write_with_all_originals_ends_the_marker_at_once(make_store, clock):
+    ha = Ha()
+    _, store, binding, _ = _neu_merken(make_store, clock, ha)
+    store.update(hat_geschrieben=True)
+    fertig = []
+    LeverPipeline(store, binding, SAFETY, clock=clock).ursprung_neu_merken(lambda: fertig.append(True))
+    assert fertig == [True]
+
+
 def test_the_lock_does_not_use_up_the_start_quota_of_the_cold_protection(make_store, clock):
     ha = Ha()
-    pipeline, store, binding, _ = _neu_merken(make_store, clock, ha)
-    binding.aux_error = RuntimeError("select nicht verfuegbar")  # room_setpoint bleibt gesperrt
+    pipeline, store, binding, erledigt = _neu_merken(
+        make_store, clock, ha, aux_error=RuntimeError("select nicht verfuegbar"))  # room_setpoint bleibt gesperrt
+    assert erledigt == []
     with pytest.raises(DeviceWriteError):
         pipeline.set_boosts(False, True, kaelteschutz=True)
     assert ha.writes == []

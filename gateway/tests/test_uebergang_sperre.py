@@ -154,45 +154,62 @@ def test_without_the_marker_the_originals_stay(world, monkeypatch):
     assert dict(_zustand(world).originals) == gemerkt
 
 
-def test_an_unreadable_plant_after_the_lock_ends_blocks_every_write_until_the_originals_are_taken(world, monkeypatch):
+def test_an_unreadable_lever_after_the_lock_ends_stays_blocked_until_its_original_is_taken(world, monkeypatch):
+    """Die Sperre gilt je Hebel: der nicht lesbare Hebel bleibt unberuehrt, die uebrigen schreiben; der Marker steht auch
+    nach einem Neustart, bis der Ursprungswert des Hebels gemerkt ist."""
     _stand_mit_sperre(world, monkeypatch)
     marker = world.paths.ursprung_marker(1)
     assert marker.exists(), "unter der Sperre wird der Uebergang vorgemerkt"
     _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
     heute = {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE}
-    anlage_vorher = (world.paths.sim_dir / "plant.json").read_bytes()
 
     with monkeypatch.context() as lesefehler:
         _anlage_unlesbar(lesefehler, hebel="level")  # ein Hebel nicht lesbar
         _ohne_sperre_starten(world, monkeypatch)
         _schreibversuch_scheitert(world)
-        assert (world.paths.sim_dir / "plant.json").read_bytes() == anlage_vorher, "nichts geschrieben"
+        anlage = _anlage_lesen(world)
+        assert (anlage["curve"], anlage["level"]) == (heute["curve"], heute["level"]), "die Schreibgruppe bleibt gesperrt"
+        assert anlage["room_setpoint"] != heute["room_setpoint"], "der uebrige Hebel schreibt"
         assert marker.exists()
-        assert not _zustand(world).hat_geschrieben
+        assert _zustand(world).hat_geschrieben
+        assert _zustand(world).originals.get("level") is None
 
-        world.start_runtime()  # Neustart bei weiter unlesbarer Anlage
+        world.start_runtime()  # Neustart bei weiter unlesbarer Anlage: Marker und Sperre bleiben
         world.connect()
         _schreibversuch_scheitert(world)
-        assert (world.paths.sim_dir / "plant.json").read_bytes() == anlage_vorher
+        assert _anlage_lesen(world)["level"] == heute["level"]
         assert marker.exists()
+        assert {lever: _zustand(world).originals.get(lever) for lever in ("curve", "room_setpoint")} == {
+            lever: heute[lever] for lever in ("curve", "room_setpoint")}, "gemerkte Ursprungswerte nicht verworfen"
+
+    # Die Anlage ist wieder lesbar: der Ursprung des Hebels wird gemerkt, erst dann faellt der Marker.
+    _runde(world)
+    zustand = _zustand(world)
+    assert zustand.originals.get("level") == heute["level"]
+    assert not marker.exists()
+    assert _anlage_lesen(world)["level"] != heute["level"]
+
+
+def test_unreadable_aux_values_block_only_the_prepared_lever_until_they_are_taken(world, monkeypatch):
+    _stand_mit_sperre(world, monkeypatch)
+    marker = world.paths.ursprung_marker(1)
+    _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
+    heute = {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE}
 
     with monkeypatch.context() as lesefehler:
         _anlage_unlesbar(lesefehler, aux=True)  # die Hebel lesbar, die Hilfswerte nicht
-        world.start_runtime()
-        world.connect()
+        _ohne_sperre_starten(world, monkeypatch)
         _schreibversuch_scheitert(world)
-        assert (world.paths.sim_dir / "plant.json").read_bytes() == anlage_vorher
+        assert _anlage_lesen(world)["room_setpoint"] == heute["room_setpoint"], "der prepared_lever bleibt gesperrt"
         assert marker.exists(), "der Marker faellt erst, wenn auch die Hilfswerte gemerkt sind"
-        assert {lever: _zustand(world).originals.get(lever) for lever in ORIGINALE} == heute
+        assert not _zustand(world).aux_originals
 
-    # Die Anlage ist wieder lesbar: Ursprungswerte neu (Hebel und Hilfswerte), erst dann faellt der Marker.
     _runde(world)
     zustand = _zustand(world)
-    assert {lever: zustand.originals.get(lever) for lever in ORIGINALE} == heute
     assert zustand.aux_originals
     assert not marker.exists()
-    assert zustand.hat_geschrieben, "danach schreibt der Kern"
-    assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} != heute
+    assert {lever: zustand.originals.get(lever) for lever in ORIGINALE} == heute
+    assert _anlage_lesen(world)["room_setpoint"] != heute["room_setpoint"]
 
 
 def test_after_the_transition_the_restore_goes_to_the_hand_values_not_the_old_ones(world, monkeypatch):
