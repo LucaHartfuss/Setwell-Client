@@ -1148,8 +1148,9 @@ class LeverPipeline:
             laeuft = state.boost_active or state.emergency_boost_active
             self._ursprung_unbekannt = frozenset(
                 lever for lever in self._description.restore_originals
-                if laeuft and self._binding.has(lever) and lever not in self._description.optional_restore
+                if self._binding.has(lever) and lever not in self._description.optional_restore
                 and state.originals.get(lever) is None and state.restore_point.get(lever) is not None
+                and (laeuft or self._steht_auf_gelerntem_wert(lever))
             )
             self._ursprung_erledigt = erledigt
             self._ursprung_seit = self._clock()
@@ -1169,6 +1170,18 @@ class LeverPipeline:
         self._ursprung_seit = self._clock()
         self._ursprung_gemeldet = False
         self.capture_originals()
+
+    def _steht_auf_gelerntem_wert(self, lever: str) -> bool:
+        """Ob die Anlage auf dem Wert des Wiederherstellungspunkts steht (das Boost-Ende schrieb ihn, der Marker blieb
+        offen): der Live-Wert ist dann ein gelernter, kein Ursprung. Nicht lesbar zaehlt als nein."""
+        try:
+            live = self._binding.read(lever)
+        except Exception:
+            return False
+        punkt = self._store.state.restore_point.get(lever)
+        if live is None or punkt is None or not ist_endliche_zahl(live):
+            return False
+        return abs(live - punkt) <= self._description.steps[lever] / 2
 
     def _ursprung_gesperrt(self, lever: str) -> bool:
         """Solange die Ursprungswerte neu zu merken sind, ist nur gesperrt, was ohne sie nicht zurueckzustellen waere:

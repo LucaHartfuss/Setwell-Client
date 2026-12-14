@@ -749,18 +749,21 @@ def test_the_aux_restore_checks_the_lock_of_the_lever_it_writes_not_of_the_first
     assert binding.restored, "die Hilfswerte wurden zurueckgestellt"
 
 
-def _neustart_im_kaelteschutz(make_store, clock, originals, aux_error=None, ha=None, laeuft=True):
+def _neustart_im_kaelteschutz(make_store, clock, originals, aux_error=None, ha=None, laeuft=True, live=None):
     """Der Kaelteschutz hat unter der Sperre geschrieben (Merker `hat_geschrieben`), die Anlage steht auf den Maximalwerten,
     der Wiederherstellungspunkt kennt alle drei Hebel; `originals` sind die schon gemerkten Ursprungswerte. Dann startet
-    der Prozess neu und der Marker wird neu gesetzt (`laeuft=False`: der Kaelteschutz ist schon beendet)."""
+    der Prozess neu und der Marker wird neu gesetzt (`laeuft=False`: der Kaelteschutz ist schon beendet, die Anlage steht
+    auf den gelernten Werten; `live` setzt einzelne Hebel davon abweichend)."""
     ha = Ha() if ha is None else ha
     erster, store, binding, _ = _neu_merken(make_store, clock, ha, aux_error=aux_error)
     store.update(
         originals=originals, restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0},
         emergency_boost_active=laeuft, hat_geschrieben=True,
     )
+    punkt = store.state.restore_point
     for lever, entity in (("curve", "number.hk"), ("room_setpoint", "number.normal"), ("heat_limit", "number.swu")):
-        ha.states[entity] = erster.range_of(lever)[1]
+        # laeuft: die Anlage steht auf dem Boost-Wert; sonst schrieb das Boost-Ende den gelernten Wert (den Punkt)
+        ha.states[entity] = erster.range_of(lever)[1] if laeuft else (live or {}).get(lever, punkt[lever])
     neustart = LeverPipeline(store, binding, SAFETY, clock=clock)
     erledigt = []
     neustart.ursprung_neu_merken(lambda: erledigt.append(True))
@@ -858,13 +861,30 @@ def test_a_restart_in_the_cold_protection_with_an_unknown_lever_completes_the_ma
     assert "heat_limit" not in store.state.originals
 
 
-def test_a_restart_after_the_cold_protection_ended_takes_the_live_value_as_the_original(make_store, clock):
-    """Ohne laufenden Boost ist der Live-Wert kein Boost-Wert: der Hebel gilt nicht als `Ursprung unbekannt`."""
+def test_a_restart_after_the_cold_protection_ended_never_takes_the_learned_value_as_the_original(make_store, clock):
+    """Das Boost-Ende hat den gelernten Wert geschrieben (der Punkt) und der Marker blieb offen: der Live-Wert ist ein
+    gelernter, kein Ursprung. Der Hebel gilt als `Ursprung unbekannt`, auch ohne laufenden Boost, und das Abmelden
+    meldet ihn, statt ihn still als Ursprung zu fuehren."""
     ha = Ha()
-    _, store, _, _ = _neustart_im_kaelteschutz(
+    neustart, store, _, erledigt = _neustart_im_kaelteschutz(
         make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, ha=ha, laeuft=False)
 
-    assert store.state.originals["heat_limit"] == ha.states["number.swu"]
+    assert ha.states["number.swu"] == store.state.restore_point["heat_limit"]
+    assert "heat_limit" not in store.state.originals
+    assert erledigt == [True], "der Hebel `unbekannt` haelt den Marker nicht offen"
+    neustart.capture_originals()
+    assert "heat_limit" not in store.state.originals
+
+
+def test_a_restart_after_the_cold_protection_ended_takes_a_changed_live_value_as_the_original(make_store, clock):
+    """Hat jemand den Hebel nach dem Boost-Ende von Hand verstellt, ist der Live-Wert nicht der gelernte: er wird
+    Ursprung (der Kunde hat ihn gesetzt)."""
+    ha = Ha()
+    _, store, _, _ = _neustart_im_kaelteschutz(
+        make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, ha=ha, laeuft=False,
+        live={"heat_limit": 12.0})
+
+    assert store.state.originals["heat_limit"] == 12.0
 
 
 def test_a_new_marker_without_a_boost_forgets_the_unknown_levers_of_the_old_one(make_store, clock):
