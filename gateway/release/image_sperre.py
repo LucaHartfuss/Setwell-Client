@@ -246,6 +246,22 @@ def _pruefe_symlinks(name: str, links: Mapping[str, str], ersetzt_link: bool) ->
             raise SperreFehlt(f"Eintrag {name!r} ersetzt einen Symlink, der nach {BAUM} oder ins Unbestimmte zeigt")
 
 
+def _pruefe_hardlink_ziel(linkname: str, links: Mapping[str, str]) -> None:
+    """containerd und moby legen einen Hardlink ohne Aufloesen des letzten Bestandteils an: zeigt er auf einen Symlink, wird
+    der Eintrag selbst ein Symlink, den die Sperre nicht fuehrt. Das Ziel muss daher kanonisch sein, einen aufgeloesten
+    Elternpfad haben und darf kein Symlink sein, gleich wohin dieser zeigt."""
+    ziel = _bereinigt(linkname)
+    if ziel in ("", ".") or posixpath.normpath(ziel) != ziel or ".." in ziel.split("/"):
+        raise SperreFehlt(f"Hardlink-Ziel im Image nicht kanonisch: {linkname!r}: es koennte im Container auf einen anderen Pfad fallen")
+    ordner = ziel.rpartition("/")[0]
+    if ordner:
+        eltern = _aufloesen(ordner, links)
+        if eltern is None or eltern != ordner:
+            raise SperreFehlt(f"Hardlink-Ziel {ziel!r} liegt unter einem Symlink im Elternpfad: es waere im Container nicht der gelesene Pfad")
+    if ziel in links:
+        raise SperreFehlt(f"Hardlink auf einen Symlink: {ziel!r}: der Eintrag wuerde im Container selbst ein Symlink")
+
+
 def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, bytes]:
     """Python-Dateien, Bytecode und Erweiterungen unter `app/` des fertigen Images (Pfad -> Inhalt; ohne Inhalt bei
     Bytecode und Erweiterungen); fuehrt nebenbei die Symlinks des ganzen Images."""
@@ -286,6 +302,8 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                         del stand[pfad]
                     continue
                 _pruefe_symlinks(name, links, not eintrag.issym())
+                if eintrag.islnk():
+                    _pruefe_hardlink_ziel(eintrag.linkname, links)
                 # Links sofort nachfuehren, wie die Laufzeit die Eintraege der Reihe nach anlegt: ein veralteter Link darf
                 # keinen echten, spaeter im selben Lauf angelegten verdecken
                 if not eintrag.isdir():

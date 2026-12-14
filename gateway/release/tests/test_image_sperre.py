@@ -545,7 +545,7 @@ def test_ein_whiteout_oder_opaque_unter_dem_echten_pfad_stoert_nicht(tmp_path, n
 def test_ein_geloeschter_oder_ersetzter_symlink_zaehlt_nicht_mehr(tmp_path):
     mitte = _schicht_mit([("symlink", "x", "/app"), ("symlink", "y", "/app")])
     weg = _schicht_mit([("datei", ".wh.x", b""), ("symlink", "y", "/usr")])
-    oben = _schicht_mit([("datei", "x/a", b"x"), ("datei", ".wh.y", b""), ("datei", "y/b", b"x")])
+    oben = _schicht_mit([("datei", "x/a", b"x"), ("ordner", "y", b""), ("datei", "y/b", b"x")])
     pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, weg, oben]))
 
 
@@ -564,6 +564,46 @@ def test_ein_ersetzter_symlink_oder_ordner_fuehrt_keinen_alten_link_weiter(tmp_p
     drei = _schicht_mit([("symlink", "x", "/app"), ("ordner", "z", b"")])
     vier = _schicht_mit([("datei", "y/f", b"x"), ("datei", "z/l/q", b"x")])
     pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), eins, zwei, drei, vier]))
+
+
+_ZIEL_BETRIEBSART = BETRIEBSART[len("app/"):]
+
+
+def test_ein_hardlink_auf_einen_symlink_nach_app_wird_abgelehnt(tmp_path):
+    """Die Laufzeit legt den Hardlink ohne Aufloesen des Ziels an: `h` wird selbst ein Symlink nach /app."""
+    mitte = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "usr/bin/l", "/app")])
+    oben = _schicht_mit([("hardlink", "h", "usr/bin/l"), ("datei", f"h/{_ZIEL_BETRIEBSART}", FALSCH)])
+    with pytest.raises(SperreFehlt, match="Hardlink auf einen Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_hardlink_auf_einen_symlink_wird_abgelehnt_gleich_wohin_er_zeigt(tmp_path):
+    mitte = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "usr/bin/l", "python3.12")])
+    oben = _schicht_mit([("hardlink", "h", "usr/bin/l")])
+    with pytest.raises(SperreFehlt, match="Hardlink auf einen Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_hardlink_mit_ziel_ueber_einen_verlinkten_elternordner_wird_abgelehnt(tmp_path):
+    """`bin -> usr/bin`: das Ziel `bin/l` ist in Wahrheit der Symlink `usr/bin/l`."""
+    mitte = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "bin", "usr/bin"), ("symlink", "usr/bin/l", "/app")])
+    oben = _schicht_mit([("hardlink", "h", "bin/l"), ("datei", f"h/{_ZIEL_BETRIEBSART}", FALSCH)])
+    with pytest.raises(SperreFehlt, match="Symlink im Elternpfad"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+@pytest.mark.parametrize("ziel", ["usr/../app/x", "usr//bin/l", "usr/bin/../l"])
+def test_ein_hardlink_mit_nicht_kanonischem_ziel_wird_abgelehnt(tmp_path, ziel):
+    mitte = _schicht_mit([("ordner", "usr/bin", b""), ("datei", "usr/bin/l", b"x")])
+    oben = _schicht_mit([("hardlink", "h", ziel)])
+    with pytest.raises(SperreFehlt, match="nicht kanonisch"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_hardlink_auf_eine_normale_datei_ausserhalb_von_app_stoert_nicht(tmp_path):
+    mitte = _schicht_mit([("ordner", "usr/bin", b""), ("datei", "usr/bin/l", b"x")])
+    oben = _schicht_mit([("hardlink", "usr/bin/h", "usr/bin/l"), ("hardlink", "h2", "usr/bin/l")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
 
 
 @pytest.mark.parametrize("digest", ["sha512:" + "a" * 128, "sha256:../../index", "sha256:" + "A" * 64, "sha256:abc", "kein-digest"])
