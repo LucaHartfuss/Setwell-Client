@@ -666,6 +666,9 @@ def test_an_unreadable_heat_limit_does_not_stop_the_cold_protection_with_the_sta
     assert ha.states["number.normal"] == pipeline.range_of("room_setpoint")[1]
     assert ha.states["number.swu"] == 18.0
     assert "heat_limit" in caplog.text
+    gesperrt = [r for r in caplog.records
+                if r.levelname == "WARNING" and "Ursprungswerte noch nicht neu gemerkt" in r.getMessage()]
+    assert len(gesperrt) == 1 and "Hebel heat_limit gesperrt" in gesperrt[0].getMessage(), "die Warnung der Sperre selbst"
     assert erledigt == []
 
 
@@ -744,3 +747,103 @@ def test_the_aux_restore_checks_the_lock_of_the_lever_it_writes_not_of_the_first
     assert ha.states["number.normal"] == 20.0 and ha.states["number.swu"] == 18.0  # die gemerkten Ursprungswerte
     assert ha.states["number.hk"] == 0.75
     assert binding.restored, "die Hilfswerte wurden zurueckgestellt"
+
+
+def _neustart_im_kaelteschutz(make_store, clock, originals, aux_error=None):
+    """Der Kaelteschutz hat unter der Sperre geschrieben (Merker `hat_geschrieben`), die Anlage steht auf den Maximalwerten,
+    der Wiederherstellungspunkt kennt alle drei Hebel; `originals` sind die schon gemerkten Ursprungswerte. Dann startet
+    der Prozess neu und der Marker wird neu gesetzt."""
+    ha = Ha()
+    erster, store, binding, _ = _neu_merken(make_store, clock, ha, aux_error=aux_error)
+    store.update(
+        originals=originals, restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0},
+        emergency_boost_active=True, hat_geschrieben=True,
+    )
+    for lever, entity in (("curve", "number.hk"), ("room_setpoint", "number.normal"), ("heat_limit", "number.swu")):
+        ha.states[entity] = erster.range_of(lever)[1]
+    neustart = LeverPipeline(store, binding, SAFETY, clock=clock)
+    erledigt = []
+    neustart.ursprung_neu_merken(lambda: erledigt.append(True))
+    return neustart, store, ha, erledigt
+
+
+@pytest.mark.parametrize("aux_error", [None, RuntimeError("select nicht verfuegbar")], ids=["marker_faellt", "marker_offen"])
+def test_a_restart_in_the_cold_protection_never_takes_the_boost_value_as_the_original(make_store, clock, aux_error):
+    """Heizgrenze ohne gemerkten Ursprung, aber mit Eintrag im Wiederherstellungspunkt und laufendem Boost: der Live-Wert
+    ist der Boost-Wert. Der Hebel gilt als `Ursprung unbekannt` (nicht gesperrt, nicht aus dem Live-Wert gemerkt): das Ende
+    stellt ihn auf den gelernten Wert, und auch danach wird der Boost-Wert nie zum Ursprung."""
+    neustart, store, ha, _ = _neustart_im_kaelteschutz(
+        make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, aux_error=aux_error)
+
+    assert neustart.restore_and_clear(True) is True
+
+    assert ha.states["number.swu"] == 18.0, "die Heizgrenze steht nicht dauerhaft auf dem Maximum"
+    assert ha.states["number.hk"] == 0.75
+    if aux_error is None:  # sonst ist das Raum-Soll (prepared_lever) ohne gemerkte Hilfswerte ohnehin gesperrt
+        assert ha.states["number.normal"] == 20.0
+    assert not store.state.emergency_boost_active
+    neustart.capture_originals()
+    assert "heat_limit" not in store.state.originals
+
+
+def test_a_restart_in_the_cold_protection_with_every_boost_lever_unknown_still_ends_it(make_store, clock):
+    """Kein Hebel hat einen Ursprung: ohne die Fuehrung als `unbekannt` waeren alle gesperrt und der Kaelteschutz endete nie."""
+    neustart, store, ha, _ = _neustart_im_kaelteschutz(make_store, clock, {})
+
+    assert neustart.restore_and_clear(True) is True
+
+    assert not store.state.emergency_boost_active
+    assert (ha.states["number.hk"], ha.states["number.normal"], ha.states["number.swu"]) == (0.75, 20.0, 18.0)
+    assert store.state.originals == {}
+
+
+def test_the_sign_off_names_the_locked_levers_it_could_not_restore(make_store, clock, caplog):
+    """Abmelden: ein gesperrter Hebel mit Ursprungswert des Servers wird nicht geschrieben; das Abmelden endet trotzdem
+    (True), der Hebel steht aber mit Namen im Log und in der Kundenmeldung."""
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    store = make_store()
+    gemeldet = []
+    pipeline = LeverPipeline(store, AuxBinding(ha), SAFETY, clock=clock, server_originals=lambda: {"heat_limit": 18.0},
+                             notify=lambda key, state, meldung: gemeldet.append((key, meldung)))
+    clock.advance(WEISHAUPT_MODBUS.settle_seconds + 1)
+    pipeline.ursprung_neu_merken(lambda: None)
+    store.update(restore_point={"curve": 0.5, "room_setpoint": 19.0, "heat_limit": 17.0}, emergency_boost_active=True)
+
+    with caplog.at_level("WARNING"):
+        assert pipeline.restore_and_clear(True) is True
+
+    zeilen = [r for r in caplog.records if r.levelname == "WARNING" and "nicht zurueckgestellt" in r.getMessage()]
+    assert len(zeilen) == 1 and "heat_limit" in zeilen[0].getMessage()
+    assert len(gemeldet) == 1
+    meldung = gemeldet[0][1]
+    assert meldung.code == "meldung.abmeldung_zuruecksetzen_scheitert"
+    assert WEISHAUPT_MODBUS.labels["heat_limit"] in meldung.params["werte"] and "18" in meldung.params["werte"]
+    assert WEISHAUPT_MODBUS.labels["curve"] not in meldung.params["werte"], "nur der uebersprungene Hebel"
+
+
+def test_the_sign_off_without_a_skipped_lever_reports_nothing(make_store, clock, caplog):
+    gemeldet = []
+    store = make_store()
+    pipeline = LeverPipeline(store, AuxBinding(Ha()), SAFETY, clock=clock,
+                             notify=lambda key, state, meldung: gemeldet.append(key))
+    clock.advance(WEISHAUPT_MODBUS.settle_seconds + 1)
+    pipeline.capture_originals()
+    store.update(restore_point={"curve": 0.5, "room_setpoint": 19.0, "heat_limit": 17.0}, emergency_boost_active=True)
+    with caplog.at_level("WARNING"):
+        assert pipeline.restore_and_clear(True) is True
+    assert gemeldet == [] and "nicht zurueckgestellt" not in caplog.text
+
+
+def test_an_unreadable_heat_limit_in_a_write_group_leaves_the_room_setpoint_to_the_cold_protection(make_store, clock):
+    """Kurve und Heizgrenze gehen als Gruppe hinaus: die unlesbare Heizgrenze sperrt die Gruppe, das Raum-Soll
+    ausserhalb schreibt, und der Start gilt als erfolgt."""
+    beschreibung = dataclasses.replace(WEISHAUPT_MODBUS, write_groups=(("curve", "heat_limit"),))
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, _ = _neu_merken(make_store, clock, ha, beschreibung=beschreibung)
+    store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})
+
+    assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+
+    assert ha.writes == [("number.normal", pipeline.range_of("room_setpoint")[1])]
+    assert ha.states["number.hk"] == 0.75 and ha.states["number.swu"] == 18.0
+    assert store.state.emergency_boost_active
