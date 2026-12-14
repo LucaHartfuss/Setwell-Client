@@ -52,6 +52,7 @@ REFRESH_SECONDS = 10
 FUNK_SCHWACH_BIS = 30
 FUNK_MITTEL_BIS = 80
 FUNK_ZEILEN_MAX = 32
+FUNK_ALTER_MAX_S = 3600  # ein aelterer Wert gilt als veraltet: die Seite zeigt dann "keine Angabe"
 VERBINDUNG_FRIST_SECONDS = 10.0  # Lebensdauer einer Verbindung, auch wenn der Client tropft (Angreifer im LAN)
 WLAN_ARBEIT_FRIST_SECONDS = 40.0  # Lebensdauer einer WLAN-Anfrage nach dem Lesen: Scan 25 s, Speichern plus Verbinden 10 s, Reserve
 UMLEITUNG_LOG_SEKUNDEN = 60.0  # hoechstens eine Journalzeile je Minute ueber die Captive-Umleitungen
@@ -195,8 +196,9 @@ def _funk_abschnitt(funk: object, sprache: str, t: dict[str, str]) -> str:
     for eintrag in funk[:FUNK_ZEILEN_MAX]:
         if not isinstance(eintrag, dict) or eintrag.get("art") not in arten or not isinstance(eintrag.get("ieee"), str):
             continue
-        qualitaet = eintrag.get("linkquality")
-        wert = (f"{qualitaet} ({stufen[_funk_stufe(qualitaet)]})" if type(qualitaet) is int
+        qualitaet, alter = eintrag.get("linkquality"), eintrag.get("alter_s")
+        frisch = type(alter) is int and 0 <= alter <= FUNK_ALTER_MAX_S
+        wert = (f"{qualitaet} ({stufen[_funk_stufe(qualitaet)]})" if type(qualitaet) is int and frisch
                 else t["wert.keine_angabe"])
         zeilen.append(f"<tr><th>{html.escape(arten[eintrag['art']])} …{html.escape(eintrag['ieee'][-4:])}</th>"
                       f"<td>{html.escape(wert)}</td></tr>")

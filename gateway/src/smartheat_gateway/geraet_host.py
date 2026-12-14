@@ -264,6 +264,8 @@ class GatewayDeviceHost(GeraetHostBasis):
                     continue
                 qualitaet = self.mirror.payload(geraet.ieee).get("linkquality")
                 gesehen = self.mirror.last_seen(geraet.ieee)
+                if gesehen is None:  # zurueckgespielte Meldung ohne frisches last_seen: der Wert kann Tage alt sein
+                    qualitaet = None
                 funk.append({
                     "ieee": geraet.ieee, "art": geraet.art,
                     "linkquality": qualitaet if type(qualitaet) is int and 0 <= qualitaet <= 255 else None,

@@ -220,6 +220,15 @@ def test_the_radio_section_has_at_most_32_rows():
     assert render_html({**SNAPSHOT, "funk": funk}, "de").count("(gut)") == 32
 
 
+def test_a_value_older_than_an_hour_or_without_age_is_shown_as_no_data():
+    funk = [{"ieee": "0x00124b0000000001", "art": "fuehler", "linkquality": 120, "alter_s": 3600},
+            {"ieee": "0x00124b0000000002", "art": "fuehler", "linkquality": 120, "alter_s": 3601},
+            {"ieee": "0x00124b0000000003", "art": "fuehler", "linkquality": 120, "alter_s": None},
+            {"ieee": "0x00124b0000000004", "art": "fuehler", "linkquality": 120, "alter_s": True}]
+    text = render_html({**SNAPSHOT, "funk": funk}, "de")
+    assert text.count("120 (gut)") == 1 and text.count("keine Angabe") == 3
+
+
 def test_the_page_extract_carries_the_radio_list_of_the_snapshot(geraet):
     geraet.letzte_anzeige = _anzeige()
     assert seite(geraet)["funk"] == []

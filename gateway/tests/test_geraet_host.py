@@ -634,7 +634,66 @@ def test_snapshot_funk_lists_sensors_and_thermostats_with_quality_and_age(welt):
     assert welt.host.snapshot()["funk"] == [
         {"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 42},
         {"ieee": THERMO, "art": "thermostat", "linkquality": None, "alter_s": None},
-    ]  # kein Zwischenstecker, kein Geraet ohne Definition
+    ]  # Filter ist die Art (fuehler, thermostat): weder der Zwischenstecker (sonstig) noch das Geraet FERN erscheint
+
+
+def _funk_replay(welt, body):
+    """Spiegel auf eigenem Bus; die Meldung des Fuehlers kommt als Broker-Replay (retained) wie nach einem Neustart."""
+    from fake_z2m import FakeZigbee2Mqtt
+
+    bus = FakeBus()
+    welt.mirror = ZigbeeMirror(bus, welt.clock, wall=lambda: WALL)
+    welt.mirror.start()
+    welt.host.mirror = welt.mirror
+    z2m = FakeZigbee2Mqtt(bus)
+    z2m.bridge(online=True)
+    z2m.add_sensor(FUEHLER)
+    bus.deliver(f"zigbee2mqtt/{FUEHLER}", body, retain=True)
+
+
+@pytest.mark.parametrize("body", [
+    {"linkquality": 120, "temperature": 20.0},  # ohne last_seen
+    {"linkquality": 120, "last_seen": "2020-01-01T00:00:00+00:00"},  # aelter als die Frist des Spiegels
+    {"linkquality": 120, "last_seen": "kaputt"},
+])
+def test_snapshot_funk_has_no_quality_and_no_age_for_a_replayed_message_without_fresh_last_seen(welt, body):
+    _funk_replay(welt, body)
+    assert welt.host.snapshot()["funk"] == [{"ieee": FUEHLER, "art": "fuehler", "linkquality": None, "alter_s": None}]
+
+
+def test_snapshot_funk_takes_quality_and_age_from_a_replayed_message_with_fresh_last_seen(welt):
+    _funk_replay(welt, {"linkquality": 120, "last_seen": datetime.fromtimestamp(WALL - 600, UTC).isoformat()})
+    assert welt.host.snapshot()["funk"] == [{"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 600}]
+
+
+def test_the_page_extract_carries_an_entry_from_the_mirror(welt, data_dir):
+    from smartheat_gateway.diagnose import render_html, seite
+
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    daten = seite(welt.host)
+    assert daten["funk"][0] == {"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 0}
+    assert "120 (gut)" in render_html(daten, "de")
+
+
+def test_the_funk_error_is_logged_again_after_a_successful_read(welt, caplog, monkeypatch):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    echt = welt.mirror.devices
+
+    def kaputt():
+        raise RuntimeError("x")
+
+    with caplog.at_level("DEBUG"):
+        monkeypatch.setattr(welt.mirror, "devices", kaputt)
+        welt.host.snapshot()
+        welt.host.snapshot()
+        assert caplog.text.count("RuntimeError") == 1
+        monkeypatch.setattr(welt.mirror, "devices", echt)
+        assert welt.host.snapshot()["funk"] != []
+        monkeypatch.setattr(welt.mirror, "devices", kaputt)
+        welt.host.snapshot()
+    assert caplog.text.count("RuntimeError") == 2
 
 
 @pytest.mark.parametrize("wert", [True, False, -1, 256, 300, "120", 12.5, None, [1], {"a": 1}])
