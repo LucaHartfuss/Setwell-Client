@@ -887,6 +887,48 @@ def test_a_restart_after_the_cold_protection_ended_takes_a_changed_live_value_as
     assert store.state.originals["heat_limit"] == 12.0
 
 
+@pytest.mark.parametrize("abstand, gelernt", [
+    (0.0, True), (0.25, True), (-0.25, True),  # bis genau die halbe Schrittweite (0,5): noch der gelernte Wert
+    (0.375, False), (-0.375, False), (0.5, False),  # darueber hat der Kunde den Hebel verstellt: Ursprung
+])
+def test_a_restart_after_the_cold_protection_ended_tolerates_exactly_half_a_step(make_store, clock, abstand, gelernt):
+    """Die Toleranz um den Wiederherstellungspunkt ist die halbe Schrittweite, der Rand gehoert dazu (die Werte sind
+    in Binaerdarstellung exakt)."""
+    _, store, _, _ = _neustart_im_kaelteschutz(
+        make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, laeuft=False,
+        live={"heat_limit": 18.0 + abstand})
+
+    assert ("heat_limit" not in store.state.originals) is gelernt
+    if not gelernt:
+        assert store.state.originals["heat_limit"] == 18.0 + abstand
+
+
+def test_a_restart_after_the_cold_protection_ended_with_an_unreadable_lever_does_not_call_it_learned(make_store, clock):
+    """Nicht lesbar zaehlt nicht als gelernter Wert: der Hebel wird nicht als `Ursprung unbekannt` gefuehrt (er bleibt
+    ohnehin gesperrt, weil er nicht zu lesen ist)."""
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    _, store, _, erledigt = _neustart_im_kaelteschutz(
+        make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, ha=ha, laeuft=False)
+
+    assert "heat_limit" not in store.state.originals
+    assert erledigt == [], "der nicht lesbare Hebel haelt den Marker offen (wie vorher), er gilt nicht als unbekannt"
+
+
+@pytest.mark.parametrize("lever, bekannt", [
+    ("room_setpoint", {"curve": 0.75, "heat_limit": 18.0}),  # die Anlage liefert keinen Sollwert (Lesen gibt None)
+    ("heat_limit", {"curve": 0.75, "room_setpoint": 20.0}),  # kein endlicher Wert
+])
+def test_a_restart_after_the_cold_protection_ended_with_no_usable_live_value_does_not_call_it_learned(
+        make_store, clock, lever, bekannt):
+    """Ohne brauchbaren Live-Wert laesst sich nicht sagen, dass der Hebel auf dem gelernten Wert steht: er gilt nicht als
+    `Ursprung unbekannt` (der Marker bleibt offen, bis der Hebel lesbar ist)."""
+    _, store, _, erledigt = _neustart_im_kaelteschutz(
+        make_store, clock, bekannt, laeuft=False, live={lever: float("nan")})
+
+    assert lever not in store.state.originals
+    assert erledigt == []
+
+
 def test_a_new_marker_without_a_boost_forgets_the_unknown_levers_of_the_old_one(make_store, clock):
     """Wer nach einem zweiten Neu-Merken (Marker ohne Schreiben davor) einen Hebel nicht lesen kann, bleibt gesperrt: die
     `Ursprung unbekannt`-Fuehrung des ersten Merkens gilt nicht weiter."""

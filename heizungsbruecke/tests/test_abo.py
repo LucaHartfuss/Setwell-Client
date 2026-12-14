@@ -14,7 +14,7 @@ from heizungsbruecke.ha_binding import HaPlantBinding
 from heizungsbruecke.ha_sinks import HaNotifySink
 from heizungsbruecke.version import ADDON_VERSION
 from smartheat_core.levers import LEVER_SETS
-from smartheat_core.pipeline import UEBERSPRUNGEN_KEY, LeverPipeline, NurLesenBinding
+from smartheat_core.pipeline import BUDGET_KEY, LIFETIME_KEY, UEBERSPRUNGEN_KEY, LeverPipeline, NurLesenBinding
 from smartheat_core.safety import LocalSafety
 from smartheat_runtime import abo, app, entitlement
 from smartheat_runtime.backup_store import load_backup
@@ -214,6 +214,19 @@ def test_finish_grace_reports_a_locked_lever_critically_and_keeps_it_after_repub
     rt.ha_api.create_persistent_notification.reset_mock()
     rt.notifier.republish_persistent()
     rt.ha_api.create_persistent_notification.assert_any_call("SmartHeat", meldung, "smartheat_" + UEBERSPRUNGEN_KEY)
+
+
+@pytest.mark.parametrize("key, kritisch", [
+    (UEBERSPRUNGEN_KEY, True),  # nicht zurueckgestellter Hebel: offene Meldung mit Ablage
+    (BUDGET_KEY, False), (LIFETIME_KEY, False),  # Tageslimit und Lebensdauerzaehler bleiben nicht kritisch
+])
+def test_the_pipeline_hint_is_critical_only_for_a_lever_that_was_not_restored(key, kritisch):
+    notifier = MagicMock()
+    meldung = MagicMock()
+
+    app._hint(notifier, key, "offen", meldung)
+
+    notifier.notify.assert_called_once_with(key, "offen", meldung, critical=kritisch)
 
 
 def test_finish_grace_without_forced_restore_and_without_flags_writes_nothing(make_store, tmp_path, caplog):
