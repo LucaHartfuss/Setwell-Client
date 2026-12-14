@@ -727,3 +727,20 @@ def test_the_aux_restore_refused_by_the_lock_does_not_use_up_the_restore_quota(m
     assert binding.restored == []
     assert write_budget.get(store, write_budget.RESTORE) is None
     assert write_budget.may_attempt(store, write_budget.RESTORE, write_budget.RETURN_STAIRCASE, clock())
+
+
+def test_the_aux_restore_checks_the_lock_of_the_lever_it_writes_not_of_the_first_lever_of_the_set(make_store, clock):
+    """Die Steigung ist gesperrt (kein gemerkter Ursprung), steht aber nicht im Wiederherstellungspunkt: die
+    Rueckstellung der Hilfswerte prueft die Sperre des ersten geschriebenen Hebels (Raum-Soll), nicht die des ersten Hebels des
+    Hebelsatzes; Hebel und Hilfswerte gehen hinaus."""
+    ha = UnlesbarHa(unlesbar=("number.hk",))
+    pipeline, store, binding, _ = _neu_merken(make_store, clock, ha)
+    assert "curve" not in store.state.originals and store.state.aux_originals
+    store.update(restore_point={"room_setpoint": 19.0, "heat_limit": 17.0}, emergency_boost_active=True)
+    ha.states["number.normal"], ha.states["number.swu"] = 22.0, 22.0  # der Boost stand darauf
+
+    assert pipeline.restore_and_clear(True) is True
+
+    assert ha.states["number.normal"] == 20.0 and ha.states["number.swu"] == 18.0  # die gemerkten Ursprungswerte
+    assert ha.states["number.hk"] == 0.75
+    assert binding.restored, "die Hilfswerte wurden zurueckgestellt"
