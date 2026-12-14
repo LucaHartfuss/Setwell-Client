@@ -712,6 +712,19 @@ def test_schluessel_de_gleich_en_und_nur_einfache_platzhalter():
             assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}", "{sekunden}"}
 
 
+def test_im_nur_lese_betrieb_sagt_die_seite_liest_nur_statt_regelt():
+    for sprache in ("de", "en"):
+        regelt = lokale_texte.gruppe(sprache, "zustand")["regelt"]
+        liest = lokale_texte.alle(sprache)["zustand_nur_lesen"]
+        normal = render_html({**SNAPSHOT, "zustand": "regelt"}, sprache)
+        nur_lesen = render_html({**SNAPSHOT, "zustand": "regelt", "nur_lesen": True}, sprache)
+        assert regelt in normal and liest not in normal
+        assert liest in nur_lesen and regelt not in nur_lesen
+        andere = render_html({**SNAPSHOT, "zustand": "stoerung", "nur_lesen": True}, sprache)
+        assert liest not in andere
+    assert "schreibt nichts" in lokale_texte.alle("de")["zustand_nur_lesen"]
+
+
 def test_jeder_zustand_hat_einen_text_in_beiden_sprachen():
     for sprache in ("de", "en"):
         assert set(lokale_texte.gruppe(sprache, "zustand")) == set(wire.ZUSTAENDE)

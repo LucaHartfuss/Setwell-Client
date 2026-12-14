@@ -591,6 +591,20 @@ def test_wish_and_setpoint_source_go_to_the_device(welt):
     assert welt.device.aus == [(True, 21.0)]
 
 
+def test_locked_the_setpoint_source_off_message_is_not_sent(welt, monkeypatch):
+    """Im Nur-Lese-Betrieb regelt das Geraet nichts weiter: "Thermostat ist aus, regelt weiter" waere falsch."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    welt.host.soll_quelle_aus(True, 21.0)
+    welt.host.soll_quelle_aus(False, None)
+    assert welt.device.aus == []
+
+
+def test_the_snapshot_tells_whether_the_device_only_reads(welt, monkeypatch):
+    assert welt.host.snapshot()["nur_lesen"] is False
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    assert welt.host.snapshot()["nur_lesen"] is True
+
+
 def test_the_driver_check_and_commands(welt, tmp_path):
     assert welt.host.treiber_pruefen({"treiber": {"id": "erfunden", "parameter": {}}})
     from smartheat_device.commands import CommandRegister

@@ -200,7 +200,8 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         text = t["wert.uebernommen"] + (f" · {hinweis}" if isinstance(hinweis, str) and hinweis else "")
         uebernahme = _row(t["label.uebernahme"], text, t)
     rows = "".join([
-        _row(t["label.zustand"], zustaende.get(zustand, zustand), t),
+        _row(t["label.zustand"], t["zustand_nur_lesen"] if zustand == "regelt" and data.get("nur_lesen")
+             else zustaende.get(zustand, zustand), t),
         uebernahme,
         _row(t["label.eingerichtet"], data["eingerichtet"], t),
         _row(t["label.seriennummer"], data.get("seriennummer"), t),
