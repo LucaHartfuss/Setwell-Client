@@ -29,9 +29,11 @@ mit Leerzeichen vorn und Leerzeichen oder NUL hinten bestehen; das Praefixfeld i
 zugelassen (Python und Go lesen beides sonst verschieden). Eine Opaque-Markierung laesst die in derselben Schicht angelegten
 Symlinks stehen, ein einzelnes `.wh.` entfernt sie.
 
-Symlinks des ganzen Images werden ueber alle Schichten gefuehrt (Loesch-Markierungen entfernen sie). Ein Eintrag, dessen
-Vorfahr ein Symlink ist, ist abgelehnt, wenn der aufgeloeste Pfad unter `app/` liegt oder nicht bestimmbar ist (Schleife,
-Ausbruch aus der Wurzel); Links mit anderem Ziel (etwa `/bin` -> `usr/bin` im Basis-Image) stoeren nicht.
+Symlinks des ganzen Images werden ueber alle Schichten gefuehrt (Loesch-Markierungen entfernen sie). Ein Eintrag (auch eine
+Loesch-Markierung), dessen Elternpfad einen Symlink enthaelt oder nicht bestimmbar ist (Schleife, Ausbruch aus der Wurzel),
+ist abgelehnt, gleich wohin der Link zeigt: Schichten von Buildkit und Docker tragen nur kanonische Pfade (`usr/bin/x`, nie
+`bin/x` bei `/bin` -> `usr/bin`); so sind alle gefuehrten Links kanonisch. Ein Hardlink braucht ein kanonisches Ziel ohne
+Symlink im Elternpfad und darf nicht auf einen Symlink zeigen (die Laufzeit legte ihn sonst selbst als Symlink an).
 Jede unerwartete Ausnahme beim Lesen gilt als Ablehnung."""
 import ast
 import gzip
