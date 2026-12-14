@@ -169,6 +169,12 @@ def test_der_zusatz_haengt_den_hinweis_zur_anderen_anlage_an():
     assert mit == ohne + " Der Zustand gehört zu einer anderen Anlage, es wurde nichts zurückgeschrieben (zustand_andere_anlage)."
 
 
+def test_der_hinweis_zum_gelernten_wert_verspricht_kein_weiteres_versuchen():
+    text = meldungen.text(meldungen.neu("meldung.abmeldung_wert_gelernt", werte="Heizgrenze 18"))
+    assert "Heizgrenze 18" in text and "gelernten Wert" in text
+    assert "weiter versucht" not in text
+
+
 def test_die_ablage_im_zustand_ist_umkehrbar():
     meldung = meldungen.neu("meldung.raumfuehler_restmittel", fuehler="Bad", anzahl=2)
     ablage = meldungen.zu_dict(meldung)
@@ -206,6 +212,7 @@ def test_die_drahtform_laesst_lokale_parameter_weg():
     ("datenfehler_lokal", {"rollen": "ist (sensor.x)"}),
     ("datenfehler_schreiben", {"detail": "number.vaillant_x"}),
     ("abmeldung_zuruecksetzen_scheitert", {"werte": "number.heizkurve 1,2"}),
+    ("abmeldung_wert_gelernt", {"werte": "number.heizkurve 1,2"}),
 ])
 def test_ein_lokaler_parameter_erreicht_den_draht_nie(code, lokal):
     meldung = meldungen.neu(f"meldung.{code}", **lokal)

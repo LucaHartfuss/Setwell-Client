@@ -816,7 +816,7 @@ def test_the_sign_off_names_the_locked_levers_it_could_not_restore(make_store, c
     assert len(zeilen) == 1 and "heat_limit" in zeilen[0].getMessage()
     assert len(gemeldet) == 1
     meldung = gemeldet[0][1]
-    assert meldung.code == "meldung.abmeldung_zuruecksetzen_scheitert"
+    assert meldung.code == "meldung.abmeldung_wert_gelernt"
     assert WEISHAUPT_MODBUS.labels["heat_limit"] in meldung.params["werte"] and "18" in meldung.params["werte"]
     assert WEISHAUPT_MODBUS.labels["curve"] not in meldung.params["werte"], "nur der uebersprungene Hebel"
 

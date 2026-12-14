@@ -514,7 +514,7 @@ class LeverPipeline:
         werte = ", ".join(f"{labels.get(lever, lever)} {wert:g}".replace(".", ",") for lever, wert in uebersprungen.items())
         try:
             self._notify(
-                UEBERSPRUNGEN_KEY, "offen", meldungen.neu("meldung.abmeldung_zuruecksetzen_scheitert", werte=werte))
+                UEBERSPRUNGEN_KEY, "offen", meldungen.neu("meldung.abmeldung_wert_gelernt", werte=werte))
         except Exception:
             logger.exception("Hinweis zu den nicht zurueckgestellten Hebeln fehlgeschlagen")
 

@@ -299,6 +299,11 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
             "rot", ("werte",),
             "SmartHeat wurde entfernt, konnte die Heizung aber nicht auf die ursprünglichen Werte zurücksetzen "
             "({werte}). Es wird weiter versucht, sonst bitte diese Werte von Hand einstellen.", lokal=("werte",)),
+        "abmeldung_wert_gelernt": _vorlage(
+            "rot", ("werte",),
+            "SmartHeat wurde entfernt. Beim Abmelden blieben diese Einstellungen auf dem gelernten Wert, weil der "
+            "ursprüngliche Wert noch nicht neu gemerkt war ({werte}). Bitte die Werte an der Heizung prüfen und von "
+            "Hand auf den ursprünglichen Wert stellen.", lokal=("werte",)),
         "abmeldung_boost_aktiv": Vorlage("rot", ("werte",), _abmeldung_boost_aktiv, ("zusatz",), ("werte", "zusatz")),
     }.items()
 }
