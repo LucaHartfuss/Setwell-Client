@@ -151,6 +151,10 @@ def test_passwort_muss_text_sein():
     ("Heimnetz", ["HEIMNETZ", "heimnetz"], "Heimnetz"),  # mehrdeutig: unveraendert
     ("Versteckt", ["Heimnetz", "Anderes"], "Versteckt"),  # kein Treffer: verstecktes Netz bleibt moeglich
     ("Heimnetz", [], "Heimnetz"),  # leerer Scan
+    ("a—b", ["a--b"], "a--b"),  # iOS macht aus zwei Bindestrichen einen Geviertstrich
+    ("Netz…", ["Netz..."], "Netz..."),  # iOS macht aus drei Punkten ein Auslassungszeichen
+    ("X", ["X "], "X "),  # Randleerzeichen im Scan-Namen: genau ein Treffer
+    ("X", ["X ", " X"], "X"),  # zwei Namen mit gleichem Schluessel: mehrdeutig, Eingabe bleibt
 ])
 def test_ssid_abgleichen(eingabe, scan, erwartet):
     assert ssid_abgleichen(eingabe, scan) == erwartet
@@ -171,6 +175,14 @@ def test_speichern_laesst_ein_unbekanntes_netz_unveraendert(uebergabe, funk):
     anfrage(uebergabe, art="verbinden")
     uebergabe.versuch_ausfuehren()
     assert funk.aufrufe[-1] == ("verbinden", "Versteckt ", PASSWORT)
+
+
+def test_netzliste_wird_mit_einem_neuen_fenster_geleert(uebergabe, funk):
+    funk.netze = ["Eins"]
+    assert anfrage(uebergabe, art="scan")["zustand"]["netze"] == ["Eins"]
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == []
 
 
 # --- Protokoll ohne Socket ---

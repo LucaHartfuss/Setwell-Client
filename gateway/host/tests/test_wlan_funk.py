@@ -1258,6 +1258,37 @@ def test_scan_im_station_zustand_nutzt_iwctl_und_entfernt_ansi(funk, laeufer):
     assert ["iwctl", "station", "wlan0", "scan"] in laeufer.aufrufe
 
 
+IW_DUMP_ABFRAGE = ("iw", "dev", "wlan0", "scan", "dump")
+
+
+def test_scan_im_station_zustand_liest_die_namen_byte_genau_aus_dem_iw_cache(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    X           psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: X \n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID:  Rand\n")
+    assert funk.scan() == ["X ", " Rand"]
+    assert ["iwctl", "station", "wlan0", "scan"] in laeufer.aufrufe
+
+
+def test_scan_im_station_zustand_faellt_bei_iw_fehler_auf_iwctl_zurueck(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, rc=240, ausgabe="command failed")
+    assert funk.scan() == ["Nur iwctl"]
+
+
+def test_scan_im_station_zustand_faellt_bei_iw_ausnahme_auf_iwctl_zurueck(funk, laeufer):
+    def kaputt(argv):
+        raise OSError("iw fehlt")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antworten[IW_DUMP_ABFRAGE] = kaputt
+    assert funk.scan() == ["Nur iwctl"]
+
+
+def test_scan_im_station_zustand_faellt_bei_leerer_iw_liste_auf_iwctl_zurueck(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="")
+    assert funk.scan() == ["Nur iwctl"]
+
+
 def test_scan_im_station_zustand_ohne_antwort_wirft_oserror(funk, laeufer):
     laeufer.ausnahme = TimeoutError("iwctl")
     with pytest.raises(OSError):

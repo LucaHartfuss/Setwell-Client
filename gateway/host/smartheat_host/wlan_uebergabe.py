@@ -99,12 +99,13 @@ def ssid_pruefen(ssid: object) -> str | None:
 _SSID_ZEICHEN = str.maketrans({
     "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'", "ʼ": "'",
     "“": '"', "”": '"', "„": '"', "‟": '"', "″": '"',
-    "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-",
+    "‐": "-", "‑": "-", "‒": "-", "–": "-", "−": "-",
+    "—": "--", "…": "...",  # die iOS-Tastatur macht aus "--" und "..." einen Geviert- bzw. Auslassungspunkt
 })
 
 
 def _ssid_schluessel(ssid: str) -> str:
-    """Vergleichsform eines Netznamens: ohne Randleerzeichen, Unicode NFC, typografische Zeichen als ASCII, ohne Gross-/Kleinschreibung."""
+    """Vergleichsform eines Netznamens: ohne Randleerzeichen, Unicode NFC, typografische Zeichen als ASCII (Geviertstrich "--", Auslassungspunkt "..." wie die iOS-Tastatur sie aus Doppelstrich und drei Punkten bildet), ohne Gross-/Kleinschreibung."""
     text = unicodedata.normalize("NFC", ssid.strip()).translate(_SSID_ZEICHEN)
     return unicodedata.normalize("NFC", text.casefold())
 
@@ -174,6 +175,7 @@ class Uebergabe:
         beendet, self._versuch_gestartet = self._versuch_gestartet, False
         if hotspot and (vorher != wlan.FUNK_HOTSPOT or beendet):  # neues Fenster samt Zaehler
             self._speichern_zaehler = 0
+            self._netze = []  # die Liste des letzten Fensters ist veraltet
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
         versuch = self._versuch
         if beendet:

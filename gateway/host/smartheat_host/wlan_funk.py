@@ -537,7 +537,8 @@ class FunkAnbindung:
 
     def scan(self) -> list[str]:
         """Sichtbare Netze. Im Hotspot `iw ... scan ap-force`, bei Misserfolg die zuletzt vor dem Oeffnen gescannte Liste;
-        sonst `iwctl` (`OSError`, wenn der Funk nicht antwortet)."""
+        sonst `iwctl ... scan`, gelesen byte-genau per `iw ... scan dump` (Rueckfall `iwctl get-networks`; `OSError`, wenn
+        auch das nicht antwortet)."""
         if not self.hotspot_offen:
             return self._station_scan()
         try:
@@ -552,10 +553,21 @@ class FunkAnbindung:
         return list(netze)
 
     def _station_scan(self) -> list[str]:
+        """Scan unter iwd. Die Namen kommen byte-genau aus dem Kernel-Cache (`iw ... scan dump`, stoert iwd nicht); `iwctl
+        get-networks` polstert seine Spalten und verliert Leerzeichen am Rand des Namens, es dient nur als Rueckfall, wenn
+        `iw` scheitert oder nichts liefert."""
         with contextlib.suppress(OSError):  # laeuft schon ein Scan, liefert get-networks trotzdem die bekannte Liste
             self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "scan"], BEFEHL_FRIST_S)
         self._warten(SCAN_WARTEN_S)
-        netze = _ssids_aus_iwctl(self._befehl(["iwctl", "station", SCHNITTSTELLE, "get-networks"]))
+        netze: list[str] = []
+        try:
+            rc, ausgabe = self._ausfuehren(["iw", "dev", SCHNITTSTELLE, "scan", "dump"], BEFEHL_FRIST_S)
+            if rc == 0:
+                netze = _ssids_aus_iw(ausgabe)
+        except OSError:
+            pass
+        if not netze:
+            netze = _ssids_aus_iwctl(self._befehl(["iwctl", "station", SCHNITTSTELLE, "get-networks"]))
         self._zuletzt = netze
         return list(netze)
 
