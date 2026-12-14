@@ -303,15 +303,31 @@ class LeverPipeline:
     def _budgeted_write(
         self, key: str, rule: write_budget.Rule, values: dict, *,
         aux: Mapping[str, str | float] | None = None, require_aux: bool = True,
-    ) -> None:
+    ) -> dict:
         """Boost-Start/-Ende und Wiederherstellung: vom Tagesbudget ausgenommen (exempt; ob ein Start am Tageslimit
         beginnen darf, entscheidet vorher set_boosts), zaehlen aber nach `rule` im Schreibbudget mit. `aux`:
-        Hilfs-Ursprungswerte, die nach den Hebeln zurueckgestellt werden (nur Wiederherstellung)."""
+        Hilfs-Ursprungswerte, die nach den Hebeln zurueckgestellt werden (nur Wiederherstellung). Gibt die Werte
+        zurueck, die geschrieben wurden: durch die Ursprungs-Sperre gesperrte Hebel (samt Schreibgruppe) entfallen mit
+        Log, die uebrigen schreiben; ein gesperrter Hebel haelt den Kaelteschutz nicht auf."""
         # Ein an der Ursprungs-Sperre scheiternder Versuch zaehlt nicht: sonst sperrte er den Kaelteschutz-Start auch
-        # nach dem Ende der Sperre (Wartezeit, Tageszahl).
-        for lever in values:
-            if self._binding.has(lever):
-                self._ursprung_sperre(lever)
+        # nach dem Ende der Sperre (Wartezeit, Tageszahl). Bleibt nichts zu schreiben, scheitert er ohne Zaehlen.
+        gesperrt = [lever for lever in values if self._binding.has(lever) and self._ursprung_gesperrt(lever)]
+        if gesperrt:
+            frei = {
+                lever: value for lever, value in values.items()
+                if not any(lever in self._group(sperre) for sperre in gesperrt)
+            }
+            if not any(self._binding.has(lever) for lever in frei):
+                self._ursprung_sperre(gesperrt[0])
+            logger.warning(
+                "Hebel %s gesperrt (Ursprungswerte noch nicht neu gemerkt), die uebrigen schreiben",
+                ", ".join(lever for lever in values if lever not in frei),
+            )
+            values = frei
+        if aux:
+            # Die Hilfswert-Rueckstellung prueft dieselbe Sperre (_restore_aux); vorher, damit eine Ablehnung nicht zaehlt.
+            self._ursprung_sperre(next((lever for lever in values if self._binding.has(lever)),
+                                       self._description.lever_set.levers[0]))
         write_budget.before_attempt(self._store, key, rule, self._clock())
         try:
             self._write(values, exempt=True, require_aux=require_aux)
@@ -327,6 +343,7 @@ class LeverPipeline:
             write_budget.after_failure(self._store, key, rule, self._clock())
             raise
         write_budget.after_success(self._store, key, rule)
+        return values
 
     def apply_server_values(self, levers: Mapping[str, float]) -> None:
         """Speichert die (begrenzten) Serverwerte als Wiederherstellungspunkt, bevor geschrieben wird, und schreibt sie
@@ -449,7 +466,7 @@ class LeverPipeline:
         values = {**self._row_values(_ROW_RESTORE), **originals}
         try:
             # Rueckweg vor Vollstaendigkeit: ohne gemerkte Hilfswerte wird trotzdem zurueckgestellt (require_aux=False).
-            self._budgeted_write(
+            geschrieben = self._budgeted_write(
                 write_budget.RESTORE, write_budget.RETURN_STAIRCASE, values, aux=aux, require_aux=False,
             )
         except Exception:
@@ -462,10 +479,12 @@ class LeverPipeline:
         # abweichende Hebel (Quota-Check) und stellt ein Binding mit Hilfswerten nicht mehr um (_write); ein
         # neues Abo merkt sie neu. Eine Pause leert nichts: die Hilfswerte gelten fuer die naechste Pause weiter.
         geleert = {"aux_originals": {}} if leeren else {}
+        # Ein wegen der Ursprungs-Sperre nicht geschriebener Hebel behaelt seinen Eintrag fuer einen spaeteren Versuch.
+        zurueckgestellt = {lever: wert for lever, wert in originals.items() if lever in geschrieben}
         try:
             self._store.update(
                 boost_active=False, emergency_boost_active=False, kaelteschutz_art=None, kaelteschutz_seit=None,
-                restore_point={**self._store.state.restore_point, **originals},
+                restore_point={**self._store.state.restore_point, **zurueckgestellt},
                 **geleert,
             )
         except Exception:

@@ -530,10 +530,11 @@ def test_a_restart_after_a_write_with_all_originals_ends_the_marker_at_once(make
 
 
 def test_the_lock_does_not_use_up_the_start_quota_of_the_cold_protection(make_store, clock):
-    ha = Ha()
+    ha = UnlesbarHa(unlesbar=("number.hk", "number.swu"))
     pipeline, store, binding, erledigt = _neu_merken(
-        make_store, clock, ha, aux_error=RuntimeError("select nicht verfuegbar"))  # room_setpoint bleibt gesperrt
+        make_store, clock, ha, aux_error=RuntimeError("select nicht verfuegbar"))  # kein Hebel schreibbar
     assert erledigt == []
+    store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})
     with pytest.raises(DeviceWriteError):
         pipeline.set_boosts(False, True, kaelteschutz=True)
     assert ha.writes == []
@@ -542,6 +543,8 @@ def test_the_lock_does_not_use_up_the_start_quota_of_the_cold_protection(make_st
     assert write_budget.may_attempt(store, write_budget.EMERGENCY_START, write_budget.START_QUOTA, clock())
 
     binding.aux_error = None  # sofort der naechste Versuch, ohne Wartezeit
+    ha.unlesbar.clear()
+    pipeline.capture_originals()
     assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
     assert ha.states["number.hk"] == pipeline.range_of("curve")[1]
 
@@ -625,17 +628,17 @@ def test_a_locked_lever_before_a_free_lever_of_a_server_answer_does_not_stop_the
 
 
 def test_a_write_refused_by_the_lock_uses_up_neither_the_wait_time_nor_the_daily_count(make_store, clock):
-    """Ohne prepared_lever: der gesperrte Heizgrenze-Hebel haelt den Kaelteschutz-Start an der Sperre auf, ohne dass
+    """Ohne prepared_lever: sind alle Hebel des Kaelteschutz-Starts gesperrt, scheitert er an der Sperre, ohne dass
     Wartezeit oder Tageszaehler des Starts laufen; nach dem Ende der Sperre geht der Start sofort."""
     beschreibung = dataclasses.replace(WEISHAUPT_MODBUS, prepared_lever=None)
-    ha = UnlesbarHa(unlesbar=("number.swu",))
+    ha = UnlesbarHa(unlesbar=("number.hk", "number.normal", "number.swu"))
     pipeline, store, _, _ = _neu_merken(make_store, clock, ha, beschreibung=beschreibung)
     assert "heat_limit" not in store.state.originals
     store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})  # Start ohne Lesen moeglich
 
     with pytest.raises(DeviceWriteError) as error:
         pipeline.set_boosts(False, True, kaelteschutz=True)
-    assert error.value.lever == "heat_limit"
+    assert error.value.lever == "curve"
     assert ha.writes == []
     entry = write_budget.get(store, write_budget.EMERGENCY_START)
     assert write_budget.count_today(entry, write_budget.today()) == 0
@@ -645,3 +648,82 @@ def test_a_write_refused_by_the_lock_uses_up_neither_the_wait_time_nor_the_daily
     pipeline.capture_originals()
     assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
     assert ha.states["number.hk"] == pipeline.range_of("curve")[1]
+
+
+def test_an_unreadable_heat_limit_does_not_stop_the_cold_protection_with_the_standard_levers(make_store, clock, caplog):
+    """Standard-Hebel des Kaelteschutzes (Steigung, Raum-Soll, Heizgrenze), Marker offen, Heizgrenze unlesbar: der
+    Kaelteschutz schreibt die freien Hebel, nur die gesperrte Heizgrenze bleibt stehen (S-3)."""
+    assert set(SAFETY.emergency_boost_levers) >= {"curve", "room_setpoint", "heat_limit"}
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha)
+    assert "heat_limit" not in store.state.originals
+    store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})
+
+    with caplog.at_level("WARNING"):
+        assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+
+    assert ha.states["number.hk"] == pipeline.range_of("curve")[1]
+    assert ha.states["number.normal"] == pipeline.range_of("room_setpoint")[1]
+    assert ha.states["number.swu"] == 18.0
+    assert "heat_limit" in caplog.text
+    assert erledigt == []
+
+
+def test_the_end_of_the_cold_protection_restores_the_free_levers_when_the_point_holds_a_locked_one(make_store, clock):
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, _ = _neu_merken(make_store, clock, ha)
+    store.update(restore_point={"curve": 0.5, "room_setpoint": 19.0, "heat_limit": 17.0}, emergency_boost_active=True)
+
+    assert pipeline.restore_and_clear(True) is True
+
+    assert ha.states["number.hk"] == 0.75 and ha.states["number.normal"] == 20.0
+    assert ha.states["number.swu"] == 18.0
+    assert store.state.restore_point["heat_limit"] == 17.0, "der Eintrag des gesperrten Hebels bleibt fuer einen Versuch"
+    assert not store.state.emergency_boost_active
+
+
+def test_a_locked_lever_with_a_server_original_keeps_its_restore_point_entry(make_store, clock):
+    """Der Server nennt einen Ursprungswert fuer den gesperrten Hebel: geschrieben wird er nicht, der Eintrag im
+    Wiederherstellungspunkt darf deshalb nicht auf den Ursprungswert springen."""
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    store = make_store()
+    binding = AuxBinding(ha)
+    pipeline = LeverPipeline(store, binding, SAFETY, clock=clock, server_originals=lambda: {"heat_limit": 18.0})
+    clock.advance(WEISHAUPT_MODBUS.settle_seconds + 1)
+    pipeline.ursprung_neu_merken(lambda: None)
+    store.update(restore_point={"curve": 0.5, "room_setpoint": 19.0, "heat_limit": 17.0}, emergency_boost_active=True)
+
+    assert pipeline.restore_and_clear(True) is True
+
+    assert ha.states["number.swu"] == 18.0 and ha.states["number.hk"] == 0.75
+    assert store.state.restore_point["heat_limit"] == 17.0
+
+
+def test_a_start_with_every_lever_locked_fails_and_uses_up_no_quota(make_store, clock):
+    ha = UnlesbarHa(unlesbar=("number.hk", "number.swu"))
+    pipeline, store, _, _ = _neu_merken(make_store, clock, ha, aux_error=RuntimeError("select nicht verfuegbar"))
+    assert store.state.originals == {"room_setpoint": 20.0}, "ohne Hilfswerte ist auch das Raum-Soll gesperrt"
+    store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})
+
+    with pytest.raises(DeviceWriteError):
+        pipeline.set_boosts(False, True, kaelteschutz=True)
+
+    assert ha.writes == []
+    entry = write_budget.get(store, write_budget.EMERGENCY_START)
+    assert write_budget.count_today(entry, write_budget.today()) == 0
+    assert write_budget.may_attempt(store, write_budget.EMERGENCY_START, write_budget.START_QUOTA, clock())
+
+
+def test_the_aux_restore_refused_by_the_lock_does_not_use_up_the_restore_quota(make_store, clock):
+    """Ohne Wiederherstellungspunkt und ohne Ursprungswert geht nur die Hilfswert-Rueckstellung hinaus; ihre Sperre
+    (erster Hebel des Hebelsatzes ohne gemerkten Ursprung) lehnt vor dem Versuch ab: das Kontingent der
+    Wiederherstellung bleibt leer."""
+    ha = UnlesbarHa(unlesbar=("number.hk", "number.normal", "number.swu"))
+    pipeline, store, binding, _ = _neu_merken(make_store, clock, ha)
+    assert store.state.originals == {} and store.state.restore_point == {} and store.state.aux_originals
+
+    assert pipeline.restore_and_clear(True) is False
+
+    assert binding.restored == []
+    assert write_budget.get(store, write_budget.RESTORE) is None
+    assert write_budget.may_attempt(store, write_budget.RESTORE, write_budget.RETURN_STAIRCASE, clock())
