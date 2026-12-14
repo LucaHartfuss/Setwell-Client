@@ -745,3 +745,115 @@ def test_keine_compose_datei_und_kein_bauskript_schaltet_die_sperre():
         assert "gesperrt" not in text.lower() and "sperre" not in text.lower(), f"{datei.name}: nennt die Sperre"
     skript = (GW / "release" / "release_lokal.sh").read_text()
     assert "SCHREIBEN_GESPERRT" not in skript, "das Release-Skript baut nie ein Image ohne Sperre"
+
+
+# --- Opaque und Links derselben Schicht, Kopffelder wie Go, fehlerhafte PAX-Koepfe -------------------------------------------
+@pytest.mark.parametrize("ziel", ["/app", "../app"])
+def test_opaque_laesst_einen_link_derselben_schicht_stehen(tmp_path, ziel):
+    """containerd und moby behalten bei Opaque, was die Schicht selbst anlegt: der Link `d/l` gilt, die Datei darunter ist `app/`."""
+    oben = _schicht_mit([("ordner", "d", b""), ("symlink", "d/l", ziel), ("datei", "d/.wh..wh..opq", b""),
+                         ("datei", f"d/l/{BETRIEBSART[len('app/'):]}", FALSCH)])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_opaque_einer_spaeteren_schicht_loescht_die_links_der_frueheren(tmp_path):
+    mitte = _schicht_mit([("ordner", "d", b""), ("symlink", "d/l", "/app")])
+    oben = _schicht_mit([("datei", "d/.wh..wh..opq", b""), ("datei", "d/l/q", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_einzelner_whiteout_loescht_auch_einen_link_derselben_schicht(tmp_path):
+    oben = _schicht_mit([("symlink", "d", "/app"), ("datei", ".wh.d", b""), ("datei", "d/q", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def _kopf_neu_summiert(kopf: bytes) -> bytes:
+    kopf = bytearray(kopf)
+    kopf[148:156] = b" " * 8
+    kopf[148:156] = b"%06o\0 " % sum(kopf)
+    return bytes(kopf)
+
+
+def _versteckter_eintrag(aeusserer_kopf) -> bytes:
+    """Ein Eintrag `usr/blob`, dessen Inhalt ein gueltiger Kopf samt Inhalt fuer die Betriebsart (GESPERRT = False) ist: wer das
+    Groessenfeld des aeusseren Kopfes anders liest als Python, sieht den inneren Eintrag nicht."""
+    innen = tarfile.TarInfo(BETRIEBSART)
+    innen.size = len(FALSCH)
+    inhalt = innen.tobuf(tarfile.GNU_FORMAT) + FALSCH + b"\0" * (-len(FALSCH) % 512)
+    aussen = tarfile.TarInfo("usr/blob")
+    aussen.size = len(inhalt)
+    return aeusserer_kopf(aussen.tobuf(tarfile.GNU_FORMAT)) + inhalt + b"\0" * 1024
+
+
+def test_ein_groessenfeld_mit_fuehrendem_nul_wird_abgelehnt(tmp_path):
+    """Python liest `\\0000000002000\\0` als 0 und sieht den inneren Eintrag, Go als 1024 und sieht nur Inhalt."""
+    roh = _versteckter_eintrag(lambda kopf: _kopf_neu_summiert(kopf[:124] + b"\x000000002000\0" + kopf[136:]))
+    with pytest.raises(SperreFehlt, match="Groessenfeld"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), roh]))
+
+
+@pytest.mark.parametrize("feld", [b" 00000002000", b"00000002000 ", b"00000002000\0"],
+                         ids=["leerzeichen-vorn", "leerzeichen-hinten", "zwei-nul"])
+def test_ein_groessenfeld_in_den_ueblichen_schreibweisen_stoert_nicht(tmp_path, feld):
+    roh = _versteckter_eintrag(lambda kopf: _kopf_neu_summiert(kopf[:124] + feld + kopf[136:]))
+    with pytest.raises(SperreFehlt, match="nicht nachweisbar"):  # der innere Eintrag bleibt Inhalt
+        pruefe_sperre(_archiv(tmp_path, schichten=[roh]))
+
+
+def _kopf_mit(praefix: bytes, magic: bytes | None = None, trailer: bytes = b"") -> bytes:
+    info = tarfile.TarInfo(BETRIEBSART)
+    info.size = len(FALSCH)
+    kopf = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    kopf[345:345 + len(praefix)] = praefix
+    if magic is not None:
+        kopf[257:265] = magic.ljust(8, b"\0")
+    if trailer:
+        kopf[508:512] = trailer
+    return _kopf_neu_summiert(bytes(kopf)) + FALSCH + b"\0" * (-len(FALSCH) % 512) + b"\0" * 1024
+
+
+@pytest.mark.parametrize("magic,trailer", [(None, b""), (b"", b""), (b"ustar\x0000", b"tar\0")],
+                         ids=["gnu-mit-praefix", "v7-mit-praefix", "star-trailer"])
+def test_ein_praefixfeld_ausserhalb_von_ustar_wird_abgelehnt(tmp_path, magic, trailer):
+    """Python stellt `buf[345:500]` immer vor den Namen, Go nur bei Magic `ustar\\0` (und bei STAR nur 131 Byte)."""
+    with pytest.raises(SperreFehlt, match="Praefix|STAR"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), _kopf_mit(b"usr", magic, trailer)]))
+
+
+def test_ein_ustar_praefix_stoert_nicht(tmp_path):
+    lang = "usr/" + "x" * 120 + "/" + "y" * 80
+    puffer = io.BytesIO()
+    with tarfile.open(fileobj=puffer, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo(lang)
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    assert puffer.getvalue()[345:348] == b"usr"
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), puffer.getvalue()]))
+
+
+@pytest.mark.parametrize("pax", [
+    b"0 path=usr/x\n",
+    b"xx path=usr/x\n",
+    b"-5 path=usr/x\n",
+    b"14 path usr/x\n",
+    b"13 path=usr/x",
+    b"99 path=usr/x\n",
+], ids=["laenge-null", "keine-ziffer", "negativ", "ohne-gleich", "ohne-zeilenende", "laenge-zu-gross"])
+def test_ein_fehlerhafter_pax_kopf_wird_abgelehnt(tmp_path, pax):
+    oben = _rohschicht([(tarfile.REGTYPE, b"usr/a", b"x"), (tarfile.XHDTYPE, b"PaxHeader/x", pax), (tarfile.REGTYPE, b"kurz", b"x")])
+    with pytest.raises(SperreFehlt):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+@pytest.mark.parametrize("pax", [b"0 path=usr/x\n", b"xx path=usr/x\n", b"-5 path=usr/x\n", b"14 path usr/x\n", b"13 path=usr/x",
+                                 b"99 path=usr/x\n", b"0 \n"])
+def test_pax_kopf_pruefung_lehnt_fehlerhafte_saetze_selbst_ab(pax):
+    with pytest.raises(SperreFehlt, match="PAX-Kopf"):
+        image_sperre._pax_schluessel(pax)
+
+
+def test_ein_index_dessen_innerer_verweis_einen_unpassenden_medientyp_traegt_wird_abgelehnt(tmp_path):
+    dokument = {"manifests": [{"digest": "<M1>", "mediaType": "application/x-unbekannt"}]}
+    with pytest.raises(SperreFehlt, match="Medientyp"):
+        pruefe_sperre(_archiv_mit_dokument(tmp_path, dokument, OCI_INDEX))

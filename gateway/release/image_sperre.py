@@ -24,7 +24,10 @@ Namensregel: Jeder Eintragsname (auch Loesch-Markierungen) muss nach Entfernen v
 entsprechen und ohne `..` auskommen, sonst ist das Image abgelehnt (ein Buildkit-Image hat solche Namen nie; das Entpacken
 im Container legte sie auf denselben Pfad wie die Normalform). Der Wurzeleintrag ist als Ordner erlaubt, sonst abgelehnt;
 eine Opaque-Markierung an der Wurzel ist immer abgelehnt. Globale PAX-Kopfzeilen und ein GNU-Langname zusammen mit PAX-`path`
-am selben Eintrag sind abgelehnt (Laufzeiten lesen den Namen uneinheitlich).
+am selben Eintrag sind abgelehnt (Laufzeiten lesen den Namen uneinheitlich). Im Hauptkopf muss das Groessenfeld aus Oktalziffern
+mit Leerzeichen vorn und Leerzeichen oder NUL hinten bestehen; das Praefixfeld ist nur bei Magic `ustar\\0` und ohne STAR-Trailer
+zugelassen (Python und Go lesen beides sonst verschieden). Eine Opaque-Markierung laesst die in derselben Schicht angelegten
+Symlinks stehen, ein einzelnes `.wh.` entfernt sie.
 
 Symlinks des ganzen Images werden ueber alle Schichten gefuehrt (Loesch-Markierungen entfernen sie). Ein Eintrag, dessen
 Vorfahr ein Symlink ist, ist abgelehnt, wenn der aufgeloeste Pfad unter `app/` liegt oder nicht bestimmbar ist (Schleife,
@@ -153,6 +156,21 @@ def _pax_schluessel(inhalt: bytes) -> list[str]:
     return schluessel
 
 
+def _pruefe_kopffelder(daten: bytes, eintrag: tarfile.TarInfo) -> None:
+    """Felder des Hauptkopfes, die Python und Go verschieden lesen: Das Groessenfeld nur als Oktalziffern mit Leerzeichen vorn
+    und Leerzeichen oder NUL hinten (Python schneidet am ersten NUL ab, Go trimmt fuehrende NUL); das Praefixfeld nur bei Magic
+    `ustar\\0` und ohne STAR-Trailer (Python stellt es immer vor den Namen, Go nur bei USTAR, bei STAR nur 131 Byte)."""
+    kopf = daten[eintrag.offset_data - 512:eintrag.offset_data]
+    if len(kopf) != 512:
+        raise SperreFehlt(f"Eintrag {eintrag.name!r}: Hauptkopf nicht lesbar")
+    if not re.fullmatch(rb" *[0-7]*[ \0]*", kopf[124:136]):
+        raise SperreFehlt(f"Eintrag {eintrag.name!r}: Groessenfeld nicht eindeutig lesbar: Python und Go lesen die Groesse verschieden")
+    if kopf[508:512] == b"tar\0":
+        raise SperreFehlt(f"Eintrag {eintrag.name!r}: STAR-Kopf: Python und Go lesen das Praefix verschieden")
+    if kopf[257:263] != b"ustar\0" and kopf[345:500].strip(b"\0"):
+        raise SperreFehlt(f"Eintrag {eintrag.name!r}: Praefixfeld ausserhalb von USTAR: Python liest es als Teil des Namens, Go nicht")
+
+
 def _pruefe_namensquellen(daten: bytes, eintrag: tarfile.TarInfo) -> None:
     """Je Eintrag hoechstens ein Kopf je Art (GNU `L`, `K`, PAX `x`), nur PAX-Schluessel der Positivliste, kein Sparse und
     kein GNU-Langname zusammen mit PAX-path: Python und Go lesen sonst verschiedene Namen oder Inhalte."""
@@ -234,7 +252,9 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
         with tarfile.open(fileobj=io.BytesIO(daten), mode="r:") as schicht:
             eigene: dict[str, bytes] = {}
             ersetzt: list[str] = []
+            eigene_links: set[str] = set()  # in dieser Schicht angelegte Symlinks
             for eintrag in schicht:
+                _pruefe_kopffelder(daten, eintrag)
                 name = _bereinigt(eintrag.name)
                 if name in ("", "."):
                     if not eintrag.isdir():
@@ -246,13 +266,17 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                 ordner, _, datei = name.rpartition("/")
                 if datei == ".wh..wh..opq" or datei.startswith(".wh."):
                     _pruefe_symlinks(name, links, False)
-                    if datei == ".wh..wh..opq":
+                    opaque = datei == ".wh..wh..opq"
+                    if opaque:
                         ziel = ordner
                         if not ziel:  # Buildkit erzeugt das nie; Laufzeiten werten es uneinheitlich aus: geschlossen scheitern
                             raise SperreFehlt("Opaque-Markierung an der Wurzel des Images: der gelesene Stand waere nicht belastbar")
                     else:
                         ziel = f"{ordner}/{datei[4:]}" if ordner else datei[4:]
-                    for pfad in [p for p in links if p.startswith(ziel + "/") or (p == ziel and datei != ".wh..wh..opq")]:
+                    # Opaque laesst die in dieser Schicht angelegten Links stehen (containerd und moby behalten, was die Schicht
+                    # selbst anlegt); ein einzelnes `.wh.` entfernt sie alle
+                    for pfad in [p for p in links if (p.startswith(ziel + "/") and not (opaque and p in eigene_links))
+                                 or (p == ziel and not opaque)]:
                         del links[pfad]
                     for pfad in [p for p in stand if p == ziel or p.startswith(ziel + "/")]:
                         del stand[pfad]
@@ -265,8 +289,10 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                         del links[pfad]
                 if eintrag.issym():
                     links[name] = eintrag.linkname
+                    eigene_links.add(name)
                 else:
                     links.pop(name, None)
+                    eigene_links.discard(name)
                 if name == PAKET or name.startswith(PAKET + "/"):
                     raise SperreFehlt(f"Paket {PAKET}/ im Image: es ginge beim Import der Datei {BETRIEBSART} vor: {name}")
                 if name == BAUM.rstrip("/") or name.startswith(BAUM):
