@@ -1,7 +1,19 @@
 """Kundensichtbare Texte des Gateways nennen den Produktnamen Setwell, nicht SmartHeat."""
+import pytest
+from world import GatewayWorld
+
 from smartheat_gateway import lokale_texte
+from smartheat_gateway.diagnose import render_html
 from smartheat_gateway.drivers.base import DRIVER_ERROR_TEXTE
+from smartheat_gateway.geraet_host import GatewayDeviceHost
 from smartheat_gateway.texts import SHG_TEXTS
+
+
+@pytest.fixture
+def world(data_dir, monkeypatch, clock):
+    world = GatewayWorld(data_dir, monkeypatch, clock)
+    yield world
+    world.close()
 
 
 def test_der_meldungspraefix_des_gateways_heisst_setwell():
@@ -18,11 +30,15 @@ def test_der_texte_katalog_der_geraeteseite_nennt_kein_smartheat():
         assert [k for k, t in lokale_texte.alle(sprache).items() if "smartheat" in t.lower()] == []
 
 
-def test_der_meldungstext_des_gateways_nennt_den_produktnamen_setwell():
-    from smartheat_core import meldungen
+def test_die_geraeteseite_nennt_in_den_meldungen_des_geraets_den_produktnamen_setwell(world):
+    """Ganzer Weg: der Geraetekern rendert mit den Texten des Hosts, Snapshot und Seite zeigen sie."""
+    world.start_runtime()
+    world.device.soll_quelle_aus(True, 21.0)
+    world.device.schritt()
+    (meldung,) = world.geraet.snapshot()["meldungen"]
+    assert "Setwell regelt weiter" in meldung["text"] and "smartheat" not in meldung["text"].lower()
+    assert "smartheat" not in render_html(world.geraet.snapshot(), "de").lower()
 
-    assert SHG_TEXTS.produkt == "Setwell"
-    for meldung in (meldungen.neu("meldung.nur_lesen"), meldungen.neu("meldung.geraet_doppelt"),
-                    meldungen.neu("meldung.soll_quelle_aus", wirksam=20.0)):
-        assert "smartheat" not in SHG_TEXTS.text(meldung).lower()
-    assert SHG_TEXTS.text(meldungen.neu("meldung.nur_lesen")).startswith("Setwell liest nur mit")
+
+def test_das_gateway_traegt_seine_texte_in_den_geraetehost_ein():
+    assert GatewayDeviceHost.texts is SHG_TEXTS and SHG_TEXTS.produkt == "Setwell"
