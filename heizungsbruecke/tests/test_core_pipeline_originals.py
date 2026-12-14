@@ -749,15 +749,15 @@ def test_the_aux_restore_checks_the_lock_of_the_lever_it_writes_not_of_the_first
     assert binding.restored, "die Hilfswerte wurden zurueckgestellt"
 
 
-def _neustart_im_kaelteschutz(make_store, clock, originals, aux_error=None):
+def _neustart_im_kaelteschutz(make_store, clock, originals, aux_error=None, ha=None, laeuft=True):
     """Der Kaelteschutz hat unter der Sperre geschrieben (Merker `hat_geschrieben`), die Anlage steht auf den Maximalwerten,
     der Wiederherstellungspunkt kennt alle drei Hebel; `originals` sind die schon gemerkten Ursprungswerte. Dann startet
-    der Prozess neu und der Marker wird neu gesetzt."""
-    ha = Ha()
+    der Prozess neu und der Marker wird neu gesetzt (`laeuft=False`: der Kaelteschutz ist schon beendet)."""
+    ha = Ha() if ha is None else ha
     erster, store, binding, _ = _neu_merken(make_store, clock, ha, aux_error=aux_error)
     store.update(
         originals=originals, restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0},
-        emergency_boost_active=True, hat_geschrieben=True,
+        emergency_boost_active=laeuft, hat_geschrieben=True,
     )
     for lever, entity in (("curve", "number.hk"), ("room_setpoint", "number.normal"), ("heat_limit", "number.swu")):
         ha.states[entity] = erster.range_of(lever)[1]
@@ -847,3 +847,66 @@ def test_an_unreadable_heat_limit_in_a_write_group_leaves_the_room_setpoint_to_t
     assert ha.writes == [("number.normal", pipeline.range_of("room_setpoint")[1])]
     assert ha.states["number.hk"] == 0.75 and ha.states["number.swu"] == 18.0
     assert store.state.emergency_boost_active
+
+
+def test_a_restart_in_the_cold_protection_with_an_unknown_lever_completes_the_marker(make_store, clock):
+    """Der Hebel `Ursprung unbekannt` haelt den Marker nicht offen: sonst meldete er nach 24 h eine Stoerung, die nur
+    das Boost-Ende loest."""
+    _, store, _, erledigt = _neustart_im_kaelteschutz(make_store, clock, {"curve": 0.75, "room_setpoint": 20.0})
+
+    assert erledigt == [True]
+    assert "heat_limit" not in store.state.originals
+
+
+def test_a_restart_after_the_cold_protection_ended_takes_the_live_value_as_the_original(make_store, clock):
+    """Ohne laufenden Boost ist der Live-Wert kein Boost-Wert: der Hebel gilt nicht als `Ursprung unbekannt`."""
+    ha = Ha()
+    _, store, _, _ = _neustart_im_kaelteschutz(
+        make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, ha=ha, laeuft=False)
+
+    assert store.state.originals["heat_limit"] == ha.states["number.swu"]
+
+
+def test_a_new_marker_without_a_boost_forgets_the_unknown_levers_of_the_old_one(make_store, clock):
+    """Wer nach einem zweiten Neu-Merken (Marker ohne Schreiben davor) einen Hebel nicht lesen kann, bleibt gesperrt: die
+    `Ursprung unbekannt`-Fuehrung des ersten Merkens gilt nicht weiter."""
+    ha = UnlesbarHa()
+    neustart, store, _, _ = _neustart_im_kaelteschutz(make_store, clock, {"curve": 0.75, "room_setpoint": 20.0}, ha=ha)
+    ha.unlesbar.add("number.swu")
+    store.update(hat_geschrieben=False)
+    neustart.ursprung_neu_merken(lambda: None)
+    store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})
+    ha.writes.clear()
+
+    neustart.set_boosts(False, True, kaelteschutz=True)
+
+    assert "number.swu" not in [entity for entity, _ in ha.writes]
+    assert ha.writes, "die uebrigen Hebel des Kaelteschutzes schreiben"
+
+
+def _abmelden_mit_gesperrtem_hebel(make_store, clock, wert, abschluss):
+    """Die Heizgrenze ist unlesbar und hat nur einen Ursprungswert des Servers: sie bleibt beim Zurueckstellen gesperrt."""
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    store = make_store()
+    gemeldet = []
+    pipeline = LeverPipeline(store, AuxBinding(ha), SAFETY, clock=clock, server_originals=lambda: {"heat_limit": wert},
+                             notify=lambda key, state, meldung: gemeldet.append(meldung))
+    clock.advance(WEISHAUPT_MODBUS.settle_seconds + 1)
+    pipeline.ursprung_neu_merken(lambda: None)
+    store.update(restore_point={"curve": 0.5, "room_setpoint": 19.0, "heat_limit": 17.0}, boost_active=True)
+    assert abschluss(pipeline) is True
+    return gemeldet
+
+
+def test_the_sign_off_names_the_value_of_a_locked_lever_with_a_decimal_comma(make_store, clock):
+    gemeldet = _abmelden_mit_gesperrtem_hebel(make_store, clock, 17.5, lambda p: p.restore_and_clear(True))
+
+    assert len(gemeldet) == 1 and "17,5" in gemeldet[0].params["werte"]
+
+
+def test_a_pause_reports_nothing_about_a_locked_lever(make_store, clock, caplog):
+    """Eine Pause leert nichts: der Hebel behaelt seinen Ursprungswert fuer den naechsten Versuch, kein Hinweis."""
+    with caplog.at_level("WARNING"):
+        gemeldet = _abmelden_mit_gesperrtem_hebel(make_store, clock, 18.0, lambda p: p.restore_for_pause())
+
+    assert gemeldet == [] and "nicht zurueckgestellt" not in caplog.text
