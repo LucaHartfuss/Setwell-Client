@@ -61,5 +61,19 @@ def test_die_tabellen_des_geraets():
     assert kennung.HERSTELLER_DER_PLATTFORM == {"mypyllant": "vaillant", "mqtt": "vaillant", "vicare": "viessmann",
                                                 "weishaupt_modbus": "weishaupt"}
     assert kennung.TREIBER == {
-        "vicare_cloud": ("viessmann", ("installation_id", "gateway_serial", "device_id")),
-        "simulation": ("simulation", ("lever_set",))}
+        "vicare_cloud": ("viessmann", ("installation_id", "gateway_serial", "device_id"), None),
+        "simulation": ("simulation", ("lever_set",), None),
+        "weishaupt_modbus": ("weishaupt", (), "waermepumpe")}
+
+
+def test_die_kennung_der_waermepumpe_hat_einen_festen_anlagenteil_ohne_adresse():
+    texte = {kennung.aus_treiber("weishaupt_modbus", {"adresse": adresse, "heizkreis": 1, "poll_seconds": 60.0})
+             for adresse in ("192.168.1.10", "10.0.0.7")}
+    assert texte == {'{"anlage":"waermepumpe","hersteller":"weishaupt","nummer":1}'}
+    assert kennung.aus_treiber("weishaupt_modbus", {"heizkreis": 1}) in texte
+
+
+@pytest.mark.parametrize("parameter", [{"adresse": "192.168.1.10"}, {"heizkreis": "0"}, {"heizkreis": True}, None])
+def test_die_kennung_der_waermepumpe_scheitert_laut_ohne_heizkreis(parameter):
+    with pytest.raises(kennung.KennungFehler):
+        kennung.aus_treiber("weishaupt_modbus", parameter)

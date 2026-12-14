@@ -50,8 +50,8 @@ def _anzeige(zustand="regelt", **changes):
 
 def test_capabilities_and_version(welt):
     assert (welt.host.host, welt.host.version) == ("gateway", GATEWAY_VERSION)
-    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud"], "zigbee": True, "updater": True,
-                                         "testphase": True, "kaelteschutz": True, "programm": True}
+    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud", "weishaupt_modbus"], "zigbee": True,
+                                         "updater": True, "testphase": True, "kaelteschutz": True, "programm": True}
 
 
 def test_programm_nur_mit_zonendaten_uhr_port_und_thermostat(welt, monkeypatch):
@@ -76,8 +76,8 @@ def test_programm_ohne_konfiguration_meldet_der_host_es_nicht(welt):
 
 def test_locked_the_hello_carries_nur_lesen_and_denies_kaelteschutz_and_programm(welt, monkeypatch):
     monkeypatch.setattr(betriebsart, "GESPERRT", True)
-    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud"], "zigbee": True, "updater": True,
-                                         "testphase": True, "nur_lesen": True}
+    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud", "weishaupt_modbus"], "zigbee": True,
+                                         "updater": True, "testphase": True, "nur_lesen": True}
 
 
 def test_unlocked_the_hello_has_no_nur_lesen_and_the_rest_unchanged(welt):
@@ -218,7 +218,7 @@ def test_the_gateway_reports_the_ways_of_its_drivers(welt):
     assert set(registry.driver_ids()) <= set(gh.WEG_JE_TREIBER)
     assert welt.host.wege() == sorted({gh.WEG_JE_TREIBER[t] for t in registry.driver_ids()})
     assert all(isinstance(weg, str) and weg for weg in welt.host.wege())
-    assert welt.host.wege() == ["simulation", "viessmann_vicare"]
+    assert welt.host.wege() == ["simulation", "viessmann_vicare", "weishaupt_modbus"]
 
 
 def test_a_runtime_relevant_configuration_requests_a_restart(welt):
@@ -656,11 +656,12 @@ def test_a_bound_thermostat_that_the_mirror_knows_as_a_sensor_is_refused(welt, c
 
 def test_a_bound_thermostat_is_accepted_when_it_is_a_thermostat_unknown_undefined_or_not_bound(welt):
     _z2m_dazu(welt)
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": THERMO}) is None
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": FERN}) is None  # kein definiertes Geraet
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": None}) is None
-    assert welt.host.treiber_pruefen(SIM_BINDUNG) is None
+    sim = {**SIM_BINDUNG, "hebelsatz": "viessmann_vicare"}  # config_check legt den Hebelsatz des Kreises mit hinein
+    assert welt.host.treiber_pruefen({**sim, "thermostat": THERMO}) is None
+    assert welt.host.treiber_pruefen({**sim, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
+    assert welt.host.treiber_pruefen({**sim, "thermostat": FERN}) is None  # kein definiertes Geraet
+    assert welt.host.treiber_pruefen({**sim, "thermostat": None}) is None
+    assert welt.host.treiber_pruefen(sim) is None
 
 
 def test_the_thermostat_check_comes_before_the_driver_check(welt):

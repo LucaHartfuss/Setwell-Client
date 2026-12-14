@@ -32,7 +32,13 @@ from smartheat_runtime.app import Loaded, RestoreParts, StartFailure
 from smartheat_runtime.dokument_config import ConfigError, ConfigFormError
 from smartheat_runtime.ports import NotifySink, SignalSource, StatusSink, TriggerSource
 from smartheat_runtime.raum import RaumPublisher
-from smartheat_runtime.roles import ALL_ROLES, REQUIRED_ROLES_BY_LEVER_SET, ChannelManifest, ManifestError
+from smartheat_runtime.roles import (
+    ALL_ROLES,
+    REQUIRED_ROLES_BY_LEVER_SET,
+    REQUIRED_ROLES_READONLY,
+    ChannelManifest,
+    ManifestError,
+)
 from smartheat_runtime.runtime import EV_LOCAL_CHECK
 from smartheat_runtime.runtime_config import BATTERY_LOW_FLAG, BATTERY_PERCENT, BatteryRef, BootInfo
 from smartheat_runtime.soll_eingang import UebersteuerungsWeg, portal_beim_start
@@ -59,8 +65,12 @@ NOT_CONFIGURED_HINT = "Gateway ist noch nicht eingerichtet - die Einrichtung lae
 def build_manifest(driver, raeume: tuple[tuple[int, tuple[str, ...]], ...] = ()) -> ChannelManifest:
     """`raeume`: (Nummer, Fuehler) je Raum mit Fuehler; jeder bekommt die Referenz `raum:<n>`."""
     refs = {"room_actual": REF_ROOM_MEAN, "room_target": REF_ROOM_TARGET, **driver.signals()}
-    lever_set = driver.description.lever_set.id
-    missing = [role for role in REQUIRED_ROLES_BY_LEVER_SET[lever_set] if role not in refs]
+    lever_set = driver.description.lever_set
+    # Nur der Treiber entscheidet, ob er nur liest: ohne einen einzigen Hebel gelten die Lese-Rollen, sonst alle Rollen
+    # des Hebelsatzes. Weder Konfiguration noch Hebelsatz-Name noch Server schalten das um.
+    nur_lesend = not any(driver.has(hebel) for hebel in lever_set.levers)
+    pflicht = REQUIRED_ROLES_READONLY if nur_lesend else REQUIRED_ROLES_BY_LEVER_SET[lever_set.id]
+    missing = [role for role in pflicht if role not in refs]
     if missing:
         raise ManifestError(f"Treiber liefert Pflicht-Rollen nicht: {', '.join(missing)}")
     return ChannelManifest(refs={role: refs[role] for role in ALL_ROLES if role in refs},
@@ -69,10 +79,9 @@ def build_manifest(driver, raeume: tuple[tuple[int, tuple[str, ...]], ...] = ())
 
 def check_lever_set(driver, lever_set_id: str) -> None:
     """Binding (Treiber) und lokale Sicherheitswerte (Konfiguration) muessen denselben Hebelsatz meinen (Regel 4)."""
-    driver_set = driver.lever_set_id
-    if driver_set != lever_set_id:
+    if not gateway_config.hebelsatz_passt(driver, lever_set_id):
         raise ConfigError(
-            f"Hebelsatz des Treibers ({driver_set}) weicht von der Konfiguration ({lever_set_id}) ab – "
+            f"Hebelsatz des Treibers ({driver.lever_set_id}) weicht von der Konfiguration ({lever_set_id}) ab – "
             f"{dokument_config.RECONFIGURE_HINT}"
         )
 

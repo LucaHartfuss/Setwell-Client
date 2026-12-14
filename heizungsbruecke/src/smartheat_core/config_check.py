@@ -94,7 +94,7 @@ RAUM_FELDER = ("raum", "name", "rolle", "fuehler", "soll_quelle", "versatz_k", "
 WEGE = ("vaillant_myvaillant", "vaillant_ebus", "viessmann_vicare", "weishaupt_modbus", "simulation")
 WEG_DER_PLATTFORM = {"mypyllant": "vaillant_myvaillant", "mqtt": "vaillant_ebus", "vicare": "viessmann_vicare",
                      "weishaupt_modbus": "weishaupt_modbus"}
-WEG_DES_TREIBERS = {"vicare_cloud": "viessmann_vicare", "simulation": "simulation"}
+WEG_DES_TREIBERS = {"vicare_cloud": "viessmann_vicare", "simulation": "simulation", "weishaupt_modbus": "weishaupt_modbus"}
 #: Gateway: Kopie aus smartheat_device.wire (BINDUNG_GATEWAY_FIELDS, TREIBER_FIELDS); test_core_vertrag_pin.py haelt sie
 #: gleich, die Pruefung importiert den Geraetekern nicht. Die Bindung hat genau diese Felder (V1 ist strikt, R10).
 GATEWAY_BINDUNG_FELDER = ("treiber", "thermostat")
@@ -610,7 +610,7 @@ def _pruefen(neu: Mapping, rastung: Rastung | None, *, host: str,
         if host == HOST_HA:
             if (details := treiber_pruefen(kreisansicht.dokument_aus_sicht(pruefsicht))) is not None:
                 return Ablehnung(ROLLE_UNZULAESSIG, details)
-        elif (details := treiber_pruefen(dict(pruefsicht["bindung"]))) is not None:
+        elif (details := treiber_pruefen({**pruefsicht["bindung"], "hebelsatz": pruefsicht["hebelsatz"]})) is not None:
             # Das gebundene Thermostat ist kein Thermostat: eine Rolle, kein Treiberparameter (sonst liest der Kunde
             # einen Text ueber den Treiber).
             return Ablehnung(ROLLE_UNZULAESSIG if details.get("feld") == "thermostat" else TREIBER_PARAMETER, details)
