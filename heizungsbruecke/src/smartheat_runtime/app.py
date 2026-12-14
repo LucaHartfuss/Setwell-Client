@@ -191,6 +191,15 @@ class Host(Protocol):
         """Konfiguration pruefen, Signale und Anlage vorbereiten; wirft StartFailure."""
         ...
 
+    def ursprung_offen(self) -> bool:
+        """Sind die Ursprungswerte neu zu merken, weil der Kreis zuvor ohne eigenes Schreiben (Schreibsperre) lief? Ein Host
+        mit Sperre legt hier unter der Sperre den Marker an und antwortet False; ohne Sperre gilt der Marker. Wirft nie."""
+        ...
+
+    def ursprung_erledigt(self) -> None:
+        """Die Ursprungswerte sind vollstaendig neu gemerkt: den Marker entfernen. Wirft nie."""
+        ...
+
     def lesebetrieb_moeglich(self, binding: object) -> bool:
         """Darf der Kreis nach dem Ende des Abos lesen und melden, ohne je zu schreiben? Nur, wenn der Host die
         Schreibsperre kennt und `binding` (der Treiber des Kreises) nachweislich gehuellt ist; sonst Ruhezustand. Der Wert
@@ -978,6 +987,9 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
         uhr_vertrauen=uhr.UhrVertrauen(host.uhr_antwort, clock=clock),
         lesebetrieb_moeglich=host.lesebetrieb_moeglich(loaded.binding),
     )
+    # Lief der Kreis zuvor unter der Schreibsperre, sind seine Ursprungswerte veraltet: vor jedem Schreiben neu merken.
+    if host.ursprung_offen():
+        rt.override.ursprung_neu_merken(host.ursprung_erledigt)
     # Abo-Status erst hier: Abschluss-Start und lokaler Modus brauchen Manifest und Clamps.
     # "unknown" (accounts-api nicht erreichbar) startet normal -- fail-open.
     now = wallclock.now()

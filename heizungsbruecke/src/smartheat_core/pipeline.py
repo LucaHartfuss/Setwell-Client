@@ -163,6 +163,9 @@ class LeverPipeline:
         self.comfort_start_heute_gesperrt = False
         # Schon als INFO gemeldete Ablehnungen (Boost-Art, Grund, Tag), nur Laufzeit; weitere Meldungen gehen auf DEBUG.
         self._abgelehnt_gemeldet: set[tuple[str, str, str]] = set()
+        # Gesetzt, solange die Ursprungswerte nach einer Zeit ohne eigenes Schreiben neu zu merken sind (siehe
+        # ursprung_neu_merken); der Aufruf meldet dem Host, dass sie vollstaendig sind. Nur Laufzeit.
+        self._ursprung_erledigt: Callable[[], None] | None = None
 
     @property
     def safety(self) -> LocalSafety:
@@ -606,7 +609,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(lever)
-            self._vor_dem_schreiben()
+            self._vor_dem_schreiben(lever)
             before = self._binding.physical_writes
             try:
                 self._binding.write(lever, target)
@@ -631,7 +634,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(members[0])
-            self._vor_dem_schreiben()
+            self._vor_dem_schreiben(members[0])
             before = self._binding.physical_writes
             group_write = getattr(self._binding, "write_group", None)
             try:
@@ -811,12 +814,14 @@ class LeverPipeline:
                 logger.exception("Hinweis zum Tageslimit fehlgeschlagen")
         raise WriteBudgetExhausted(lever, limit)
 
-    def _vor_dem_schreiben(self) -> None:
-        """Merkt `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
+    def _vor_dem_schreiben(self, lever: str) -> None:
+        """Wirft DeviceWriteError, solange die Ursprungswerte neu zu merken sind (`ursprung_neu_merken`). Merkt sonst
+        `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
         mitten darin, fehlt der Merker nicht (ein Lesebetrieb gaebe die Werte sonst nicht zurueck; lieber spaeter unnoetig
         zurueckschreiben als einen Hebel stehen lassen). Best effort: ein Speicherfehler haelt den Stand im Speicher und
         warnt, der Schreibvorgang geht trotzdem hinaus. Verschluckt der Host die Aufrufe (`schreibt_physisch=False`),
         bleibt der Merker aus."""
+        self._ursprung_sperre(lever)
         if (self._store.state.hat_geschrieben or not self._schreibt_physisch
                 or isinstance(self._binding, NurLesenBinding)):
             return  # im Lesebetrieb oder bei verschluckten Schreibaufrufen geht nichts hinaus
@@ -899,7 +904,7 @@ class LeverPipeline:
                     raise DeviceWriteError(lever, self._binding.ref(lever), error) from error
                 if not prepared:
                     self._check_daily_budget(lever)
-            self._vor_dem_schreiben()
+            self._vor_dem_schreiben(lever)
             before = self._binding.physical_writes
             try:
                 switched = self._binding.prepare()
@@ -1025,7 +1030,51 @@ class LeverPipeline:
         schon ein gelernter). Ein Lesefehler ist kein Fehler: der naechste Aufruf versucht es erneut. Danach
         die Hilfs-Ursprungswerte (_capture_aux)."""
         self._capture_lever_originals()
-        self._capture_aux()
+        aux_bekannt = self._capture_aux()
+        if self._ursprung_erledigt is not None and aux_bekannt and self._originals_vollstaendig():
+            erledigt, self._ursprung_erledigt = self._ursprung_erledigt, None
+            try:
+                erledigt()
+            except Exception:
+                logger.exception("Ursprungswerte neu gemerkt, der Host hat es nicht vermerkt")
+
+    def _originals_vollstaendig(self) -> bool:
+        return all(
+            self._store.state.originals.get(lever) is not None
+            for lever in self._description.restore_originals if self._binding.has(lever)
+        )
+
+    def ursprung_neu_merken(self, erledigt: Callable[[], None]) -> None:
+        """Der Kreis lief ohne eigenes Schreiben (der Host verschluckte jeden Schreibaufruf), die gemerkten
+        Ursprungswerte stammen also aus der Vergangenheit und die Anlage kann seither von Hand veraendert worden sein.
+        Vor dem ersten Schreiben werden sie neu gemerkt: alles, was aus dem Lauf ohne Schreiben stammt (Ursprungs- und
+        Hilfs-Ursprungswerte, Wiederherstellungspunkt, zurueckgestellte Serverwerte, Boost- und Kaelteschutz-Flags,
+        die dort nichts geschrieben haben), wird verworfen, und die Anlage wird frisch gelesen. Bis alle Werte
+        gelesen sind, scheitert jedes Schreiben als normaler Schreibfehler (der Server wiederholt); `erledigt`
+        ruft die Pipeline einmal, sobald sie vollstaendig sind.
+
+        Hat der Kern schon geschrieben (`hat_geschrieben`), sind die gemerkten Werte die richtigen und die Live-Werte
+        gelernte: dann wird nichts verworfen und `erledigt` sofort gerufen."""
+        if self._store.state.hat_geschrieben:
+            erledigt()
+            return
+        try:
+            self._store.update(
+                originals={}, aux_originals={}, restore_point={}, deferred_levers=(),
+                boost_active=False, emergency_boost_active=False, kaelteschutz_art=None, kaelteschutz_seit=None,
+                boost_since=None,
+            )
+        except Exception:
+            logger.exception("Verworfene Ursprungswerte nicht gespeichert, gelten bis zum naechsten Speichern nicht")
+        self._ursprung_erledigt = erledigt
+        self.capture_originals()
+
+    def _ursprung_sperre(self, lever: str) -> None:
+        """Solange die Ursprungswerte neu zu merken sind, geht nichts an die Anlage. Wirft DeviceWriteError."""
+        if self._ursprung_erledigt is not None:
+            raise DeviceWriteError(
+                lever, self._binding.ref(lever), RuntimeError("Ursprungswerte der Anlage noch nicht neu gemerkt"),
+            )
 
     def _capture_aux(self) -> bool:
         """Hilfs-Ursprungswerte (aux_originals) einmal und vollstaendig merken; True, wenn sie bekannt sind oder das
@@ -1055,7 +1104,7 @@ class LeverPipeline:
             )
 
     def _restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float]) -> None:
-        self._vor_dem_schreiben()
+        self._vor_dem_schreiben(next(iter(levers), self._description.lever_set.levers[0]))
         before = self._binding.physical_writes
         try:
             self._binding.restore_aux(values, levers=levers)
@@ -1073,9 +1122,9 @@ class LeverPipeline:
             state = self._store.state
             if (
                 not self._binding.has(lever) or state.originals.get(lever) is not None
-                or state.restore_point.get(lever) is not None
+                or (state.restore_point.get(lever) is not None and self._ursprung_erledigt is None)
             ):
-                continue
+                continue  # beim Neu-Merken zaehlt der Punkt nicht: es gab kein eigenes Schreiben, jeder Lesewert ist Ursprung
             if (
                 (state.boost_active or state.emergency_boost_active)
                 and lever in boost_levers and lever not in self._description.optional_restore

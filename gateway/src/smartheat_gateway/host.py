@@ -143,6 +143,26 @@ class GatewayHost:
     def ursprungswerte_server(self) -> dict:
         return self._geraet.ursprungswerte_server(self.konfiguration, self._leer_abmelden, self.kreis)
 
+    def ursprung_offen(self) -> bool:
+        """Sind die Ursprungswerte neu zu merken, weil der Kreis zuvor unter der Schreibsperre lief? Unter der Sperre
+        legt der Aufruf den Marker an und antwortet False (es wird nichts geschrieben); ohne Sperre gilt der Marker."""
+        marker = self._paths.ursprung_marker(self.kreis)
+        if betriebsart.schreiben_gesperrt():
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+            except OSError as error:
+                logger.warning("Marker der Schreibsperre nicht gesetzt (%s)", type(error).__name__)
+            return False
+        return marker.exists()
+
+    def ursprung_erledigt(self) -> None:
+        """Die Ursprungswerte sind neu gemerkt: Marker entfernen."""
+        try:
+            self._paths.ursprung_marker(self.kreis).unlink(missing_ok=True)
+        except OSError as error:
+            logger.warning("Marker der Schreibsperre nicht entfernt (%s)", type(error).__name__)
+
     def lesebetrieb_moeglich(self, binding: object) -> bool:
         """Lesebetrieb ohne Abo nur bei Schreibsperre und gehuelltem Treiber (`betriebsart.lesebetrieb_moeglich`)."""
         return betriebsart.lesebetrieb_moeglich(binding)

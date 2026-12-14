@@ -8,6 +8,7 @@ from configs import SENSOR, bedienung, konfiguration
 from world import GatewayWorld
 
 from smartheat_core import kreisansicht
+from smartheat_core.pipeline import DeviceWriteError
 from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers.simulation import SimulationDriver
 from smartheat_runtime.status import KREIS_ZUSTAND_REGELT, KREIS_ZUSTAND_TESTPHASE
@@ -57,11 +58,6 @@ def _stand_mit_sperre(world: GatewayWorld, monkeypatch) -> None:
     assert world.status()["zustand"] == KREIS_ZUSTAND_TESTPHASE
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ursprungswerte unter der Sperre gemerkt; Paket Einschalten des Schreibens (BB-16/17) behebt, "
-    "blockiert das Einschalt-Release",
-)
 def test_the_originals_are_taken_anew_before_the_first_write_after_the_lock_ends(world, monkeypatch):
     _stand_mit_sperre(world, monkeypatch)
     # Der Eigentuemer hat die Anlage in der Zwischenzeit von Hand veraendert (ViCare-App).
@@ -98,3 +94,135 @@ def test_nothing_is_written_while_the_lock_stands_and_the_originals_follow_the_p
     vorher = _anlage_lesen(world)
     _viertelstunden(world, 8)
     assert _anlage_lesen(world) == vorher
+
+
+def _ohne_sperre_starten(world: GatewayWorld, monkeypatch, version: int = 2) -> None:
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    world.start_runtime()
+    world.connect()
+    world.bedienung_senden(bedienung(21.0), version)
+
+
+def _anlage_unlesbar(monkeypatch, *, hebel: str | None = None, aux: bool = False) -> None:
+    """Ein Hebel (die uebrigen bleiben lesbar, der Kern bekommt Daten) und/oder die Hilfswerte sind nicht lesbar."""
+    original_read, original_aux = SimulationDriver.read, SimulationDriver.read_aux
+
+    def lesen(self, lever):
+        if lever == hebel:
+            raise OSError("Anlage nicht erreichbar")
+        return original_read(self, lever)
+
+    def lesen_aux(self):
+        if aux:
+            raise OSError("Anlage nicht erreichbar")
+        return original_aux(self)
+
+    monkeypatch.setattr(SimulationDriver, "read", lesen)
+    monkeypatch.setattr(SimulationDriver, "read_aux", lesen_aux)
+
+
+def _runde(world: GatewayWorld) -> None:
+    _viertelstunden(world, 2)
+    world.answer(LEVERS)
+    _viertelstunden(world, 8)
+
+
+def _schreibversuch_scheitert(world: GatewayWorld) -> None:
+    """Der Server schickt Werte (eine Antwort setzt einen lesbaren Snapshot voraus): sie kommen nicht an die Anlage."""
+    _viertelstunden(world, 2)
+    with pytest.raises(DeviceWriteError):
+        world.result.override.apply_server_values(LEVERS)
+
+
+def _zustand(world: GatewayWorld) -> dict:
+    return world.result.store.state
+
+
+def test_without_the_marker_the_originals_stay(world, monkeypatch):
+    """Nie unter der Sperre gelaufen (Handaenderung, Neustart ohne Sperre): die gemerkten Ursprungswerte gelten."""
+    _stand_mit_sperre(world, monkeypatch)
+    gemerkt = dict(_zustand(world).originals)
+    assert gemerkt
+    world.paths.ursprung_marker(1).unlink()
+    _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
+
+    _ohne_sperre_starten(world, monkeypatch)
+    _viertelstunden(world, 2)
+    world.answer(LEVERS)
+    _viertelstunden(world, 4)
+
+    assert dict(_zustand(world).originals) == gemerkt
+
+
+def test_an_unreadable_plant_after_the_lock_ends_blocks_every_write_until_the_originals_are_taken(world, monkeypatch):
+    _stand_mit_sperre(world, monkeypatch)
+    marker = world.paths.ursprung_marker(1)
+    assert marker.exists(), "unter der Sperre wird der Uebergang vorgemerkt"
+    _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
+    heute = {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE}
+    anlage_vorher = (world.paths.sim_dir / "plant.json").read_bytes()
+
+    with monkeypatch.context() as lesefehler:
+        _anlage_unlesbar(lesefehler, hebel="level")  # ein Hebel nicht lesbar
+        _ohne_sperre_starten(world, monkeypatch)
+        _schreibversuch_scheitert(world)
+        assert (world.paths.sim_dir / "plant.json").read_bytes() == anlage_vorher, "nichts geschrieben"
+        assert marker.exists()
+        assert not _zustand(world).hat_geschrieben
+
+        world.start_runtime()  # Neustart bei weiter unlesbarer Anlage
+        world.connect()
+        _schreibversuch_scheitert(world)
+        assert (world.paths.sim_dir / "plant.json").read_bytes() == anlage_vorher
+        assert marker.exists()
+
+    with monkeypatch.context() as lesefehler:
+        _anlage_unlesbar(lesefehler, aux=True)  # die Hebel lesbar, die Hilfswerte nicht
+        world.start_runtime()
+        world.connect()
+        _schreibversuch_scheitert(world)
+        assert (world.paths.sim_dir / "plant.json").read_bytes() == anlage_vorher
+        assert marker.exists(), "der Marker faellt erst, wenn auch die Hilfswerte gemerkt sind"
+        assert {lever: _zustand(world).originals.get(lever) for lever in ORIGINALE} == heute
+
+    # Die Anlage ist wieder lesbar: Ursprungswerte neu (Hebel und Hilfswerte), erst dann faellt der Marker.
+    _runde(world)
+    zustand = _zustand(world)
+    assert {lever: zustand.originals.get(lever) for lever in ORIGINALE} == heute
+    assert zustand.aux_originals
+    assert not marker.exists()
+    assert zustand.hat_geschrieben, "danach schreibt der Kern"
+    assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} != heute
+
+
+def test_after_the_transition_the_restore_goes_to_the_hand_values_not_the_old_ones(world, monkeypatch):
+    _stand_mit_sperre(world, monkeypatch)
+    alt = dict(_zustand(world).originals)
+    _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
+    heute = {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE}
+    assert {lever: alt.get(lever) for lever in ORIGINALE} != heute
+
+    _ohne_sperre_starten(world, monkeypatch)
+    _viertelstunden(world, 2)
+    world.answer(LEVERS)
+    _viertelstunden(world, 8)
+    assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} != heute
+
+    assert world.result.override.restore_and_clear(True)
+    assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} == heute
+
+
+def test_a_plant_that_was_written_keeps_its_originals_even_with_the_marker(world, monkeypatch):
+    """Nach echtem Schreiben waeren die Live-Werte gelernte: kein Verwerfen, der Marker faellt."""
+    _stand_mit_sperre(world, monkeypatch)
+    gemerkt = dict(_zustand(world).originals)
+    world.result.store.update(hat_geschrieben=True)
+    _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
+
+    _ohne_sperre_starten(world, monkeypatch)
+    _viertelstunden(world, 2)
+    world.answer(LEVERS)
+    _viertelstunden(world, 4)
+
+    assert dict(_zustand(world).originals) == gemerkt
+    assert not world.paths.ursprung_marker(1).exists()
