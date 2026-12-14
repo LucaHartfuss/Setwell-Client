@@ -175,8 +175,11 @@ class Uebergabe:
         beendet, self._versuch_gestartet = self._versuch_gestartet, False
         if hotspot and (vorher != wlan.FUNK_HOTSPOT or beendet):  # neues Fenster samt Zaehler
             self._speichern_zaehler = 0
-            self._netze = []  # die Liste des letzten Fensters ist veraltet
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
+        if hotspot and vorher != wlan.FUNK_HOTSPOT:
+            # Nur ein wirklich neues Fenster macht die Liste veraltet; nach einem beendeten Versuch im selben Fenster
+            # gleicht die Seite weiter gegen sie ab (z. B. Name mit Randleerzeichen nach falschem Passwort).
+            self._netze = []
         versuch = self._versuch
         if beendet:
             self._versuch = None  # das Ergebnis liegt vor: nur `versuch` unten kann noch Profil werden

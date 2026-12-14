@@ -185,6 +185,24 @@ def test_netzliste_wird_mit_einem_neuen_fenster_geleert(uebergabe, funk):
     assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == []
 
 
+def test_netzliste_bleibt_nach_einem_beendeten_versuch_im_selben_fenster(uebergabe, funk):
+    funk.netze = ["Eins"]
+    anfrage(uebergabe, art="scan")
+    anfrage(uebergabe, art="speichern", ssid="Eins", passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung(fehler=wlan.VERSUCH_PASSWORT_FALSCH))  # Hotspot, vorher schon Hotspot
+    assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == ["Eins"]
+
+
+def test_netzliste_bleibt_bei_wiederholter_hotspot_meldung(uebergabe, funk):
+    funk.netze = ["Eins"]
+    anfrage(uebergabe, art="scan")
+    uebergabe.entscheidung_melden(entscheidung())
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == ["Eins"]
+
+
 # --- Protokoll ohne Socket ---
 
 
