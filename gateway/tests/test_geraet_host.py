@@ -277,6 +277,34 @@ def test_vergessen_removes_the_plant_state_but_keeps_device_and_simulation(welt)
     assert (welt.paths.device_dir / "konfiguration.json").exists() and (welt.paths.sim_dir / "plant.json").exists()
 
 
+def test_vergessen_removes_the_migration_backups_but_keeps_the_lock_and_its_backup(welt):
+    """Die Sicherungen `*.pre-<Release>` der Migrationen (device/, Kreisordner, runtime/) gehoeren zur alten Anlage und
+    fallen mit; die Rastung und ihre Sicherung bleiben wie die Rastung selbst."""
+    device_dir = welt.paths.device_dir
+    weg = [device_dir / "konfiguration.json.pre-0.0.2", welt.paths.backup(1).with_name("backup.json.pre-0.0.2"),
+           welt.paths.runtime_dir / "room_target.json.pre-0.0.2"]
+    bleibt = [welt.paths.rastung, device_dir / "sicherheitssatz.json.pre-0.0.2", device_dir / "konfiguration.json"]
+    for path in weg + bleibt + [welt.paths.backup(1)]:
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    verzeichnis = device_dir / "ordner.pre-1"  # nur Dateien sind Sicherungen: ein Verzeichnis mit dem Muster bleibt
+    verzeichnis.mkdir()
+    assert gh.vergessen(welt.paths) is True
+    assert not any(path.exists() for path in weg)
+    assert all(path.exists() for path in bleibt) and verzeichnis.is_dir()
+    assert not welt.paths.runtime_dir.exists()
+
+
+def test_a_device_migration_backup_that_cannot_be_deleted_keeps_the_backup_json(welt, monkeypatch):
+    """Scheitert das Loeschen einer Sicherung in device/, meldet vergessen keinen Erfolg: die Sicherung und backup.json
+    (der Wiederherstellungspunkt, der zuletzt faellt) bleiben."""
+    sicherung = welt.paths.device_dir / "konfiguration.json.pre-0.0.2"
+    for path in (sicherung, welt.paths.backup(1)):
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    _unlink_scheitert_fuer(monkeypatch, sicherung, errno.EIO)
+    assert gh.vergessen(welt.paths) is False
+    assert sicherung.exists() and welt.paths.backup(1).exists()
+
+
 def _dokument(inhalt: dict, version: int) -> dict:
     return {"schema": 2, "version": version, **inhalt}
 

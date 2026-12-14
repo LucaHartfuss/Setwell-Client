@@ -195,13 +195,21 @@ def _anlage_loeschen(ha_api) -> bool:
         gescheitert = True
         logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", config.RUNTIME_DIR.name,
                        type(error).__name__)
+    # Die Sicherungen `*.pre-<Release>` der Migrationen (alte Orte in /data, device/) gehoeren zur alten Anlage; die
+    # der Rastung bleiben mit ihr stehen. Die im Laufzeit-Ordner sind oben schon erfasst.
+    for ordner in (config.ALTER_BACKUP_PATH.parent, config.RASTUNG_PATH.parent):
+        try:
+            eintraege.extend(zustandspfade.migrationssicherungen(ordner))
+        except OSError as error:
+            gescheitert = True
+            logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", ordner.name,
+                           type(error).__name__)
     for path in eintraege:
         entfernen(path, eintrag_weg)
     if not gescheitert:
         for path in zustandspfade.wiederherstellungspunkte(config.RUNTIME_DIR):
             entfernen(path, eintrag_weg)
-        # Die nie migrierte Sicherung im alten Format bindet ebenfalls an die alte Anlage; die Sicherungen
-        # `*.pre-<Release>` der Migration bleiben liegen.
+        # Die nie migrierte Sicherung im alten Format bindet ebenfalls an die alte Anlage.
         entfernen(config.ALTER_BACKUP_PATH, eintrag_weg)
     if not gescheitert:
         entfernen(config.RUNTIME_DIR, shutil.rmtree)
