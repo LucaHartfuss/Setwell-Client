@@ -16,7 +16,8 @@ nicht; dafuer gelten Review und die Bau-Argument-Regel im Dockerfile.
 
 Namensregel: Jeder Eintragsname (auch Loesch-Markierungen) muss nach Entfernen von `./` und `/` vorn seiner Normalform
 entsprechen und ohne `..` auskommen, sonst ist das Image abgelehnt (ein Buildkit-Image hat solche Namen nie; das Entpacken
-im Container legte sie auf denselben Pfad wie die Normalform). Der Wurzeleintrag ist als Ordner erlaubt, sonst abgelehnt."""
+im Container legte sie auf denselben Pfad wie die Normalform). Der Wurzeleintrag ist als Ordner erlaubt, sonst abgelehnt;
+eine Opaque-Markierung an der Wurzel ist immer abgelehnt."""
 import ast
 import gzip
 import io
@@ -98,9 +99,8 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                 ordner, _, datei = name.rpartition("/")
                 if datei == ".wh..wh..opq":
                     ziel = ordner
-                    if not ziel:
-                        stand.clear()  # Opaque an der Wurzel leert den ganzen bisherigen Stand
-                        continue
+                    if not ziel:  # Buildkit erzeugt das nie; Laufzeiten werten es uneinheitlich aus: geschlossen scheitern
+                        raise SperreFehlt("Opaque-Markierung an der Wurzel des Images: der gelesene Stand waere nicht belastbar")
                 elif datei.startswith(".wh."):
                     ziel = f"{ordner}/{datei[4:]}" if ordner else datei[4:]
                 else:

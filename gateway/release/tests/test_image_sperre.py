@@ -245,15 +245,11 @@ def test_app_selbst_als_link_wird_abgelehnt(tmp_path, art):
         pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
 
 
-def test_opaque_an_der_wurzel_leert_den_bisherigen_stand(tmp_path):
-    oben = _schicht_mit([("datei", ".wh..wh..opq", b"")])
-    with pytest.raises(SperreFehlt, match="nicht nachweisbar"):
+@pytest.mark.parametrize("eigene", [[], [("datei", BETRIEBSART, betriebsart_quelle(True))]])
+def test_opaque_an_der_wurzel_wird_abgelehnt(tmp_path, eigene):
+    oben = _schicht_mit([("datei", ".wh..wh..opq", b""), *eigene])
+    with pytest.raises(SperreFehlt, match="Opaque-Markierung an der Wurzel"):
         pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
-
-
-def test_opaque_an_der_wurzel_laesst_die_eigene_schicht_bestehen(tmp_path):
-    oben = _schicht_mit([("datei", ".wh..wh..opq", b""), ("datei", BETRIEBSART, betriebsart_quelle(True))])
-    pruefe_sperre(_archiv(tmp_path, schichten=[_schicht_mit([("datei", BETRIEBSART, betriebsart_quelle(False))]), oben]))
 
 
 def test_der_echte_quellbaum_besteht_das_gate(tmp_path):
