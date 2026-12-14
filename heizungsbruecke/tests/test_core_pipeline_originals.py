@@ -586,3 +586,62 @@ def test_an_optional_lever_does_not_hold_the_marker_open(make_store, clock):
     ha = UnlesbarHa(unlesbar=("number.swu",))
     _, _, _, erledigt = _neu_merken(make_store, clock, ha, beschreibung=beschreibung)
     assert erledigt == [True]
+
+
+def test_a_member_of_a_write_group_without_an_original_keeps_the_whole_group_locked(make_store, clock):
+    """Kurve und Heizgrenze gehen als eine Gruppe hinaus (Viessmann setCurve): fehlt dem einen der Ursprung, bleibt auch
+    das andere Mitglied gesperrt, und es wird nichts geschrieben; der freie Hebel ausserhalb der Gruppe schreibt."""
+    beschreibung = dataclasses.replace(WEISHAUPT_MODBUS, write_groups=(("curve", "heat_limit"),))
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha, beschreibung=beschreibung)
+    assert store.state.originals == {"curve": 0.75, "room_setpoint": 20.0}
+
+    with pytest.raises(DeviceWriteError) as error:
+        pipeline.apply_server_values({"curve": 1.0, "room_setpoint": 21.0, "heat_limit": 17.0})
+    assert error.value.lever == "curve"
+    assert ha.writes == [("number.normal", 21.0)], "kein Mitglied der gesperrten Gruppe geschrieben"
+    assert ha.states["number.hk"] == 0.75 and ha.states["number.swu"] == 18.0
+
+    with pytest.raises(DeviceWriteError) as error:  # auch das Mitglied allein bleibt gesperrt
+        pipeline.apply_server_values({"curve": 1.0})
+    assert error.value.lever == "curve"
+    assert ha.states["number.hk"] == 0.75
+    assert erledigt == []
+
+
+def test_a_locked_lever_before_a_free_lever_of_a_server_answer_does_not_stop_the_free_one(make_store, clock):
+    """Der gesperrte Hebel steht in der Reihenfolge des Hebelsatzes vor dem freien: der freie schreibt trotzdem, der
+    Fehler folgt erst am Ende."""
+    ha = UnlesbarHa(unlesbar=("number.hk",))
+    pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha)
+    assert "curve" not in store.state.originals
+
+    with pytest.raises(DeviceWriteError) as error:
+        pipeline.apply_server_values({"curve": 1.0, "room_setpoint": 21.0, "heat_limit": 17.0})
+    assert error.value.lever == "curve"
+    assert ha.writes == [("number.normal", 21.0), ("number.swu", 17.0)]
+    assert ha.states["number.hk"] == 0.75
+    assert erledigt == []
+
+
+def test_a_write_refused_by_the_lock_uses_up_neither_the_wait_time_nor_the_daily_count(make_store, clock):
+    """Ohne prepared_lever: der gesperrte Heizgrenze-Hebel haelt den Kaelteschutz-Start an der Sperre auf, ohne dass
+    Wartezeit oder Tageszaehler des Starts laufen; nach dem Ende der Sperre geht der Start sofort."""
+    beschreibung = dataclasses.replace(WEISHAUPT_MODBUS, prepared_lever=None)
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, _ = _neu_merken(make_store, clock, ha, beschreibung=beschreibung)
+    assert "heat_limit" not in store.state.originals
+    store.update(restore_point={"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0})  # Start ohne Lesen moeglich
+
+    with pytest.raises(DeviceWriteError) as error:
+        pipeline.set_boosts(False, True, kaelteschutz=True)
+    assert error.value.lever == "heat_limit"
+    assert ha.writes == []
+    entry = write_budget.get(store, write_budget.EMERGENCY_START)
+    assert write_budget.count_today(entry, write_budget.today()) == 0
+    assert write_budget.may_attempt(store, write_budget.EMERGENCY_START, write_budget.START_QUOTA, clock())
+
+    ha.unlesbar.clear()
+    pipeline.capture_originals()
+    assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+    assert ha.states["number.hk"] == pipeline.range_of("curve")[1]
