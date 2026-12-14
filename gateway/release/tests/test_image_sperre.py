@@ -1,7 +1,9 @@
 """Das Gate liest die Betriebsart aus den Schichten des fertigen Images (nicht aus dem Quellbaum), das Test-Image ohne
 Sperre entsteht nur per Bau-Argument im Dockerfile, und keine Compose-Datei kann die Sperre schalten."""
 import ast
+import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -12,6 +14,7 @@ from pathlib import Path
 import pytest
 from oci_helper import BETRIEBSART, betriebsart_quelle, make_oci_archive, schicht
 
+import image_sperre
 from build_bundle import build
 from image_sperre import SperreFehlt, pruefe_sperre
 from verify_bundle import BundleRejected, verify
@@ -258,6 +261,274 @@ def test_der_echte_quellbaum_besteht_das_gate(tmp_path):
                for wurzel in QUELLBAEUME for p in wurzel.rglob("*.py") if "__pycache__" not in p.parts}
     dateien[BETRIEBSART] = QUELLE.read_bytes()
     pruefe_sperre(_archiv(tmp_path, schichten=[schicht(dateien)]))
+
+
+# --- Erweiterungsmodule unter app/ ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", [
+    "app/src/smartheat_gateway/x.so", "app/src/smartheat_gateway/x.abi3.so",
+    "app/src/smartheat_gateway/x.cpython-312-x86_64-linux-gnu.so", "app/src/smartheat_gateway/x.pyd",
+    "app/src/smartheat_gateway/x.SO",
+])
+def test_ein_erweiterungsmodul_unter_app_wird_abgelehnt(tmp_path, name):
+    with pytest.raises(SperreFehlt, match="Erweiterungsmodul"):
+        pruefe_sperre(_mit_zusatz(tmp_path, {name: b"\x7fELF"}))
+
+
+def test_ein_erweiterungsmodul_ausserhalb_von_app_oder_geloescht_stoert_nicht(tmp_path):
+    pruefe_sperre(_mit_zusatz(tmp_path, {"usr/lib/x.so": b"\x7fELF"}))
+    unten = schicht({BETRIEBSART: betriebsart_quelle(True), "app/x.so": b"\x7fELF"})
+    oben = schicht({"app/.wh.x.so": b""})
+    pruefe_sperre(_archiv(tmp_path, schichten=[unten, oben]))
+
+
+def test_das_echte_image_hat_unter_app_nur_py_json_und_pem():
+    """Die Negativliste der Erweiterungen bricht den echten Aufbau nicht: der Quellbaum hat keine solche Datei."""
+    endungen = {p.suffix for wurzel in QUELLBAEUME for p in wurzel.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    assert endungen <= {".py", ".json", ".pem"}
+
+
+# --- Das Archiv selbst: Pruefsumme, doppelte Eintraege, Herkunftsnachweise ---------------------------------------------------
+def _umschreiben(quelle: Path, ersetze) -> Path:
+    """Schreibt das Archiv neu; `ersetze(name, daten)` gibt die Eintraege (Name, Inhalt) zurueck, die an die Stelle treten."""
+    ziel = quelle.with_name("neu.oci.tar")
+    with tarfile.open(quelle) as alt, tarfile.open(ziel, "w") as neu:
+        for mitglied in alt:
+            daten = alt.extractfile(mitglied).read()
+            for name, inhalt in ersetze(mitglied.name, daten):
+                info = tarfile.TarInfo(name)
+                info.size = len(inhalt)
+                neu.addfile(info, io.BytesIO(inhalt))
+    return ziel
+
+
+def test_ein_blob_dessen_inhalt_nicht_zum_digest_passt_wird_abgelehnt(tmp_path):
+    echt = schicht({BETRIEBSART: betriebsart_quelle(True)})
+    archiv = _archiv(tmp_path, gesperrt=False)
+
+    def ersetze(name, daten):
+        return [(name, echt if name.startswith("blobs/") and b"GESPERRT" in daten else daten)]
+    with pytest.raises(SperreFehlt, match="SHA-256"):
+        pruefe_sperre(_umschreiben(archiv, ersetze))
+
+
+@pytest.mark.parametrize("zweiter_name", ["blobs/sha256/{h}", "./blobs/sha256/{h}"])
+def test_ein_doppelter_blob_eintrag_wird_abgelehnt_auch_mit_gleichem_inhalt(tmp_path, zweiter_name):
+    archiv = _archiv(tmp_path, gesperrt=True)
+
+    def ersetze(name, daten):
+        if name.startswith("blobs/") and b"GESPERRT" in daten:
+            return [(name, daten), (zweiter_name.format(h=name.rpartition("/")[2]), daten)]
+        return [(name, daten)]
+    with pytest.raises(SperreFehlt, match="doppelt"):
+        pruefe_sperre(_umschreiben(archiv, ersetze))
+
+
+def _mit_zweitem_manifest(tmp_path, annotations: dict, platform: dict | None) -> Path:
+    """Archiv mit einem gesperrten Image und einem zweiten Manifest, dessen Schicht NICHT gesperrt ist."""
+    pfad = tmp_path / "zwei.oci.tar"
+    with tarfile.open(pfad, "w") as tar:
+        def blob(daten: bytes) -> str:
+            digest = hashlib.sha256(daten).hexdigest()
+            info = tarfile.TarInfo(f"blobs/sha256/{digest}")
+            info.size = len(daten)
+            tar.addfile(info, io.BytesIO(daten))
+            return f"sha256:{digest}"
+
+        def manifest(daten: bytes) -> str:
+            return blob(json.dumps({"layers": [{"digest": blob(daten)}]}).encode())
+        gut = manifest(schicht({BETRIEBSART: betriebsart_quelle(True)}))
+        schlecht = manifest(schicht({BETRIEBSART: betriebsart_quelle(False)}))
+        zweites = {"digest": schlecht, "annotations": annotations, **({"platform": platform} if platform else {})}
+        index = blob(json.dumps({"manifests": [{"digest": gut}, zweites]}).encode())
+        wurzel = json.dumps({"manifests": [{"digest": index}]}).encode()
+        info = tarfile.TarInfo("index.json")
+        info.size = len(wurzel)
+        tar.addfile(info, io.BytesIO(wurzel))
+    return pfad
+
+
+NACHWEIS = {"vnd.docker.reference.type": "attestation-manifest"}
+UNBEKANNT = {"architecture": "unknown", "os": "unknown"}
+
+
+def test_ein_echter_herkunftsnachweis_wird_uebersprungen(tmp_path):
+    pruefe_sperre(_mit_zweitem_manifest(tmp_path, NACHWEIS, UNBEKANNT))
+
+
+@pytest.mark.parametrize("annotations,platform", [
+    (NACHWEIS, None), (NACHWEIS, {"architecture": "arm64", "os": "linux"}), ({}, UNBEKANNT),
+    (NACHWEIS, {"architecture": "unknown", "os": "linux"}),
+])
+def test_ein_manifest_mit_nur_einem_der_beiden_nachweismerkmale_wird_wie_ein_image_geprueft(tmp_path, annotations, platform):
+    with pytest.raises(SperreFehlt):
+        pruefe_sperre(_mit_zweitem_manifest(tmp_path, annotations, platform))
+
+
+# --- Betriebsart: dieselben Schreibregeln wie fuer fremde Module -------------------------------------------------------------
+@pytest.mark.parametrize("quelle", [
+    b'GESPERRT = True\nglobals()["GESPERRT"] = False\n',
+    b"GESPERRT = True\nglobals().update(GESPERRT=False)\n",
+    b'GESPERRT = True\nNAME = "GESPERRT"\n',
+    b"from os import *\nGESPERRT = True\n",
+    b"GESPERRT = True\ndef f():\n    global GESPERRT\n",
+    b"GESPERRT = True\nimport os as GESPERRT\n",
+    b"GESPERRT = True\nGESPERRT: bool = False\n",
+    b"GESPERRT = True\nGESPERRT += 1\n",
+    b"GESPERRT = True\nclass GESPERRT:\n    pass\n",
+    b"GESPERRT = True\ntry:\n    pass\nexcept Exception as GESPERRT:\n    pass\n",
+    b"GESPERRT = True\nmatch 1:\n    case GESPERRT:\n        pass\n",
+])
+def test_die_betriebsart_mit_weiterem_schreibweg_auf_den_namen_wird_abgelehnt(tmp_path, quelle):
+    with pytest.raises(SperreFehlt):
+        pruefe_sperre(_archiv(tmp_path, schichten=[schicht({BETRIEBSART: quelle})]))
+
+
+def test_die_betriebsart_mit_doku_text_und_lesendem_zugriff_wird_angenommen(tmp_path):
+    quelle = b'"""GESPERRT ist fest."""\nGESPERRT = True\n\n\ndef f():\n    return GESPERRT\n'
+    pruefe_sperre(_archiv(tmp_path, schichten=[schicht({BETRIEBSART: quelle})]))
+
+
+# --- Weitere Schreibwege in fremden Modulen --------------------------------------------------------------------------------
+@pytest.mark.parametrize("quelle", [
+    b"import os as GESPERRT\n",
+    b"def f():\n    global GESPERRT\n",
+    b"x = dict(GESPERRT=False)\n",
+    b"from os import *\n",
+    b"def GESPERRT():\n    pass\n",
+    b"class GESPERRT:\n    pass\n",
+    b"try:\n    pass\nexcept Exception as GESPERRT:\n    pass\n",
+    b"match 1:\n    case GESPERRT:\n        pass\n",
+    b"x = 1\x00\n",
+])
+def test_weitere_schreibwege_und_nul_byte_in_fremdem_modul_werden_abgelehnt(tmp_path, quelle):
+    with pytest.raises(SperreFehlt):
+        pruefe_sperre(_mit_zusatz(tmp_path, {FREMDES_MODUL: quelle}))
+
+
+def test_ein_fuehrendes_dot_dot_vor_app_wird_abgelehnt(tmp_path):
+    oben = _schicht_mit([("datei", "../app/src/smartheat_gateway/betriebsart.py", betriebsart_quelle(True))])
+    with pytest.raises(SperreFehlt, match="kanonisch"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+# --- PAX-Kopfzeilen und GNU-Langnamen ----------------------------------------------------------------------------------------
+def _rohschicht(eintraege: list[tuple[bytes, bytes, bytes]]) -> bytes:
+    """Schicht aus Rohbloecken (Typ, Name, Inhalt) ohne tarfile-Schreiber: Kopf per TarInfo, Inhalt aufgefuellt."""
+    ausgabe = b""
+    for typ, name, inhalt in eintraege:
+        info = tarfile.TarInfo(name.decode())
+        info.size = len(inhalt)
+        info.type = typ
+        ausgabe += info.tobuf(tarfile.GNU_FORMAT) + inhalt + b"\0" * (-len(inhalt) % 512)
+    return ausgabe + b"\0" * 1024
+
+
+def _pax(schluessel: bytes, wert: bytes) -> bytes:
+    satz = b" " + schluessel + b"=" + wert + b"\n"
+    laenge = len(satz) + 1
+    while len(str(laenge)) + len(satz) != laenge:
+        laenge = len(str(laenge)) + len(satz)
+    return str(laenge).encode() + satz
+
+
+def test_ein_globaler_pax_kopf_wird_abgelehnt(tmp_path):
+    puffer = io.BytesIO()
+    with tarfile.open(fileobj=puffer, mode="w", format=tarfile.PAX_FORMAT, pax_headers={"path": "app/x.py"}) as tar:
+        info = tarfile.TarInfo(BETRIEBSART)
+        quelle = betriebsart_quelle(True)
+        info.size = len(quelle)
+        tar.addfile(info, io.BytesIO(quelle))
+    with pytest.raises(SperreFehlt, match="globale"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[puffer.getvalue()]))
+
+
+def test_gnu_langname_zusammen_mit_pax_path_wird_abgelehnt(tmp_path):
+    quelle = betriebsart_quelle(True)
+    roh = _rohschicht([(tarfile.GNUTYPE_LONGNAME, b"././@LongLink", b"app/x.py\0"),
+                       (tarfile.XHDTYPE, b"PaxHeader/x", _pax(b"path", b"app/src/smartheat_gateway/betriebsart.py")),
+                       (tarfile.REGTYPE, b"kurz", quelle)])
+    with pytest.raises(SperreFehlt, match="Langname"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[roh]))
+
+
+def test_ein_gnu_langname_allein_und_ein_pax_path_allein_stoeren_nicht(tmp_path):
+    lang = "usr/lib/" + "x" * 150 + "/y"
+    gnu = _rohschicht([(tarfile.GNUTYPE_LONGNAME, b"././@LongLink", lang.encode() + b"\0"),
+                       (tarfile.REGTYPE, b"kurz", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), gnu]))
+    pax = _schicht_mit([("datei", lang, b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), pax]))
+
+
+# --- Symlinks im ganzen Image ------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("link,ziel", [
+    ("x", "app/src/smartheat_gateway"), ("x", "/app/src/smartheat_gateway"), ("x", "app"),
+    ("a/x", "../app/src/smartheat_gateway"), ("x", "../../../app"), ("x", "../.."),
+])
+def test_ein_eintrag_unter_einem_symlink_der_in_app_zielt_oder_unbestimmbar_ist_wird_abgelehnt(tmp_path, link, ziel):
+    mitte = _schicht_mit([("symlink", link, ziel)])
+    oben = _schicht_mit([("datei", f"{link}/betriebsart.py", betriebsart_quelle(False))])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_symlink_und_sein_eintrag_in_derselben_schicht_wird_abgelehnt(tmp_path):
+    oben = _schicht_mit([("symlink", "x", "/app/src"), ("datei", "x/smartheat_gateway/betriebsart.py", b"x")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_eine_kette_von_symlinks_wird_aufgeloest(tmp_path):
+    mitte = _schicht_mit([("symlink", "a", "b"), ("symlink", "b", "/app")])
+    oben = _schicht_mit([("datei", "a/src/smartheat_gateway/betriebsart.py", b"x")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_eine_schleife_von_symlinks_wird_abgelehnt(tmp_path):
+    mitte = _schicht_mit([("symlink", "a", "b"), ("symlink", "b", "a")])
+    oben = _schicht_mit([("datei", "a/x", b"x")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_ordner_ueber_einem_symlink_nach_app_wird_abgelehnt(tmp_path):
+    mitte = _schicht_mit([("symlink", "x", "/app")])
+    oben = _schicht_mit([("ordner", "x", b"")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_symlinks_mit_harmlosem_ziel_stoeren_nicht(tmp_path):
+    """Wie /bin -> usr/bin im Basis-Image: Eintraege darunter landen ausserhalb von app/."""
+    mitte = _schicht_mit([("symlink", "bin", "usr/bin"), ("symlink", "usr/bin/python", "python3.12")])
+    oben = _schicht_mit([("datei", "bin/sh", b"x"), ("datei", "usr/bin/python/x", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def test_ein_geloeschter_oder_ersetzter_symlink_zaehlt_nicht_mehr(tmp_path):
+    mitte = _schicht_mit([("symlink", "x", "/app"), ("symlink", "y", "/app")])
+    weg = _schicht_mit([("datei", ".wh.x", b""), ("symlink", "y", "/usr")])
+    oben = _schicht_mit([("datei", "x/a", b"x"), ("datei", "y/b", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, weg, oben]))
+
+
+def test_ein_symlink_gilt_ueber_mehrere_schichten(tmp_path):
+    mitte = _schicht_mit([("symlink", "x", "/app")])
+    leer = _schicht_mit([("datei", "irgendwas", b"x")])
+    oben = _schicht_mit([("datei", "x/a", b"x")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, leer, oben]))
+
+
+# --- Unerwartete Ausnahmen werden zur Ablehnung ------------------------------------------------------------------------------
+@pytest.mark.parametrize("fehler", [RuntimeError("boom"), RecursionError(), MemoryError(), ZeroDivisionError()])
+def test_eine_unerwartete_ausnahme_wird_zur_ablehnung(tmp_path, monkeypatch, fehler):
+    def kaputt(*_args, **_kwargs):
+        raise fehler
+    monkeypatch.setattr(image_sperre, "_baum_im_image", kaputt)
+    with pytest.raises(SperreFehlt):
+        pruefe_sperre(_archiv(tmp_path, gesperrt=True))
 
 
 # --- verify ---------------------------------------------------------------------------------------------------------------
