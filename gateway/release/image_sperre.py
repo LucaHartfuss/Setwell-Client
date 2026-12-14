@@ -38,7 +38,7 @@ import json
 import posixpath
 import re
 import tarfile
-from collections import ChainMap, Counter
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -48,6 +48,12 @@ BAUM = "app/"
 BYTECODE = (".pyc", ".pyo")
 ERWEITERUNGEN = (".so", ".pyd")
 MAX_LINK_SCHRITTE = 40
+PAKET = "app/src/smartheat_gateway/betriebsart"
+INDEX_MEDIENTYPEN = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+MANIFEST_MEDIENTYPEN = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
+# PAX-Schluessel, die Python und Go gleich lesen; alles andere (GNU.sparse.*, Kommentare, Zeichensatz) ist abgelehnt.
+PAX_SCHLUESSEL = {"path", "linkpath", "size", "uid", "gid", "uname", "gname", "mtime", "atime", "ctime"}
+PAX_PRAEFIXE = ("SCHILY.xattr.",)
 
 
 class SperreFehlt(Exception):
@@ -81,8 +87,11 @@ def _ist_herkunftsnachweis(eintrag: dict) -> bool:
             and isinstance(plattform, dict) and plattform.get("os") == "unknown" and plattform.get("architecture") == "unknown")
 
 
-def _schichten(archiv: tarfile.TarFile, digest: str, gesehen: tuple[str, ...] = ()) -> list[list[str]]:
-    """Je Image im Archiv die Digests seiner Schichten (Index: rekursiv; Manifest ohne Schichten: kein Image)."""
+def _schichten(archiv: tarfile.TarFile, verweis: dict, gesehen: tuple[str, ...] = ()) -> list[list[str]]:
+    """Je Image im Archiv die Digests seiner Schichten (Index: rekursiv; Manifest ohne Schichten: kein Image). `verweis` ist
+    der Deskriptor (Digest, optional Medientyp). Die Art (Index oder Manifest) folgt dem Schluessel im Dokument; Medientyp
+    von Verweis und Dokument muessen dazu passen, sonst startet die Laufzeit das Dokument womoeglich als das andere."""
+    digest = verweis["digest"]
     if digest in gesehen:
         raise SperreFehlt("Image-Index verweist auf sich selbst")
     try:
@@ -91,12 +100,19 @@ def _schichten(archiv: tarfile.TarFile, digest: str, gesehen: tuple[str, ...] = 
         raise SperreFehlt(f"Blob {digest} ist kein JSON-Dokument") from None
     if not isinstance(dokument, dict):
         raise SperreFehlt(f"Blob {digest} ist kein Manifest")
-    if "manifests" in dokument:
+    if "manifests" in dokument and "layers" in dokument:
+        raise SperreFehlt(f"Dokument {digest} hat Schluessel `manifests` und `layers` zugleich: die Laufzeit kann es als das andere lesen")
+    ist_index = "manifests" in dokument
+    erlaubt = INDEX_MEDIENTYPEN if ist_index else MANIFEST_MEDIENTYPEN
+    for medientyp in (verweis.get("mediaType"), dokument.get("mediaType")):
+        if medientyp is not None and medientyp not in erlaubt:
+            raise SperreFehlt(f"Dokument {digest}: Medientyp {medientyp!r} passt nicht zu einem {'Index' if ist_index else 'Manifest'}")
+    if ist_index:
         bilder: list[list[str]] = []
         for eintrag in dokument["manifests"]:
             if _ist_herkunftsnachweis(eintrag):
                 continue  # Herkunftsnachweise (SBOM, Provenienz) sind keine Image-Schichten
-            bilder += _schichten(archiv, eintrag["digest"], (*gesehen, digest))
+            bilder += _schichten(archiv, eintrag, (*gesehen, digest))
         return bilder
     return [[schicht["digest"] for schicht in dokument["layers"]]] if dokument.get("layers") else []
 
@@ -120,11 +136,43 @@ def _kopfkette(daten: bytes, anfang: int) -> list[tuple[bytes, bytes]]:
     return kette
 
 
+def _pax_schluessel(inhalt: bytes) -> list[str]:
+    """Die Schluessel eines PAX-Kopfes; jede Abweichung vom Format `<Laenge> <Schluessel>=<Wert>\\n` ist abgelehnt."""
+    schluessel: list[str] = []
+    stelle = 0
+    while stelle < len(inhalt):
+        laenge_text, leer, _ = inhalt[stelle:].partition(b" ")
+        if not leer or not laenge_text.isdigit() or not 0 < int(laenge_text) <= len(inhalt) - stelle:
+            raise SperreFehlt("PAX-Kopf ist nicht wohlgeformt: die Laufzeiten lesen ihn uneinheitlich")
+        satz = inhalt[stelle:stelle + int(laenge_text)]
+        name, gleich, _ = satz[len(laenge_text) + 1:].partition(b"=")
+        if not gleich or not name or not satz.endswith(b"\n"):
+            raise SperreFehlt("PAX-Kopf ist nicht wohlgeformt: die Laufzeiten lesen ihn uneinheitlich")
+        schluessel.append(name.decode("utf-8"))
+        stelle += int(laenge_text)
+    return schluessel
+
+
 def _pruefe_namensquellen(daten: bytes, eintrag: tarfile.TarInfo) -> None:
+    """Je Eintrag hoechstens ein Kopf je Art (GNU `L`, `K`, PAX `x`), nur PAX-Schluessel der Positivliste, kein Sparse und
+    kein GNU-Langname zusammen mit PAX-path: Python und Go lesen sonst verschiedene Namen oder Inhalte."""
+    if eintrag.type == tarfile.GNUTYPE_SPARSE or eintrag.sparse is not None:
+        raise SperreFehlt(f"Eintrag {eintrag.name!r} ist ein Sparse-Eintrag: die Laufzeiten lesen Name und Inhalt uneinheitlich")
     kette = _kopfkette(daten, eintrag.offset)
-    gnu = [typ for typ, _ in kette if typ in (b"L", b"K")]
-    pax_namen = [inhalt for typ, inhalt in kette if typ == b"x" and (b" path=" in inhalt or b" linkpath=" in inhalt)]
-    if gnu and pax_namen:
+    arten = Counter(typ for typ, _ in kette)
+    if any(typ == b"g" for typ in arten):
+        raise SperreFehlt("Schicht mit globalen PAX-Kopfzeilen: der Name oder Inhalt von Eintraegen waere nicht der des Images")
+    if any(anzahl > 1 for anzahl in arten.values()):
+        raise SperreFehlt(f"Eintrag {eintrag.name!r} hat mehrere Kopfbloecke gleicher Art: Python liest den ersten, Go den letzten")
+    pax_namen = False
+    for typ, inhalt in kette:
+        if typ != b"x":
+            continue
+        for schluessel in _pax_schluessel(inhalt):
+            if schluessel not in PAX_SCHLUESSEL and not schluessel.startswith(PAX_PRAEFIXE):
+                raise SperreFehlt(f"Eintrag {eintrag.name!r}: PAX-Schluessel {schluessel!r} ist nicht zugelassen")
+            pax_namen = pax_namen or schluessel in ("path", "linkpath")
+    if (b"L" in arten or b"K" in arten) and pax_namen:
         raise SperreFehlt(f"Eintrag {eintrag.name!r} hat GNU-Langname und PAX-path zugleich: der Name waere nicht eindeutig")
 
 
@@ -185,10 +233,7 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
         daten = _entpackt(_blob(archiv, digest))
         with tarfile.open(fileobj=io.BytesIO(daten), mode="r:") as schicht:
             eigene: dict[str, bytes] = {}
-            eigene_links: dict[str, str] = {}
             ersetzt: list[str] = []
-            ersetzt_links: list[str] = []
-            ueberschrieben: list[str] = []
             for eintrag in schicht:
                 name = _bereinigt(eintrag.name)
                 if name in ("", "."):
@@ -200,7 +245,7 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                 _pruefe_namensquellen(daten, eintrag)
                 ordner, _, datei = name.rpartition("/")
                 if datei == ".wh..wh..opq" or datei.startswith(".wh."):
-                    _pruefe_symlinks(name, ChainMap(eigene_links, links), False)
+                    _pruefe_symlinks(name, links, False)
                     if datei == ".wh..wh..opq":
                         ziel = ordner
                         if not ziel:  # Buildkit erzeugt das nie; Laufzeiten werten es uneinheitlich aus: geschlossen scheitern
@@ -212,14 +257,18 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
                     for pfad in [p for p in stand if p == ziel or p.startswith(ziel + "/")]:
                         del stand[pfad]
                     continue
-                _pruefe_symlinks(name, ChainMap(eigene_links, links), not eintrag.issym())
+                _pruefe_symlinks(name, links, not eintrag.issym())
+                # Links sofort nachfuehren, wie die Laufzeit die Eintraege der Reihe nach anlegt: ein veralteter Link darf
+                # keinen echten, spaeter im selben Lauf angelegten verdecken
+                if not eintrag.isdir():
+                    for pfad in [p for p in links if p.startswith(name + "/")]:
+                        del links[pfad]
                 if eintrag.issym():
-                    eigene_links[name] = eintrag.linkname
-                    ersetzt_links.append(name)
-                elif name in links:
-                    ueberschrieben.append(name)
-                if not eintrag.isdir() and not eintrag.issym():
-                    ersetzt_links.append(name)
+                    links[name] = eintrag.linkname
+                else:
+                    links.pop(name, None)
+                if name == PAKET or name.startswith(PAKET + "/"):
+                    raise SperreFehlt(f"Paket {PAKET}/ im Image: es ginge beim Import der Datei {BETRIEBSART} vor: {name}")
                 if name == BAUM.rstrip("/") or name.startswith(BAUM):
                     if eintrag.issym() or eintrag.islnk() or not (eintrag.isfile() or eintrag.isdir()):
                         raise SperreFehlt(f"Link oder Sondereintrag unter {BAUM}: {name}: der gelesene Stand waere nicht der des Images")
@@ -235,13 +284,9 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
             for name in ersetzt:
                 for pfad in [p for p in stand if p.startswith(name + "/")]:
                     del stand[pfad]
-            for name in ersetzt_links:
-                for pfad in [p for p in links if p.startswith(name + "/")]:
-                    del links[pfad]
-            for name in ueberschrieben:
-                links.pop(name, None)
+            if any(daten[schicht.offset:].strip(b"\0")):
+                raise SperreFehlt("Schicht mit Rest nach dem letzten gelesenen Eintrag: Python liest den Rest nicht, Go womoeglich doch")
             stand.update(eigene)
-            links.update(eigene_links)
     return stand
 
 
@@ -302,7 +347,7 @@ def pruefe_sperre(archiv: Path) -> None:
             index = json.loads(_blob_der_wurzel(tar))
             bilder: list[list[str]] = []
             for eintrag in index["manifests"]:
-                bilder += _schichten(tar, eintrag["digest"])
+                bilder += _schichten(tar, eintrag)
             if not bilder:
                 raise SperreFehlt("das Image-Archiv enthaelt kein Image")
             for schichten in bilder:

@@ -377,6 +377,7 @@ def test_ein_manifest_mit_nur_einem_der_beiden_nachweismerkmale_wird_wie_ein_ima
     b"GESPERRT = True\nclass GESPERRT:\n    pass\n",
     b"GESPERRT = True\ntry:\n    pass\nexcept Exception as GESPERRT:\n    pass\n",
     b"GESPERRT = True\nmatch 1:\n    case GESPERRT:\n        pass\n",
+    b"GESPERRT = True\nmatch {}:\n    case {**GESPERRT}:\n        pass\n",
 ])
 def test_die_betriebsart_mit_weiterem_schreibweg_auf_den_namen_wird_abgelehnt(tmp_path, quelle):
     with pytest.raises(SperreFehlt):
@@ -532,8 +533,130 @@ def test_ein_ersetzter_symlink_oder_ordner_fuehrt_keinen_alten_link_weiter(tmp_p
 
 @pytest.mark.parametrize("digest", ["sha512:" + "a" * 128, "sha256:../../index", "sha256:" + "A" * 64, "sha256:abc", "kein-digest"])
 def test_nur_kleingeschriebene_sha256_digests_werden_gelesen(tmp_path, digest):
-    with tarfile.open(_archiv(tmp_path, gesperrt=True)) as tar, pytest.raises(SperreFehlt, match="sha256"):
+    with tarfile.open(_archiv(tmp_path, gesperrt=True)) as tar, pytest.raises(SperreFehlt, match="kein sha256-Digest"):
         image_sperre._blob(tar, digest)
+
+
+# --- Kopfketten, Rest der Schicht, veraltete Links, Manifest-Art, Paket statt Datei ---------------------------------------
+GNU_LANG = b"././@LongLink"
+FALSCH = betriebsart_quelle(False)
+
+
+@pytest.mark.parametrize("vorspann", [
+    [(tarfile.XHDTYPE, b"PaxHeader/x", _pax(b"GNU.sparse.name", b"usr/harmlos"))],
+    [(tarfile.XHDTYPE, b"PaxHeader/x", _pax(b"GNU.sparse.major", b"1"))],
+    [(tarfile.XHDTYPE, b"PaxHeader/x", _pax(b"comment", b"x"))],
+    [(tarfile.GNUTYPE_LONGNAME, GNU_LANG, b"usr/harmlos\0"), (tarfile.GNUTYPE_LONGNAME, GNU_LANG, BETRIEBSART.encode() + b"\0")],
+    [(tarfile.GNUTYPE_LONGLINK, GNU_LANG, b"usr/a\0"), (tarfile.GNUTYPE_LONGLINK, GNU_LANG, b"usr/b\0")],
+    [(tarfile.XHDTYPE, b"PaxHeader/x", _pax(b"path", b"usr/harmlos")),
+     (tarfile.XHDTYPE, b"PaxHeader/x", _pax(b"path", BETRIEBSART.encode()))],
+], ids=["sparse-name", "sparse-major", "unbekannter-schluessel", "zwei-langnamen", "zwei-langlinks", "zwei-pax"])
+def test_eine_kopfkette_die_python_und_go_verschieden_liest_wird_abgelehnt(tmp_path, vorspann):
+    oben = _rohschicht([*vorspann, (tarfile.REGTYPE, b"kurz", FALSCH)])
+    with pytest.raises(SperreFehlt, match="Kopf|PAX|Langname"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_ein_sparse_eintrag_wird_abgelehnt(tmp_path):
+    oben = _rohschicht([(tarfile.GNUTYPE_SPARSE, BETRIEBSART.encode(), b"")])
+    with pytest.raises(SperreFehlt, match="Sparse"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_pax_schluessel_der_positivliste_stoeren_nicht(tmp_path):
+    pax = b"".join(_pax(k, v) for k, v in [(b"path", b"usr/lib/" + b"x" * 150), (b"mtime", b"1700000000.5"), (b"uid", b"0"),
+                                         (b"uname", b"root"), (b"SCHILY.xattr.security.capability", b"x")])
+    oben = _rohschicht([(tarfile.XHDTYPE, b"PaxHeader/x", pax), (tarfile.REGTYPE, b"kurz", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_ein_header_den_python_verwirft_aber_go_annimmt_wird_abgelehnt(tmp_path):
+    """Python bricht an einem Kopf mit ungueltiger Pruefsumme still ab; der Rest der Schicht waere unbesehen."""
+    block = bytearray(_rohschicht([(tarfile.REGTYPE, BETRIEBSART.encode(), FALSCH)]))
+    block[148:156] = b"\0" + block[149:156]
+    oben = _rohschicht([(tarfile.REGTYPE, b"usr/x", b"x")])[:-1024] + bytes(block)
+    with pytest.raises(SperreFehlt, match="Rest"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+@pytest.mark.parametrize("zusammen", [False, True], ids=["zwei-schichten", "eine-schicht"])
+def test_ein_veralteter_link_verdeckt_keinen_echten_link_nach_app(tmp_path, zusammen):
+    """`y -> usr` wird durch den Ordner `y` ersetzt; `y/z -> /app` ist dann echt, der alte Link darf nicht weiter aufloesen."""
+    unten = [("symlink", "y", "usr")]
+    oben = [("ordner", "y", b""), ("symlink", "y/z", "/app"), ("datei", f"y/z/{BETRIEBSART[len('app/'):]}", FALSCH)]
+    schichten = [_unten(), _schicht_mit([*unten, *oben])] if zusammen else [_unten(), _schicht_mit(unten), _schicht_mit(oben)]
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=schichten))
+
+
+def test_eine_datei_ersetzt_sofort_die_links_darunter(tmp_path):
+    """Datei `a` entfernt `a/l`; ein neuer Ordner `a` mit Datei darunter ist dann ohne Link."""
+    mitte = _schicht_mit([("symlink", "a/l", "/app"), ("datei", "a", b"x"), ("ordner", "a", b"")])
+    oben = _schicht_mit([("datei", "a/l/q", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+
+
+def _archiv_mit_dokument(tmp_path, dokument: dict, medientyp: str | None) -> Path:
+    """Archiv, dessen einziges Manifest-Dokument `dokument` ist (Verweis aus index.json mit `medientyp`); `<M1>` steht fuer
+    ein gesperrtes Manifest, `<L>` fuer eine NICHT gesperrte Schicht."""
+    pfad = tmp_path / "dokument.oci.tar"
+    with tarfile.open(pfad, "w") as tar:
+        def blob(daten: bytes) -> str:
+            digest = hashlib.sha256(daten).hexdigest()
+            info = tarfile.TarInfo(f"blobs/sha256/{digest}")
+            info.size = len(daten)
+            tar.addfile(info, io.BytesIO(daten))
+            return f"sha256:{digest}"
+        gut = blob(json.dumps({"layers": [{"digest": blob(schicht({BETRIEBSART: betriebsart_quelle(True)}))}]}).encode())
+        schlecht = blob(schicht({BETRIEBSART: FALSCH}))
+        digest = blob(json.dumps(dokument).replace("<M1>", gut).replace("<L>", schlecht).encode())
+        wurzel = json.dumps({"manifests": [{"digest": digest, **({"mediaType": medientyp} if medientyp else {})}]}).encode()
+        info = tarfile.TarInfo("index.json")
+        info.size = len(wurzel)
+        tar.addfile(info, io.BytesIO(wurzel))
+    return pfad
+
+
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+
+
+@pytest.mark.parametrize("dokument,medientyp", [
+    ({"layers": [{"digest": "<L>"}], "manifests": [{"digest": "<M1>"}]}, None),
+    ({"layers": [{"digest": "<L>"}], "manifests": [{"digest": "<M1>"}]}, OCI_MANIFEST),
+    ({"manifests": [{"digest": "<M1>"}]}, OCI_MANIFEST),
+    ({"layers": [{"digest": "<L>"}]}, OCI_INDEX),
+    ({"layers": [{"digest": "<L>"}], "mediaType": "application/x-unbekannt"}, None),
+    ({"manifests": [{"digest": "<M1>"}]}, "application/x-unbekannt"),
+    ({"layers": [{"digest": "<L>"}], "mediaType": OCI_INDEX}, OCI_MANIFEST),
+], ids=["beide-schluessel", "beide-mit-manifest-typ", "index-mit-manifest-typ", "manifest-mit-index-typ", "unbekannter-dokumenttyp",
+        "unbekannter-verweistyp", "dokumenttyp-weicht-ab"])
+def test_ein_dokument_dessen_art_und_medientyp_nicht_zusammenpassen_wird_abgelehnt(tmp_path, dokument, medientyp):
+    with pytest.raises(SperreFehlt, match="Medientyp|Schluessel"):
+        pruefe_sperre(_archiv_mit_dokument(tmp_path, dokument, medientyp))
+
+
+@pytest.mark.parametrize("dokument,medientyp", [
+    ({"manifests": [{"digest": "<M1>", "mediaType": OCI_MANIFEST}], "mediaType": OCI_INDEX}, OCI_INDEX),
+    ({"manifests": [{"digest": "<M1>"}]}, "application/vnd.docker.distribution.manifest.list.v2+json"),
+], ids=["oci", "docker"])
+def test_ein_index_mit_passendem_medientyp_wird_angenommen(tmp_path, dokument, medientyp):
+    pruefe_sperre(_archiv_mit_dokument(tmp_path, dokument, medientyp))
+
+
+@pytest.mark.parametrize("name,inhalt", [
+    ("app/src/smartheat_gateway/betriebsart/__init__.py", b"def __getattr__(n):\n    return False\n"),
+    ("app/src/smartheat_gateway/betriebsart/unter.txt", b"x"),
+])
+def test_ein_paket_betriebsart_das_die_datei_verdecken_wuerde_wird_abgelehnt(tmp_path, name, inhalt):
+    with pytest.raises(SperreFehlt, match="Paket"):
+        pruefe_sperre(_mit_zusatz(tmp_path, {name: inhalt}))
+
+
+def test_ein_ordner_betriebsart_neben_der_datei_wird_abgelehnt(tmp_path):
+    oben = _schicht_mit([("ordner", "app/src/smartheat_gateway/betriebsart", b"")])
+    with pytest.raises(SperreFehlt, match="Paket"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
 
 
 # --- Unerwartete Ausnahmen werden zur Ablehnung ------------------------------------------------------------------------------
