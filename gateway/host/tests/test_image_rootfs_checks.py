@@ -1024,7 +1024,7 @@ def _finalize(target: Path, **extra: str) -> subprocess.CompletedProcess:
                           cwd=IMAGE / "hooks", env=env)
 
 
-GOOD_CMDLINE = ("console=serial0,115200 console=tty1 root=/dev/disk/by-slot/active/system fsck.repair=yes rootwait panic=10 "
+GOOD_CMDLINE = ("console=tty1 root=/dev/disk/by-slot/active/system fsck.repair=yes rootwait panic=10 "
                 "cfg80211.ieee80211_regdom=DE\n")
 # so setzt rpi-image-gen die config.txt aus den Fragmenten zusammen (Kopf, Fragmente, [all] nach einem offenen Filter)
 GOOD_CONFIG = (
@@ -1075,6 +1075,9 @@ WIFI, BT = "dtoverlay=disable-wifi-pi5", "dtoverlay=disable-bt-pi5"
     (_cmdline(GOOD_CMDLINE.replace(" cfg80211.ieee80211_regdom=DE", "")), ("ieee80211_regdom=DE fehlt",)),
     (_cmdline(GOOD_CMDLINE.replace("regdom=DE", "regdom=US")), ("ieee80211_regdom=US (DE erwartet)",)),
     (_cmdline(GOOD_CMDLINE.replace("cfg80211.", "")), ("ieee80211_regdom=DE fehlt",)),
+    (_cmdline("console=serial0,115200 " + GOOD_CMDLINE), ("console=serial0,115200 (serielle Konsole aus erwartet)",)),
+    (_cmdline("console=ttyAMA10,115200 " + GOOD_CMDLINE), ("console=ttyAMA10,115200 (serielle Konsole aus erwartet)",)),
+    (_cmdline("console=ttyS0 " + GOOD_CMDLINE), ("console=ttyS0 (serielle Konsole aus erwartet)",)),
     (_config(GOOD_CONFIG.replace(BT, "dtoverlay=disable-bt")), (f"{BT} fehlt",)),
     (_config(GOOD_CONFIG.replace("[pi5]\ndtoverlay", "[pi4]\ndtoverlay")), (f"{BT} fehlt",)),
     (_config("arm_boost=1\n"), (f"{BT} fehlt",)),
@@ -1084,7 +1087,7 @@ WIFI, BT = "dtoverlay=disable-wifi-pi5", "dtoverlay=disable-bt-pi5"
      ("schaltet das WLAN ab",)),
     (lambda f: (f / "overlays" / "disable-bt-pi5.dtbo").unlink(), ("overlays/disable-bt-pi5.dtbo fehlt",)),
 ], ids=["no-cmdline", "no-panic", "panic-0", "panic-100", "xpanic", "wrong-root", "no-config", "no-regdom",
-        "regdom-us", "regdom-wrong-name", "bt-old-name", "overlays-in-pi4", "no-overlay", "wifi-overlay",
+        "regdom-us", "regdom-wrong-name", "console-serial0", "console-ttyama", "console-ttys", "bt-old-name", "overlays-in-pi4", "no-overlay", "wifi-overlay",
         "wifi-overlay-pi4-name", "wifi-overlay-in-pi5", "no-bt-dtbo"])
 def test_finalize_hook_checks_cmdline_and_config(tmp_path, breakit, problems):
     target = _boot_tree(tmp_path)
