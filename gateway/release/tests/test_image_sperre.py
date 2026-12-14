@@ -521,6 +521,21 @@ def test_ein_symlink_gilt_ueber_mehrere_schichten(tmp_path):
         pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, leer, oben]))
 
 
+def test_ein_ersetzter_symlink_oder_ordner_fuehrt_keinen_alten_link_weiter(tmp_path):
+    """Ein Ordner an der Stelle eines Symlinks und eine Datei an der Stelle eines Ordners mit Link loeschen diese Links."""
+    eins = _schicht_mit([("symlink", "y", "x"), ("symlink", "z/l", "/app")])
+    zwei = _schicht_mit([("ordner", "y", b""), ("datei", "z", b"datei")])
+    drei = _schicht_mit([("symlink", "x", "/app"), ("ordner", "z", b"")])
+    vier = _schicht_mit([("datei", "y/f", b"x"), ("datei", "z/l/q", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), eins, zwei, drei, vier]))
+
+
+@pytest.mark.parametrize("digest", ["sha512:" + "a" * 128, "sha256:../../index", "sha256:" + "A" * 64, "sha256:abc", "kein-digest"])
+def test_nur_kleingeschriebene_sha256_digests_werden_gelesen(tmp_path, digest):
+    with tarfile.open(_archiv(tmp_path, gesperrt=True)) as tar, pytest.raises(SperreFehlt, match="sha256"):
+        image_sperre._blob(tar, digest)
+
+
 # --- Unerwartete Ausnahmen werden zur Ablehnung ------------------------------------------------------------------------------
 @pytest.mark.parametrize("fehler", [RuntimeError("boom"), RecursionError(), MemoryError(), ZeroDivisionError()])
 def test_eine_unerwartete_ausnahme_wird_zur_ablehnung(tmp_path, monkeypatch, fehler):
