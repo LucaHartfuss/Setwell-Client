@@ -281,7 +281,7 @@ def render_wlan(ergebnis: Ergebnis, csrf: str, sprache: str = lokale_texte.STAND
         f"<p>{html.escape(t['wlan.http_hinweis'])}</p>"
         f'<form method="post" action="/wlan" autocomplete="off">{_csrf_feld(csrf)}'
         f'<p><label>{html.escape(t["wlan.label.ssid"])} <input type="text" name="ssid" list="netze" required '
-        'maxlength="32" autocapitalize="none" spellcheck="false"></label>'
+        'maxlength="32" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></label>'
         f'<datalist id="netze">{optionen}</datalist></p>'
         f'<p><label>{html.escape(t["wlan.label.passwort"])} <input type="password" name="passwort" required '
         'maxlength="64" autocomplete="off"></label></p>'
@@ -391,10 +391,11 @@ class _BegrenzterServer(ThreadingHTTPServer):
         super().__init__(adresse, handler)
 
     def handle_error(self, request, client_address):
-        """Ein Client, der mitten in der Antwort trennt oder zuruecksetzt, oder dessen Anfrage das Lesebudget sprengt
-        (ConnectionAbortedError aus _BegrenzterLeser), ist kein Fehler des Dienstes: ohne Traceback. Jeder andere Fehler bleibt mit Traceback im Journal (ein Angreifer im LAN soll das Journal nicht mit
-        Tracebacks fluten, S-12)."""
-        if isinstance(sys.exc_info()[1], OSError):
+        """Ein Client, der mitten in der Antwort trennt oder zuruecksetzt (ConnectionError), zu langsam ist
+        (TimeoutError) oder dessen Anfrage das Lesebudget sprengt (ConnectionAbortedError aus _BegrenzterLeser), ist
+        kein Fehler des Dienstes: ohne Traceback. Jeder andere Fehler, auch ein sonstiger OSError (Datei, Platte),
+        bleibt mit Traceback im Journal (ein Angreifer im LAN soll das Journal nicht mit Tracebacks fluten, S-12)."""
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
             logger.debug("Verbindung von %s abgebrochen", client_address[0])
             return
         super().handle_error(request, client_address)

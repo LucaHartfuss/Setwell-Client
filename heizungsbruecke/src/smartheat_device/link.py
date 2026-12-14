@@ -8,13 +8,23 @@ unbegrenzt, AU-035); was ausfaellt, gleicht hello aus.
 Anmeldefehler: TLS-Fehler, ein abgelehntes CONNACK und eine Trennung ohne CONNACK (IoT Core bricht bei einem
 gesperrten Zertifikat den TLS-Aufbau ab, AN-1) zaehlen; nach AUTH_FAILURES_FOR_RESCUE in Folge meldet der Link
 "anmeldung_scheitert" (Rettungsweg im Geraet). Netzfehler zaehlen dafuer nicht; nach PORT_FALLBACK_FAILURES Netzfehlern
-in Folge wechselt der Link zwischen dem Port des Bootstraps und 443 mit ALPN, wenn der Broker ALPN anbietet (AN-3).
+in Folge (schon der erste) wechselt der Link zwischen dem Port des Bootstraps und 443 mit ALPN, wenn der Broker ALPN
+anbietet (AN-3); jeder weitere Netzfehler wechselt zurueck. Damit ein Netz ohne Kabel oder DNS nicht im Sekundentakt
+zwischen den Ports springt, wechselt der Link erst, wenn die Wartefrist seit dem ersten Netzfehler auf dem aktuellen
+Port um ist (der Takt des Geraets fragt jede Sekunde; ein neuer paho-Client verbindet sofort). Die Frist waechst mit
+jedem Wechsel ohne Verbindung (1 s, 2 s, 4 s ... bis RECONNECT_MAX_DELAY_SECONDS, auch Mindestwartezeit des neuen
+paho-Clients) und beginnt nach einer Verbindung wieder bei 1 s.
+Den Port, auf dem zuletzt verbunden wurde, merkt sich der Link in PORT_DATEI im Geraete-Ordner (nur bei Aenderung
+geschrieben); ein neuer Link beginnt dort, wenn der Wert zum Broker passt (443 nur mit ALPN), sonst auf dem Port des
+Bootstraps. Ein Netz, das nur 443 ausgehend erlaubt, kostet so nur den ersten Start einen Fehlversuch.
 Alle paho-Rueckrufe melden nur Ereignisse; den Wechsel fuehrt das Geraet in seinem Thread aus."""
 import functools
 import itertools
 import logging
 import sys
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -22,6 +32,7 @@ from paho.mqtt.enums import CallbackAPIVersion
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
+from smartheat_core import dateien
 from smartheat_device import wire
 from smartheat_device.bootstrap import Zugang
 from smartheat_device.json_strikt import dumps_strikt
@@ -42,10 +53,12 @@ logger = logging.getLogger(__name__)
 _CLIENT_NUMMERN = itertools.count(1)
 
 AUTH_FAILURES_FOR_RESCUE = 3
-PORT_FALLBACK_FAILURES = 3
+PORT_FALLBACK_FAILURES = 1
 KEEPALIVE_SECONDS = 60
+RECONNECT_MIN_DELAY_SECONDS = 1
 RECONNECT_MAX_DELAY_SECONDS = 120
 PORT_443 = 443
+PORT_DATEI = "mqtt_port.json"
 VERBUNDEN = "verbunden"
 GETRENNT = "getrennt"
 ANMELDUNG_SCHEITERT = "anmeldung_scheitert"
@@ -59,11 +72,17 @@ def _paho_client(client_id: str) -> Any:
 
 class Link:
     def __init__(self, device_id: str, zugang: Zugang, private_key_pem: str, ereignis: Callable[..., None], *,
-                 client_factory: Callable[[str], Any] = _paho_client) -> None:
+                 client_factory: Callable[[str], Any] = _paho_client, zustand_dir: Path | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.device_id = device_id
         self._zugang, self._key = zugang, private_key_pem
         self._ereignis, self._factory = ereignis, client_factory
-        self.port = zugang.endpoint.port
+        self._zustand_dir = zustand_dir
+        self.port = self._gemerkter_port() or zugang.endpoint.port
+        self._gespeichert = self.port  # was in PORT_DATEI gilt (fehlt sie, gilt der Port des Bootstraps)
+        self._verzoegerung = RECONNECT_MIN_DELAY_SECONDS
+        self._clock = clock
+        self._erster_fehler: float | None = None  # erster Netzfehler seit Start, Wechsel oder Verbindung
         self.connect_failures = 0  # Laufzeit: Verbindungswaechter (app._on_connection_check)
         self._auth_failures = 0
         self._net_failures = 0
@@ -111,13 +130,19 @@ class Link:
         return info.mid if info.rc == mqtt.MQTT_ERR_SUCCESS else None
 
     def port_wechseln_falls_noetig(self) -> None:
-        """Im Geraete-Thread: nach PORT_FALLBACK_FAILURES Netzfehlern neuer Client auf dem anderen Port. Startet er dort
+        """Im Geraete-Thread: nach PORT_FALLBACK_FAILURES Netzfehlern und abgelaufener Wartefrist (seit dem ersten
+        Netzfehler; sonst bleibt der Wechsel vorgemerkt) neuer Client auf dem anderen Port. Startet er dort
         nicht (TransportConfigError), bleibt der Link auf dem bisherigen Port; scheitert auch das, meldet er
         "anmeldung_scheitert" (Rettungsweg), sonst bliebe er ohne Client und ohne jeden Rueckruf stehen."""
         if not self._wechsel:
             return
+        erster = self._erster_fehler  # einmal lesen: der paho-Thread setzt es bei CONNACK auf None
+        if erster is not None and self._clock() - erster < self._verzoegerung:
+            return
         self.stop()
         self._wechsel = False
+        self._erster_fehler = None
+        self._verzoegerung = min(self._verzoegerung * 2, RECONNECT_MAX_DELAY_SECONDS)
         vorher = self.port
         self.port = PORT_443 if self.port != PORT_443 else self._zugang.endpoint.port
         logger.warning("MQTT: Broker nicht erreichbar, Wechsel auf Port %d", self.port)
@@ -151,7 +176,7 @@ class Link:
         client.on_connect_fail = self._on_connect_fail
         client.on_message = self._on_message
         client.on_publish = functools.partial(self._on_publish, nummer)
-        client.reconnect_delay_set(min_delay=1, max_delay=RECONNECT_MAX_DELAY_SECONDS)
+        client.reconnect_delay_set(min_delay=self._verzoegerung, max_delay=RECONNECT_MAX_DELAY_SECONDS)
         properties = Properties(PacketTypes.CONNECT)
         properties.SessionExpiryInterval = wire.SESSION_EXPIRY_SECONDS
         client.connect_async(options.host, options.port, keepalive=KEEPALIVE_SECONDS, clean_start=False,
@@ -161,6 +186,30 @@ class Link:
     def _fallback_moeglich(self) -> bool:
         endpoint = self._zugang.endpoint
         return endpoint.alpn is not None and endpoint.port != PORT_443
+
+    def _gemerkter_port(self) -> int | None:
+        """Der gemerkte Port, wenn er zum Broker passt: der Port des Bootstraps oder 443 mit ALPN; sonst None."""
+        if self._zustand_dir is None:
+            return None
+        raw = dateien.lesen_json(self._zustand_dir / PORT_DATEI)
+        port = raw.get("port") if isinstance(raw, dict) else None
+        if type(port) is not int:
+            return None
+        if port == self._zugang.endpoint.port or (port == PORT_443 and self._fallback_moeglich()):
+            return port
+        return None
+
+    def _port_merken(self) -> None:
+        """Nach dem Verbinden, nur bei geaendertem Port. Ein Schreibfehler darf den paho-Thread nicht beenden; der
+        naechste Verbindungsaufbau versucht es erneut."""
+        if self._zustand_dir is None or self.port == self._gespeichert:
+            return
+        try:
+            dateien.schreiben_json(self._zustand_dir / PORT_DATEI, {"port": self.port}, modus=dateien.PRIVAT)
+        except OSError as error:
+            logger.warning("MQTT: Port %d nicht gespeichert (%s)", self.port, type(error).__name__)
+            return
+        self._gespeichert = self.port
 
     def _melden(self, *event) -> None:
         """Ereignis ans Geraet; ein Fehler dort darf den paho-Thread nicht beenden (paho wirft Rueckruf-Fehler weiter)."""
@@ -186,6 +235,9 @@ class Link:
         self._abgelehnt = False
         self._wechsel = False  # Verbindung steht wieder: ein noch nicht ausgefuehrter Portwechsel ist hinfaellig
         self.connect_failures = self._auth_failures = self._net_failures = 0
+        self._verzoegerung = RECONNECT_MIN_DELAY_SECONDS
+        self._erster_fehler = None
+        self._port_merken()
         client.subscribe(wire.topic(self.device_id, wire.DEVICE_SUBSCRIPTION), wire.QOS)
         logger.info("MQTT verbunden (Port %d)", self.port)
         self._melden(VERBUNDEN)
@@ -211,6 +263,8 @@ class Link:
             self._anmeldefehler()
         elif kind == CONNECT_ERROR_NETWORK:
             self._net_failures += 1
+            if self._erster_fehler is None:
+                self._erster_fehler = self._clock()
             logger.warning("MQTT: Broker auf Port %d nicht erreichbar, %d. Versuch in Folge", self.port,
                            self._net_failures)
             if self._net_failures >= PORT_FALLBACK_FAILURES and self._fallback_moeglich():

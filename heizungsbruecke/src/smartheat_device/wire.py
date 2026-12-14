@@ -115,7 +115,7 @@ DIAGNOSE_CODES = {
     "hotspot_grund": ("einrichtung", "kein_profil", "netz_weg", "passwort_falsch", "netz_fehlt", "unbekannt"),
 }
 DIAGNOSE_FIELDS = (*DIAGNOSE_ZAEHLER_MAX, *DIAGNOSE_CODES)
-RAUM_FIELDS =("ist", "soll", "soll_quelle", "ts")
+RAUM_FIELDS = ("ist", "soll", "soll_quelle", "ts")
 NOTIFICATIONS_FIELDS = ("schema", "items")
 NOTIFICATION_FIELDS = ("key", "code", "params", "stufe", "offen", "ts")
 # kreis: Kreisnummer; quelle/roh: nur bei erzeuger.*, Hersteller und Roh-Code der Anlage (`[a-z0-9_]`, hoechstens 32)

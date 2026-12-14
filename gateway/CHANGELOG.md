@@ -56,8 +56,17 @@
 - Ein WLAN-Verbindungsversuch aus dem Hotspot endet nach höchstens 90 s, auch wenn jeder Befehl seine ganze Einzelfrist
   braucht (Gesamtfrist ab Beginn; das Schließen des Hotspots zählt mit, wird aber nicht gekürzt); danach gilt „Netz nicht
   gefunden“, die Altprofile kommen zurück.
+- Die Frische-Warnung des Updaters (Manifest läuft bald ab oder lange kein neues Angebot) erreicht die Kunden: die
+  Laufzeit liest `updates_veraltet.json` im Takt der Software-Brücke und meldet die orange Meldung nur an den Server
+  (Portal), nicht auf der lokalen Seite; Stufe und Text kommen aus dem Katalog, eine fremde oder kaputte Datei zeigt nichts.
+- Die Fähigkeit `programm` meldet das Gateway nur mit bekanntem Soll-Thermostat (nicht mehr ohne Kreise), und eine
+  geänderte Fähigkeit (etwa durch eine neue Konfiguration) geht binnen einer Minute in einem neuen hello zum Server.
 - Die lokale Seite des Gateways (Status und WLAN-Wahl im Hotspot) heißt im Browser-Tab und in ihren Texten „Setwell“
   statt „SmartHeat“ („Setwell-Gateway“, „Setwell-Server“).
+- Hotspot-Seite: Bleibt eine WLAN-Verbindung ohne verwertbare Antwort des Funks aus (typisch bei falschem Passwort, wenn
+  der Router mehrere Zugangspunkte hat), nennt der Text das Passwort als mögliche Ursache statt nur „Funk hat nicht reagiert“.
+- Auch die lokalen Meldungen des Geräts (Präfix „Setwell-Gateway“, Hinweis zur erneuerten Anmeldung im „Setwell-Portal“)
+  tragen den Namen Setwell statt „SmartHeat“.
 - Werkzeug `release_lokal.sh` und Release-Workflow: der SBOM-Generator von buildx (`docker/buildkit-syft-scanner`) ist
   per Digest gepinnt statt über den veränderlichen Tag `stable-1`.
 

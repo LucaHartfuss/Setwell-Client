@@ -9,7 +9,8 @@ Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilen
 das Ist, nicht das Soll `funk`; wahr nur, wenn der Hotspot jetzt wirklich offen ist). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
 - `zustand`: nur den Zustand lesen; ohne Funkaktion und auch ohne offenes Fenster (immer `ok`).
-- `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
+- `speichern` (`ssid`, `passwort`): pruefen, die SSID mit dem letzten Scan abgleichen (`ssid_abgleichen`: genau ein
+  normalisierter Treffer ersetzt sie), den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
 - `verbinden`: den Kandidaten verwenden (Funk-Anbindung startet den Versuch). Das gespeicherte Profil ersetzt der Host erst
   nach Erfolg des Versuchs (`Entscheidung.profil_ersetzen`), sonst bleibt das alte.
@@ -29,6 +30,7 @@ import socket
 import stat
 import struct
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -92,6 +94,30 @@ def ssid_pruefen(ssid: object) -> str | None:
     if laenge > SSID_MAX_BYTES or any(ord(z) < 0x20 or 0x7F <= ord(z) <= 0x9F for z in ssid):
         return "ssid_ungueltig"
     return None
+
+
+_SSID_ZEICHEN = str.maketrans({
+    "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'", "ʼ": "'",
+    "“": '"', "”": '"', "„": '"', "‟": '"', "″": '"',
+    "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-",
+})
+
+
+def _ssid_schluessel(ssid: str) -> str:
+    """Vergleichsform eines Netznamens: ohne Randleerzeichen, Unicode NFC, typografische Zeichen als ASCII, ohne Gross-/Kleinschreibung."""
+    text = unicodedata.normalize("NFC", ssid.strip()).translate(_SSID_ZEICHEN)
+    return unicodedata.normalize("NFC", text.casefold())
+
+
+def ssid_abgleichen(eingabe: str, scan: list[str]) -> str:
+    """Der getippte Netzname gegen die letzte Scan-Liste: steht er exakt darin, bleibt er; trifft genau ein Scan-Name nach
+    Normalisierung (siehe `_ssid_schluessel`), gilt dieser Name byte-genau; sonst (kein oder mehrdeutiger Treffer, etwa ein
+    verstecktes Netz) bleibt die Eingabe unveraendert."""
+    if eingabe in scan:
+        return eingabe
+    schluessel = _ssid_schluessel(eingabe)
+    treffer = {name for name in scan if _ssid_schluessel(name) == schluessel}
+    return treffer.pop() if len(treffer) == 1 else eingabe
 
 
 def passwort_pruefen(passwort: object) -> str | None:
@@ -257,7 +283,7 @@ class Uebergabe:
         grund = ssid_pruefen(ssid) or passwort_pruefen(passwort)
         if grund is not None or not isinstance(ssid, str) or not isinstance(passwort, str):
             return grund or "ssid_ungueltig"
-        self._kandidat = (ssid, passwort)
+        self._kandidat = (ssid_abgleichen(ssid, self._netze), passwort)
         return None
 
     def _verbinden(self, _anfrage: dict) -> str | None:

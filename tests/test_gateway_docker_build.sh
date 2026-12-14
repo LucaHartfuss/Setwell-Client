@@ -2,9 +2,8 @@
 # Gateway-Image bauen (amd64), Grundpruefung des Images und Compose-Lauf mit dem Dev-Overlay:
 # ein Gateway-Container runtime (Geraetekern, Laufzeit, Diagnoseseite). Der
 # Geraetekern bootstrappt beim Fake-Bootstrap (Test-CA signiert den CSR) und verbindet mit dem Fake-Broker (TLS,
-# Client-Zertifikat, ACL wie die Geraete-Policy), up/hello kommt dort an; Seite und /healthz antworten mit
-# Serverkontakt und Zustand "wartet_auf_einrichtung", ohne Uebernahme-Code (uebernommen); die Laufzeit
-# ruht "nicht eingerichtet".
+# Client-Zertifikat, ACL wie die Geraete-Policy), up/hello kommt dort an; /healthz (Port 8081) meldet Serverkontakt und
+# Zustand "wartet_auf_einrichtung", die Seite auf Port 80 antwortet ohne Hotspot nicht; die Laufzeit ruht "nicht eingerichtet".
 # Zigbee2MQTT (gleiche uid wie das Gateway) darf die vom Init-Schritt geschriebene configuration.yaml lesen und
 # ersetzen; der lokale Bus verlangt Anmeldung, die ACL laesst nur Zigbee2MQTT-Topics zu; runtime schreibt data/device
 # (keine Masken mehr) und hat eine Stopp-Frist ueber JOIN_SECONDS. docker stop trennt den Link sauber (MQTT-DISCONNECT
@@ -58,7 +57,7 @@ trap cleanup EXIT
 # damit die Schluessel 0600 bleiben.
 { make_pki "$PKI" "$BROKER" && broker_conf "$PKI"; } || { echo "FAIL: Test-PKI"; exit 1; }
 # Das Werk (werk-3) liegt wie am bespielten Geraet vor dem ersten Start: ohne den Hash des Uebernahme-Codes verschiebt der
-# Geraetekern die Registrierung (device._register_args), und die Seite verlangt das Passwort aus dem Werk.
+# Geraetekern die Registrierung (device._register_args); alle Felder muessen die Pruefung von anmeldung.werk_lesen bestehen.
 python3 - "$DATA/host/werk.json" <<'PY'
 import base64, hashlib, json, sys
 salz = bytes(range(16))
@@ -83,8 +82,7 @@ device_id="$(curl -fsS http://127.0.0.1:18090/_e2e/state \
   | python3 -c 'import json,sys; ids = json.load(sys.stdin)["device_ids"]; print(ids[0] if ids else "")')"
 [ -n "$device_id" ] || fail "Fake-Bootstrap kennt keine Geraete-ID"
 # Verbunden mit dem Fake-Broker: /healthz meldet Serverkontakt; uebernommen, aber ohne Konfiguration wartet das Gateway
-# auf die Einrichtung, die Laufzeit ruht (nicht eingerichtet) und die Seite zeigt keinen Uebernahme-Code mehr
-# (Anzeige.code_zeigen).
+# auf die Einrichtung, die Laufzeit ruht (nicht eingerichtet).
 ok=0
 for _ in $(seq 1 30); do
   curl -fsS http://127.0.0.1:8081/healthz 2>/dev/null | grep -q '"server_ok": true' && { ok=1; break; }; sleep 2
@@ -98,27 +96,17 @@ printf '%s' "$healthz" | grep -q '"runtime_status": null' || fail "/healthz: Lau
 "${COMPOSE[@]}" logs runtime 2>/dev/null | grep -q "noch nicht eingerichtet" || fail "Laufzeit nicht im Ruhezustand"
 # Gesundheitsserver (Compose-Healthcheck und Updater): nur /healthz, eigener Port, auf dem Loopback des Hosts veroeffentlicht.
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/ 2>/dev/null)" = 404 ] || fail "Gesundheitsserver zeigt mehr als /healthz"
-# Die Seite auf Port 80 (Container 8080) verlangt die Anmeldung mit dem Passwort aus werk.json (GW 8, SG-05): ohne Sitzung
-# nur das Formular (Seite 303, /healthz 401), mit falschem Passwort 401, mit dem richtigen Cookie und Seite.
-[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz 2>/dev/null)" = 401 ] || fail "/healthz auf Port 80 ohne Sitzung nicht 401"
-[ "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8080/ 2>/dev/null)" = "303 http://127.0.0.1:8080/anmelden" ] \
-  || fail "Seite ohne Sitzung leitet nicht auf /anmelden"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -d 'passwort=falsch' http://127.0.0.1:8080/anmelden 2>/dev/null)" = 401 ] \
-  || fail "falsches Passwort nicht 401"
-jar="$DATA/cookies.txt"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -c "$jar" -d 'passwort=Etikett-Passwort' http://127.0.0.1:8080/anmelden 2>/dev/null)" = 303 ] \
-  || fail "richtiges Passwort nicht 303"
-grep -q "shg_sitzung" "$jar" || fail "kein Sitzungs-Cookie nach der Anmeldung"
-page="$(curl -fsS -b "$jar" -H 'Accept-Language: de' http://127.0.0.1:8080/ 2>/dev/null)"
-page_en="$(curl -fsS -b "$jar" -H 'Accept-Language: en' http://127.0.0.1:8080/ 2>/dev/null)"
-printf '%s' "$page" | grep -q "SHG-0001" || fail "Diagnoseseite zeigt die Seriennummer nicht"
-printf '%s' "$page" | grep -q "SmartHeat-Gateway" || fail "Diagnoseseite antwortet nicht"
-# Gegenprobe: nach der Uebernahme erscheint der Code in keiner Sprache (Beschriftung de und en)
-! printf '%s' "$page" | grep -q "Übernahme-Code" || fail "Diagnoseseite zeigt nach der Uebernahme den Code (de)"
-! printf '%s' "$page_en" | grep -q "Claim code" || fail "Diagnoseseite zeigt nach der Uebernahme den Code (en)"
-printf '%s' "$page" | grep -q "übernommen und wartet auf die Einrichtung" || fail "Diagnoseseite ohne Zustandstext (de)"
-printf '%s' "$page_en" | grep -q "has been claimed and is waiting for setup" || fail "Diagnoseseite ohne Zustandstext (en)"
-unset page page_en
+# Die Seite auf Port 80 (Container 8080) antwortet nur im offenen Hotspot (diagnose.py, Tor vor jeder Verarbeitung): im
+# Rauchtest laeuft kein Hotspot, der Absender (Docker-Bridge) liegt ausserhalb des DHCP-Bereichs. Der Port ist veroeffentlicht,
+# die Verbindung wird aber ohne Antwort geschlossen (curl: HTTP 000). Jeder Statuscode waere ein offenes Tor.
+# Abgedeckt ohne Docker: Seriennummer, Zustandstext de/en und Host-Header-Schutz (gateway/tests/test_diagnose.py,
+# test_diagnose_wlan_loeschen.py), das Tor selbst (gateway/tests/test_diagnose_nur_hotspot.py).
+for pfad in / /healthz /wlan /anmelden; do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$pfad" 2>/dev/null)" = 000 ] \
+    || fail "Seite auf Port 80 antwortet ohne Hotspot (GET $pfad)"
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -d 'x=1' "http://127.0.0.1:8080$pfad" 2>/dev/null)" = 000 ] \
+    || fail "Seite auf Port 80 antwortet ohne Hotspot (POST $pfad)"
+done
 # up/hello am Fake-Broker (Rolle Dienst): hello ging beim ersten Verbinden vor jedem Abo raus; das Abo laeuft deshalb
 # vor einem Neustart der Laufzeit, deren neuer Prozess sich mit derselben Identitaet meldet.
 dienst_wait "$NET" "$PKI" "smartheat/$device_id/up/hello" 90 >"$DATA/hello" & waiter=$!
@@ -130,15 +118,6 @@ hello="$(cat "$DATA/hello")"
 printf '%s' "$hello" | grep -q '"host": *"gateway"' || fail "hello ohne host gateway"
 python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("konfiguration_version") == 0 else 1)' "$hello" \
   2>/dev/null || fail "hello: Konfigurationsversion nicht 0 ($hello)"
-# Fremder Host-Name (DNS-Rebinding): 403, die Seite antwortet nur unter IP, localhost und SHG_DIAG_HOSTNAMES. Die neu
-# gestartete Laufzeit sendet hello, bevor ihr Diagnoseserver lauscht: erst auf eine Antwort warten (000 = noch nicht da).
-code=000
-for _ in $(seq 30); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' -b "$jar" -H 'Host: rebind.example.test' http://127.0.0.1:8080/)"
-  [ "$code" = 000 ] || break
-  sleep 1
-done
-[ "$code" = "403" ] || fail "Diagnoseseite antwortet unter fremdem Host-Namen (HTTP $code)"
 run_in_image --user "$GATEWAY_UID" -v "$DATA/zigbee2mqtt:/app/data" "$IMAGE" \
   sh -c 'test -r /app/data/configuration.yaml && test -w /app/data/configuration.yaml && test -w /app/data' \
   || fail "Zigbee2MQTT (uid $GATEWAY_UID) kann configuration.yaml des Init-Schritts nicht lesen/ersetzen"

@@ -260,7 +260,11 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
             logger.warning("laden-offen eines vorigen Boots, aber ein Updater-Auftrag ist offen: keine Heilung, Merker bleibt")
         elif _heilung_ausgeschoepft(root, boot):
             logger.error("FEHLER: Docker-Speicher verdaechtig, Heilung ausgeschoepft")
-            offen.unlink(missing_ok=True)  # sonst heilte jeder Folgeboot neu: `gestartet` setzt den Zaehler zurueck
+            # sonst heilte jeder Folgeboot neu: `gestartet` setzt den Zaehler zurueck. Unter der Lade-Sperre und nur, wenn der Merker
+            # noch der gelesene ist: ein Updater, der inzwischen seinen eigenen geschrieben hat, behaelt ihn
+            with bundles.laden_sperre(root):
+                if _lesen(offen) == alter_boot:
+                    offen.unlink(missing_ok=True)
         else:
             dateien.schreiben_text(root / "host" / "heilgrund", f"{boot} laden-offen {alter_boot}\n", modus=dateien.LESBAR)
             logger.error("laden-offen aus Boot %s: Docker-Speicher wird zurueckgesetzt (Exit %d)", alter_boot, EXIT_HEILEN)
@@ -278,19 +282,24 @@ def run(root: Path, compose, werkseinstellung: Path = WERKSEINSTELLUNG, load: Ca
             alter_merker.unlink(missing_ok=True)
     neue_merker = []
     zu_laden = [archive for archive in archives if not (root / "host" / "geladen" / archive.stem).exists()]
-    if zu_laden and not fremder_merker:
-        # Vor dem ersten load gesichert: ein Schnitt mitten im Laden hinterlaesst ihn dem naechsten Boot als Befund
-        dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
-        sync()
-    for archive in zu_laden:
-        merker = root / "host" / "geladen" / archive.stem
-        load(archive)
-        sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
-        dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
-        neue_merker.append(merker)
-        logger.info("Image geladen: %s", archive.name)
-    if zu_laden and not fremder_merker:
-        offen.unlink(missing_ok=True)  # erst nach dem sync des letzten load und nach allen Lade-Merkern
+    # Lade-Sperre vom Merker bis zu seinem Loeschen (der Updater laedt ausserhalb der Compose-Sperre und teilt den Merker);
+    # nie unter der Compose-Sperre: die nimmt erst `up` weiter unten. Die Sperre gilt immer, wenn etwas zu laden ist; bei einem
+    # fremden Merker (Updater-Auftrag offen) schreibt und loescht dieser Schritt ihn nicht.
+    merker_gesetzt = bool(zu_laden) and not fremder_merker
+    with bundles.laden_sperre(root) if zu_laden else contextlib.nullcontext():
+        if merker_gesetzt:
+            # Vor dem ersten load gesichert: ein Schnitt mitten im Laden hinterlaesst ihn dem naechsten Boot als Befund
+            dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
+            sync()
+        for archive in zu_laden:
+            merker = root / "host" / "geladen" / archive.stem
+            load(archive)
+            sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
+            dateien.schreiben_text(merker, "geladen\n", modus=dateien.LESBAR)
+            neue_merker.append(merker)
+            logger.info("Image geladen: %s", archive.name)
+        if merker_gesetzt:
+            offen.unlink(missing_ok=True)  # erst nach dem sync des letzten load und nach allen Lade-Merkern
     fehlen = [ref for ref in images if not compose.has_image(ref)]
     if fehlen:
         # Ein Archiv traegt kein Image unter seinem Namen: die Merker dieses Laufs gelten erst, wenn die Images da sind
@@ -468,6 +477,18 @@ def heilen(root: Path, werkseinstellung: Path = WERKSEINSTELLUNG, *, systemctl: 
         logger.error("Keine Heilung: kein Anstoss (weder Heilgrund dieses Boots noch gescheitertes docker.service), "
                      "Docker bleibt unberuehrt")
         return 0
+    # Ein ladender Updater (Merker `laden-offen`, Docker mitten im `docker load`) geht vor: die Heilung loescht den Merker und
+    # setzt den Speicher zurueck, also erst nach seiner Lade-Sperre; Reihenfolge Lade-Sperre, dann Compose-Sperre. Das Warten
+    # ist durch die Frist des Ladens begrenzt (`bundles.LOAD_TIMEOUT_SECONDS` je Archiv).
+    with bundles.laden_sperre(root):
+        return _heilen_gesperrt(root, boot, weg_laden_offen, werkseinstellung, systemctl, speicher, fs_wurzel, stempel,
+                                docker_ergebnis, compose, sync)
+
+
+def _heilen_gesperrt(root: Path, boot: str, weg_laden_offen: bool, werkseinstellung: Path,
+                     systemctl: Callable[..., None], speicher: tuple[Path, ...], fs_wurzel: Path,
+                     stempel: Callable[[], str], docker_ergebnis: Callable[[], str], compose, sync: Callable[[], None]) -> int:
+    """Rest von `heilen` unter der Lade-Sperre."""
     if _lesen(root / "host" / "heilung") == boot:
         logger.error("Heilversuch in diesem Start schon unternommen, keine zweite Heilung")
         return _verweigert(root, boot, systemctl, auftrag=False)
