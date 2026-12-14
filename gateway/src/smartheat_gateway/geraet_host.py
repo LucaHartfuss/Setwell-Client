@@ -56,6 +56,8 @@ SOFTWARE_SECONDS = 10
 FRISCHE_KEY = "updates_veraltet"
 FRISCHE_GRUENDE = ("ablauf", "kein_angebot")
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
+FUNK_ARTEN = ("fuehler", "thermostat")  # Geraete, deren Funkstrecke die Diagnose zeigt (kein Zwischenstecker)
+FUNK_MAX = 32
 
 
 def _iso(wall: float) -> str:
@@ -212,6 +214,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         # (die Warnung von `dateien.lesen_json` bei kaputtem JSON kommt dagegen je Lesen und ist nicht abstellbar)
         self._frische_ungueltig = False
         self._frische_fehler: str | None = None  # Typ der letzten unerwarteten Ausnahme beim Lesen, einmal geloggt
+        self._funk_fehler: str | None = None  # Typ der letzten Ausnahme beim Lesen der Funkqualitaet, einmal geloggt
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
         self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
@@ -240,11 +243,42 @@ class GatewayDeviceHost(GeraetHostBasis):
             "server_ok": anzeige.server_ok if anzeige is not None else False,
             "laufzeit": (self.zustand.status or {}).get("status"),
             "zigbee_stick": self.mirror.online is True,
+            "funk": self._funk(),
             "host": {key: host[key] for key in HOST_FIELDS if key in host} if isinstance(host, dict) else {},
             "hinweise": list(anzeige.hinweise) if anzeige is not None else [],
             "meldungen": list(anzeige.meldungen) if anzeige is not None else [],
             "konfiguration_abgelehnt": anzeige.konfiguration_abgelehnt if anzeige is not None else None,
         }
+
+    def _funk(self) -> list[dict]:
+        """Funkqualitaet je Fuehler und Thermostat aus dem Spiegel (nur lesend), fuer die Einbau-Beurteilung der Funkstrecke:
+        `linkquality` nur als ganze Zahl 0 bis 255 (sonst None), `alter_s` in ganzen Sekunden seit der letzten Meldung. Bei
+        offenem Spiegel leer; ein Lesefehler kostet nur diesen Abschnitt, im Log steht der Typ einmal, nie ein Wert."""
+        if self.mirror.online is not True:
+            return []
+        try:
+            jetzt = self._clock()
+            funk = []
+            for geraet in self.mirror.devices():
+                if geraet.art not in FUNK_ARTEN:
+                    continue
+                qualitaet = self.mirror.payload(geraet.ieee).get("linkquality")
+                gesehen = self.mirror.last_seen(geraet.ieee)
+                funk.append({
+                    "ieee": geraet.ieee, "art": geraet.art,
+                    "linkquality": qualitaet if type(qualitaet) is int and 0 <= qualitaet <= 255 else None,
+                    "alter_s": None if gesehen is None else max(0, int(jetzt - gesehen)),
+                })
+                if len(funk) >= FUNK_MAX:
+                    break
+            self._funk_fehler = None
+            return funk
+        except Exception as error:
+            art = type(error).__name__
+            if art != self._funk_fehler:
+                logger.warning("Funkqualitaet nicht lesbar (%s)", art)
+            self._funk_fehler = art
+            return []
 
     # --- DeviceHost ---
 

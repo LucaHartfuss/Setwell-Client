@@ -583,6 +583,8 @@ def test_snapshot_has_no_claim_code_and_only_known_host_fields(welt):
     assert snap["geraet"] == "shg-aaaaaaaaaaaaaaaa" and snap["host"] == {"netz": True, "dns": False,
                                                                         "zeit_synchron": True}
     assert "ABCDEFGHIJKLMNOP" not in json.dumps(snap) and snap["hinweise"] == [hinweis]
+    assert set(snap) == {"geraet", "zustand", "eingerichtet", "versionen", "server_ok", "laufzeit", "zigbee_stick", "funk",
+                         "host", "hinweise", "meldungen", "konfiguration_abgelehnt"}
 
 
 def test_wish_and_setpoint_source_go_to_the_device(welt):
@@ -616,6 +618,83 @@ def _z2m_dazu(welt):
     z2m.add_thermostat(THERMO)
     z2m.add_ohne_definition(FERN)
     return z2m
+
+
+def _funk_welt(welt):
+    z2m = _z2m_dazu(welt)
+    z2m.bridge(online=True)
+    z2m.add_plug("0x00124b0000000003")
+    return z2m
+
+
+def test_snapshot_funk_lists_sensors_and_thermostats_with_quality_and_age(welt):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    welt.clock.advance(42.9)
+    assert welt.host.snapshot()["funk"] == [
+        {"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 42},
+        {"ieee": THERMO, "art": "thermostat", "linkquality": None, "alter_s": None},
+    ]  # kein Zwischenstecker, kein Geraet ohne Definition
+
+
+@pytest.mark.parametrize("wert", [True, False, -1, 256, 300, "120", 12.5, None, [1], {"a": 1}])
+def test_snapshot_funk_takes_only_an_int_in_range_as_quality(welt, wert):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=wert)
+    eintrag = welt.host.snapshot()["funk"][0]
+    assert eintrag["ieee"] == FUEHLER and eintrag["linkquality"] is None and eintrag["alter_s"] == 0
+
+
+@pytest.mark.parametrize("wert", [0, 255])
+def test_snapshot_funk_keeps_the_range_limits(welt, wert):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=wert)
+    assert welt.host.snapshot()["funk"][0]["linkquality"] == wert
+
+
+def test_snapshot_funk_is_empty_while_the_mirror_is_offline_or_not_ready(welt):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    z2m.bridge(online=False)
+    assert welt.host.snapshot()["funk"] == []
+    welt.mirror._online = None
+    assert welt.host.snapshot()["funk"] == []
+
+
+def test_a_failing_mirror_costs_only_funk_and_logs_the_type_once(welt, caplog, monkeypatch):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+
+    def kaputt():
+        raise RuntimeError("geheim-wert-7")
+
+    monkeypatch.setattr(welt.mirror, "devices", kaputt)
+    with caplog.at_level("DEBUG"):
+        erste, zweite = welt.host.snapshot(), welt.host.snapshot()
+    assert erste["funk"] == [] and erste["zustand"] == "startet" and erste["zigbee_stick"] is True
+    assert set(erste) == set(zweite) and "geheim-wert-7" not in caplog.text
+    assert caplog.text.count("RuntimeError") == 1
+
+
+def test_snapshot_funk_has_at_most_32_entries(welt):
+    z2m = _funk_welt(welt)
+    for nummer in range(40):
+        z2m.add_sensor(f"0x00124b00000001{nummer:02x}")
+    assert len(welt.host.snapshot()["funk"]) == 32
+
+
+def test_the_diagnostics_command_carries_funk(welt, tmp_path):
+    from smartheat_device.commands import CommandRegister
+
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=77)
+    gesendet: list[dict] = []
+    register = CommandRegister(tmp_path / "reg", lambda body: gesendet.append(body) or True, clock=welt.clock)
+    welt.host.befehle_eintragen(register)
+    register.empfangen({"schema": 2, "command_id": "c1", "kind": "diagnostics", "payload": {},
+                        "expires_at": "2027-01-01T00:00:00+00:00"})
+    ergebnis = gesendet[-1]["result"]
+    assert ergebnis["funk"][0] == {"ieee": FUEHLER, "art": "fuehler", "linkquality": 77, "alter_s": 0}
 
 
 def test_a_bound_thermostat_that_the_mirror_knows_as_a_sensor_is_refused(welt, caplog):
