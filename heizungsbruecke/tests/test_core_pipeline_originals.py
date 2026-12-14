@@ -1,5 +1,6 @@
 """Hebel-Pipeline: Ursprungswerte aller angefassten Hebel und Hilfs-Ursprungswerte (Betriebsart,
 Komfort-/Absenk-Soll) -- gemerkt vor dem ersten Schreiben, zurueckgestellt bei Abo-Ende und Abmelden."""
+import dataclasses
 import logging
 import math
 
@@ -8,6 +9,7 @@ from bindung_beispiele import WEISHAUPT_MODBUS
 from fakes import FREMDTEXT, FREMDTEXT_IM_LOG, logzeilen
 
 from heizungsbruecke.ha_binding import HaPlantBinding
+from smartheat_core import write_budget
 from smartheat_core.pipeline import DeviceWriteError, LeverPipeline
 from smartheat_core.safety import resolve_local_safety
 from smartheat_runtime.backup_store import load_backup
@@ -430,3 +432,110 @@ def test_unreadable_aux_values_log_the_foreign_error_text_only_escaped(make_stor
         pipeline.capture_originals()
     assert (f"Ursprungswerte mode_select, setpoint_comfort, setpoint_setback nicht lesbar, bleiben offen: "
             f"{FREMDTEXT_IM_LOG}") in logzeilen(caplog)
+
+
+# --- Neu zu merkende Ursprungswerte (Uebergang aus der Schreibsperre): der lokale Kaelteschutz bleibt frei ---
+
+TAG = 24 * 3600
+
+
+class UnlesbarHa(Ha):
+    """Ha, dessen Entities in `unlesbar` beim Lesen scheitern."""
+
+    def __init__(self, unlesbar=()):
+        super().__init__()
+        self.unlesbar = set(unlesbar)
+
+    def get_state(self, entity_id):
+        if entity_id in self.unlesbar:
+            raise RuntimeError("nicht lesbar")
+        return super().get_state(entity_id)
+
+
+def _neu_merken(make_store, clock, ha, safety=SAFETY, notify=None, backup=None, beschreibung=None):
+    store = make_store(backup=backup)
+    binding = AuxBinding(ha)
+    if beschreibung is not None:
+        binding.description = beschreibung
+    pipeline = LeverPipeline(store, binding, safety, clock=clock, notify=notify)
+    clock.advance(WEISHAUPT_MODBUS.settle_seconds + 1)
+    erledigt = []
+    pipeline.ursprung_neu_merken(lambda: erledigt.append(True))
+    return pipeline, store, binding, erledigt
+
+
+def test_an_unreadable_extra_lever_does_not_block_the_cold_protection(make_store, clock):
+    """Ein kompromittierter Server erweitert `zurueck` um einen nicht lesbaren Hebel: die Sperre trifft nur diesen Hebel,
+    der Kaelteschutz schreibt seine Hebel trotzdem (S-3)."""
+    nur_steigung = dataclasses.replace(SAFETY, comfort_boost={}, emergency_boost_levers=("curve",))
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha, safety=nur_steigung)
+    assert store.state.originals == {"curve": 0.75, "room_setpoint": 20.0}
+
+    with pytest.raises(DeviceWriteError) as error:  # der unlesbare Hebel selbst bleibt gesperrt
+        pipeline.apply_server_values({"heat_limit": 17.0})
+    assert error.value.lever == "heat_limit"
+    assert ha.writes == []
+
+    assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+
+    assert ha.states["number.hk"] == pipeline.range_of("curve")[1]
+    assert erledigt == [], "der Marker faellt erst, wenn auch der unlesbare Hebel gemerkt ist"
+
+
+def test_the_lock_does_not_use_up_the_start_quota_of_the_cold_protection(make_store, clock):
+    ha = Ha()
+    pipeline, store, binding, _ = _neu_merken(make_store, clock, ha)
+    binding.aux_error = RuntimeError("select nicht verfuegbar")  # room_setpoint bleibt gesperrt
+    with pytest.raises(DeviceWriteError):
+        pipeline.set_boosts(False, True, kaelteschutz=True)
+    assert ha.writes == []
+    entry = write_budget.get(store, write_budget.EMERGENCY_START)
+    assert write_budget.count_today(entry, write_budget.today()) == 0
+    assert write_budget.may_attempt(store, write_budget.EMERGENCY_START, write_budget.START_QUOTA, clock())
+
+    binding.aux_error = None  # sofort der naechste Versuch, ohne Wartezeit
+    assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+    assert ha.states["number.hk"] == pipeline.range_of("curve")[1]
+
+
+def test_cold_protection_under_the_lock_writes_the_boost_values_after_it_ends(make_store, clock):
+    """Unter der Sperre stehen Flags und zurueckgestellte Hebel ohne eigenes Schreiben im Stand: nach dem Ende gilt
+    nichts davon, der Kaelteschutz startet frisch und die Boost-Werte stehen an der Anlage."""
+    ha = Ha()
+    backup = {"restore_point": {"curve": 0.5, "room_setpoint": 19.0, "heat_limit": 17.0},
+              "emergency_boost_active": True, "deferred_levers": ["room_setpoint"]}
+    pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha, backup=backup)
+    state = store.state
+    assert not state.emergency_boost_active and state.deferred_levers == () and state.restore_point == {}
+    assert erledigt == [True], "alle Hebel und Hilfswerte sind lesbar: der Marker faellt"
+
+    assert pipeline.set_boosts(False, True, kaelteschutz=True) == (False, True)
+
+    for lever, entity in (("curve", "number.hk"), ("room_setpoint", "number.normal"), ("heat_limit", "number.swu")):
+        assert ha.states[entity] == pipeline.range_of(lever)[1], lever
+    assert store.state.restore_point == {"curve": 0.75, "room_setpoint": 20.0, "heat_limit": 18.0}
+    assert store.state.deferred_levers == ()
+
+
+def test_a_marker_open_for_more_than_a_day_is_reported_once(make_store, clock):
+    gemeldet = []
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    pipeline, _, _, erledigt = _neu_merken(
+        make_store, clock, ha, notify=lambda key, state, meldung: gemeldet.append((key, meldung.code)))
+    clock.advance(TAG - 100)
+    pipeline.capture_originals()
+    assert gemeldet == []
+    clock.advance(200)
+    pipeline.capture_originals()
+    pipeline.capture_originals()
+    assert gemeldet == [("ursprung_offen", "meldung.datenfehler_schreiben")]
+    assert erledigt == []
+
+
+def test_an_optional_lever_does_not_hold_the_marker_open(make_store, clock):
+    """`optional_restore`-Hebel duerfen im Wiederherstellungspunkt fehlen: ohne gemerkten Ursprung faellt der Marker."""
+    beschreibung = dataclasses.replace(WEISHAUPT_MODBUS, optional_restore=("heat_limit",))
+    ha = UnlesbarHa(unlesbar=("number.swu",))
+    _, _, _, erledigt = _neu_merken(make_store, clock, ha, beschreibung=beschreibung)
+    assert erledigt == [True]

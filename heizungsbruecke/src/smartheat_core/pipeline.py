@@ -69,6 +69,8 @@ _POINT_SAVED = "saved"
 # Meldeschluessel der nicht kritischen Hinweise (abschaltbar).
 BUDGET_KEY = "schreibbudget"
 LIFETIME_KEY = "schreibzaehler"
+URSPRUNG_KEY = "ursprung_offen"
+_URSPRUNG_MELDUNG_NACH = 24 * 3600.0  # so lange darf der Marker der neu zu merkenden Ursprungswerte offen sein
 LIFETIME_STEP = 10000
 
 
@@ -166,6 +168,8 @@ class LeverPipeline:
         # Gesetzt, solange die Ursprungswerte nach einer Zeit ohne eigenes Schreiben neu zu merken sind (siehe
         # ursprung_neu_merken); der Aufruf meldet dem Host, dass sie vollstaendig sind. Nur Laufzeit.
         self._ursprung_erledigt: Callable[[], None] | None = None
+        self._ursprung_seit: float | None = None
+        self._ursprung_gemeldet = False
 
     @property
     def safety(self) -> LocalSafety:
@@ -303,6 +307,11 @@ class LeverPipeline:
         """Boost-Start/-Ende und Wiederherstellung: vom Tagesbudget ausgenommen (exempt; ob ein Start am Tageslimit
         beginnen darf, entscheidet vorher set_boosts), zaehlen aber nach `rule` im Schreibbudget mit. `aux`:
         Hilfs-Ursprungswerte, die nach den Hebeln zurueckgestellt werden (nur Wiederherstellung)."""
+        # Ein an der Ursprungs-Sperre scheiternder Versuch zaehlt nicht: sonst sperrte er den Kaelteschutz-Start auch
+        # nach dem Ende der Sperre (Wartezeit, Tageszahl).
+        for lever in values:
+            if self._binding.has(lever):
+                self._ursprung_sperre(lever)
         write_budget.before_attempt(self._store, key, rule, self._clock())
         try:
             self._write(values, exempt=True, require_aux=require_aux)
@@ -1037,12 +1046,32 @@ class LeverPipeline:
                 erledigt()
             except Exception:
                 logger.exception("Ursprungswerte neu gemerkt, der Host hat es nicht vermerkt")
+        elif self._ursprung_erledigt is not None:
+            self._ursprung_zu_lange_offen()
 
     def _originals_vollstaendig(self) -> bool:
+        """Hebel aus optional_restore brauchen keinen Ursprungswert (sie duerfen im Wiederherstellungspunkt fehlen)."""
         return all(
             self._store.state.originals.get(lever) is not None
-            for lever in self._description.restore_originals if self._binding.has(lever)
+            for lever in self._description.restore_originals
+            if self._binding.has(lever) and lever not in self._description.optional_restore
         )
+
+    def _ursprung_zu_lange_offen(self) -> None:
+        """Ist der Marker laenger als `_URSPRUNG_MELDUNG_NACH` offen, einmal melden (nicht kritisch). Meldeweg und Code
+        wie ein Schreibfehler an der Anlage; die Regelung laeuft weiter, nur der betroffene Hebel bleibt gesperrt."""
+        if self._ursprung_gemeldet or self._ursprung_seit is None or self._notify is None:
+            return
+        if self._clock() - self._ursprung_seit < _URSPRUNG_MELDUNG_NACH:
+            return
+        self._ursprung_gemeldet = True
+        try:
+            self._notify(
+                URSPRUNG_KEY, "offen",
+                meldungen.neu("meldung.datenfehler_schreiben", detail="Ursprungswerte der Anlage nicht lesbar"),
+            )
+        except Exception:
+            logger.exception("Hinweis zu den offenen Ursprungswerten fehlgeschlagen")
 
     def ursprung_neu_merken(self, erledigt: Callable[[], None]) -> None:
         """Der Kreis lief ohne eigenes Schreiben (der Host verschluckte jeden Schreibaufruf), die gemerkten
@@ -1067,11 +1096,28 @@ class LeverPipeline:
         except Exception:
             logger.exception("Verworfene Ursprungswerte nicht gespeichert, gelten bis zum naechsten Speichern nicht")
         self._ursprung_erledigt = erledigt
+        self._ursprung_seit = self._clock()
+        self._ursprung_gemeldet = False
         self.capture_originals()
 
+    def _ursprung_gesperrt(self, lever: str) -> bool:
+        """Solange die Ursprungswerte neu zu merken sind, ist nur gesperrt, was ohne sie nicht zurueckzustellen waere:
+        ein Hebel ohne gemerkten Ursprungswert (ausser optional_restore) und der prepared_lever ohne gemerkte
+        Hilfswerte. Alle anderen Hebel, vor allem die des lokalen Kaelteschutzes, schreiben weiter."""
+        if self._ursprung_erledigt is None:
+            return False
+        description, state = self._description, self._store.state
+        for member in self._group(lever):
+            if (member == description.prepared_lever and description.aux_originals and not state.aux_originals):
+                return True
+            if (member in description.restore_originals and member not in description.optional_restore
+                    and self._binding.has(member) and state.originals.get(member) is None):
+                return True
+        return False
+
     def _ursprung_sperre(self, lever: str) -> None:
-        """Solange die Ursprungswerte neu zu merken sind, geht nichts an die Anlage. Wirft DeviceWriteError."""
-        if self._ursprung_erledigt is not None:
+        """Wirft DeviceWriteError, wenn `lever` wegen noch nicht neu gemerkter Ursprungswerte gesperrt ist."""
+        if self._ursprung_gesperrt(lever):
             raise DeviceWriteError(
                 lever, self._binding.ref(lever), RuntimeError("Ursprungswerte der Anlage noch nicht neu gemerkt"),
             )
