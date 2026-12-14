@@ -390,8 +390,10 @@ def _sign_off(parts: RestoreParts | None, store, notifier, status, clock, retry_
 
 
 def _hint(notifier, key: str, state: str, meldung: Meldung) -> None:
-    """Nicht kritischer Hinweis der Hebel-Pipeline (Tageslimit, Lebensdauerzaehler)."""
-    notifier.notify(key, state, meldung, critical=False)
+    """Hinweis der Hebel-Pipeline (Tageslimit, Lebensdauerzaehler): nicht kritisch. Ausnahme der Hinweis auf nicht
+    zurueckgestellte Hebel (Abo-Ende, ausser Betrieb): kritisch wie beim Abmelden, damit er als offene Meldung samt
+    Ablage bleibt; danach schreibt nichts mehr, und der Hebel steht auf dem gelernten Wert."""
+    notifier.notify(key, state, meldung, critical=key == UEBERSPRUNGEN_KEY)
 
 
 def _abmelde_hinweis(notifier, key: str, state: str, meldung: Meldung) -> None:
