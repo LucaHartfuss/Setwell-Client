@@ -198,6 +198,64 @@ def test_ein_link_ausserhalb_von_app_stoert_nicht(tmp_path):
     pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
 
 
+# --- Namen: nur kanonische Pfade, Wurzel-Eintraege, Opaque-Whiteout an der Wurzel ---------------------------------------
+NICHT_KANONISCH = ["app/src/./smartheat_gateway/betriebsart.py", "app//src/smartheat_gateway/betriebsart.py",
+                   "app/x/../src/smartheat_gateway/betriebsart.py", "x/../app/src/smartheat_gateway/betriebsart.py",
+                   "././app/src/smartheat_gateway/betriebsart.py", "app/src/smartheat_gateway/../smartheat_gateway/betriebsart.py"]
+
+
+@pytest.mark.parametrize("name", NICHT_KANONISCH)
+def test_ein_nicht_kanonischer_name_wird_abgelehnt(tmp_path, name):
+    oben = _schicht_mit([("datei", name, betriebsart_quelle(False))])
+    with pytest.raises(SperreFehlt, match="kanonisch"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+@pytest.mark.parametrize("name", ["app/src/./smartheat_gateway/.wh.betriebsart.py", "app//src/smartheat_gateway/.wh..wh..opq",
+                                  "x/../app/.wh.src"])
+def test_ein_nicht_kanonischer_whiteout_name_wird_abgelehnt(tmp_path, name):
+    oben = _schicht_mit([("datei", name, b"")])
+    with pytest.raises(SperreFehlt, match="kanonisch"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_ein_nicht_kanonischer_name_ausserhalb_von_app_wird_ebenfalls_abgelehnt(tmp_path):
+    oben = _schicht_mit([("datei", "usr/./lib/x", b"")])
+    with pytest.raises(SperreFehlt, match="kanonisch"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_der_wurzelordner_einer_schicht_stoert_nicht(tmp_path):
+    oben = _schicht_mit([("ordner", "./", b""), ("datei", "usr/x", b"")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+@pytest.mark.parametrize("art", ["symlink", "hardlink", "datei"])
+@pytest.mark.parametrize("name", ["./", ".", "/"])
+def test_die_wurzel_als_link_oder_datei_wird_abgelehnt(tmp_path, art, name):
+    oben = _schicht_mit([(art, name, "app" if art != "datei" else b"")])
+    with pytest.raises(SperreFehlt, match="Wurzel"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+@pytest.mark.parametrize("art", ["symlink", "hardlink"])
+def test_app_selbst_als_link_wird_abgelehnt(tmp_path, art):
+    oben = _schicht_mit([(art, "app", "/fremd")])
+    with pytest.raises(SperreFehlt, match="Link"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_opaque_an_der_wurzel_leert_den_bisherigen_stand(tmp_path):
+    oben = _schicht_mit([("datei", ".wh..wh..opq", b"")])
+    with pytest.raises(SperreFehlt, match="nicht nachweisbar"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), oben]))
+
+
+def test_opaque_an_der_wurzel_laesst_die_eigene_schicht_bestehen(tmp_path):
+    oben = _schicht_mit([("datei", ".wh..wh..opq", b""), ("datei", BETRIEBSART, betriebsart_quelle(True))])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_schicht_mit([("datei", BETRIEBSART, betriebsart_quelle(False))]), oben]))
+
+
 def test_der_echte_quellbaum_besteht_das_gate(tmp_path):
     """Kein Modul des Quellbaums schreibt die Sperre: das Gate lehnt das echte Image nicht fälschlich ab."""
     dateien = {f"app/src/{p.relative_to(wurzel).as_posix()}": p.read_bytes()

@@ -12,11 +12,16 @@ Loesch-Markierungen): kein anderes Python-Modul schreibt den Namen (Zuweisung, `
 `"GESPERRT"` etwa fuer `setattr`, Import unter diesem Namen) und jedes Modul ist lesbar; mitgelieferte `.pyc`/`.pyo` sind
 abgelehnt, weil sie das gelesene Literal umgehen koennten. Der Wert wird nie durch Import oder Ausfuehren des Images geprueft:
 das Gate fuehrte sonst fremden Code aus. Dynamische Umgehungen, die nur zur Laufzeit entstehen, erkennt eine statische Pruefung
-nicht; dafuer gelten Review und die Bau-Argument-Regel im Dockerfile."""
+nicht; dafuer gelten Review und die Bau-Argument-Regel im Dockerfile.
+
+Namensregel: Jeder Eintragsname (auch Loesch-Markierungen) muss nach Entfernen von `./` und `/` vorn seiner Normalform
+entsprechen und ohne `..` auskommen, sonst ist das Image abgelehnt (ein Buildkit-Image hat solche Namen nie; das Entpacken
+im Container legte sie auf denselben Pfad wie die Normalform). Der Wurzeleintrag ist als Ordner erlaubt, sonst abgelehnt."""
 import ast
 import gzip
 import io
 import json
+import posixpath
 import tarfile
 from pathlib import Path
 
@@ -84,9 +89,18 @@ def _baum_im_image(archiv: tarfile.TarFile, schichten: list[str]) -> dict[str, b
             ersetzt: list[str] = []
             for eintrag in schicht:
                 name = _bereinigt(eintrag.name)
+                if name in ("", "."):
+                    if not eintrag.isdir():
+                        raise SperreFehlt(f"Wurzeleintrag der Schicht ist kein Ordner: {eintrag.name!r}: der gelesene Stand waere nicht der des Images")
+                    continue
+                if posixpath.normpath(name) != name or ".." in name.split("/"):
+                    raise SperreFehlt(f"Name im Image nicht kanonisch: {eintrag.name!r}: er koennte im Container auf einen anderen Pfad fallen")
                 ordner, _, datei = name.rpartition("/")
                 if datei == ".wh..wh..opq":
                     ziel = ordner
+                    if not ziel:
+                        stand.clear()  # Opaque an der Wurzel leert den ganzen bisherigen Stand
+                        continue
                 elif datei.startswith(".wh."):
                     ziel = f"{ordner}/{datei[4:]}" if ordner else datei[4:]
                 else:
