@@ -38,6 +38,7 @@ from smartheat_gateway import config as gateway_config
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import KIND_CLOUD
 from smartheat_gateway.ferndiagnose import Ferndiagnose
+from smartheat_gateway.laufzeitstart import LaufzeitStart
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.texts import SHG_TEXTS
 from smartheat_gateway.version import GATEWAY_VERSION
@@ -189,10 +190,12 @@ class GatewayDeviceHost(GeraetHostBasis):
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
                  neustart: Callable[[], None] | None = None,
-                 boot_id: Callable[[], str | None] = ferndiagnose.boot_id_lesen) -> None:
+                 boot_id: Callable[[], str | None] = ferndiagnose.boot_id_lesen,
+                 laufzeit_start: LaufzeitStart | None = None) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
-        self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id, merker=paths.startbericht_boot)
+        self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id, merker=paths.startbericht_boot,
+                                          laufzeit_start=laufzeit_start)
         #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
         self._neustart_weg = neustart if neustart is not None else self.neustart_anfordern
         #: `wall` ist die fachliche Zeit (Zeitstempel der Nachrichten und des Zustands, kann im Test versetzt sein);
