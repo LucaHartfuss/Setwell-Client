@@ -501,16 +501,51 @@ def test_ein_ordner_ueber_einem_symlink_nach_app_wird_abgelehnt(tmp_path):
 
 
 def test_symlinks_mit_harmlosem_ziel_stoeren_nicht(tmp_path):
-    """Wie /bin -> usr/bin im Basis-Image: Eintraege darunter landen ausserhalb von app/."""
-    mitte = _schicht_mit([("symlink", "bin", "usr/bin"), ("symlink", "usr/bin/python", "python3.12")])
-    oben = _schicht_mit([("datei", "bin/sh", b"x"), ("datei", "usr/bin/python/x", b"x")])
-    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, oben]))
+    """Wie /bin -> usr/bin im Basis-Image: Eintraege unter dem echten Pfad `usr/bin/...` landen ausserhalb von app/."""
+    basis = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "bin", "usr/bin"), ("symlink", "usr/bin/python", "python3.12")])
+    oben = _schicht_mit([("datei", "usr/bin/sh", b"x"), ("datei", "usr/bin/python3.12", b"x")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), basis, oben]))
+
+
+def test_ein_eintrag_ueber_einen_symlink_im_elternpfad_wird_abgelehnt_auch_bei_harmlosem_ziel(tmp_path):
+    """Die Laufzeit folgt `bin -> usr/bin`; Schichten tragen nur kanonische Pfade, `bin/sh` kommt in echten Images nicht vor."""
+    basis = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "bin", "usr/bin")])
+    oben = _schicht_mit([("datei", "bin/sh", b"x")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), basis, oben]))
+
+
+@pytest.mark.parametrize("zusammen", [False, True], ids=["zwei-schichten", "eine-schicht"])
+def test_ein_link_ueber_einen_verlinkten_ordner_nach_app_wird_abgelehnt(tmp_path, zusammen):
+    """`bin -> usr/bin`; `bin/l -> /app` ist in Wahrheit `usr/bin/l`; ein Eintrag unter `usr/bin/l/` landet in app/."""
+    basis = [("ordner", "usr/bin", b""), ("symlink", "bin", "usr/bin")]
+    mitte = [("symlink", "bin/l", "/app")]
+    oben = [("datei", f"usr/bin/l/{BETRIEBSART[len('app/'):]}", FALSCH)]
+    schichten = [_unten(), _schicht_mit([*basis, *mitte, *oben])] if zusammen else \
+        [_unten(), _schicht_mit(basis), _schicht_mit(mitte), _schicht_mit(oben)]
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=schichten))
+
+
+@pytest.mark.parametrize("name", ["bin/.wh.x", "bin/sub/.wh..wh..opq"])
+def test_ein_whiteout_oder_opaque_ueber_einen_verlinkten_ordner_wird_abgelehnt(tmp_path, name):
+    basis = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "bin", "usr/bin")])
+    oben = _schicht_mit([("datei", name, b"")])
+    with pytest.raises(SperreFehlt, match="Symlink"):
+        pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), basis, oben]))
+
+
+@pytest.mark.parametrize("name", ["usr/bin/.wh.x", "usr/bin/sub/.wh..wh..opq"])
+def test_ein_whiteout_oder_opaque_unter_dem_echten_pfad_stoert_nicht(tmp_path, name):
+    basis = _schicht_mit([("ordner", "usr/bin", b""), ("symlink", "bin", "usr/bin")])
+    oben = _schicht_mit([("datei", name, b"")])
+    pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), basis, oben]))
 
 
 def test_ein_geloeschter_oder_ersetzter_symlink_zaehlt_nicht_mehr(tmp_path):
     mitte = _schicht_mit([("symlink", "x", "/app"), ("symlink", "y", "/app")])
     weg = _schicht_mit([("datei", ".wh.x", b""), ("symlink", "y", "/usr")])
-    oben = _schicht_mit([("datei", "x/a", b"x"), ("datei", "y/b", b"x")])
+    oben = _schicht_mit([("datei", "x/a", b"x"), ("datei", ".wh.y", b""), ("datei", "y/b", b"x")])
     pruefe_sperre(_archiv(tmp_path, schichten=[_unten(), mitte, weg, oben]))
 
 

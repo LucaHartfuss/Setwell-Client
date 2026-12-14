@@ -230,12 +230,16 @@ def _aufloesen(pfad: str, links: Mapping[str, str]) -> str | None:
 
 
 def _pruefe_symlinks(name: str, links: Mapping[str, str], ersetzt_link: bool) -> None:
-    """Ein Eintrag, der ueber einen Symlink in `app/` (oder nicht bestimmbar) landet, lehnt das Image ab."""
+    """Ein Eintrag (auch Whiteout und Opaque), dessen Elternpfad einen Symlink enthaelt oder nicht bestimmbar ist, lehnt das
+    Image ab, gleich wohin der Link zeigt: Schichten von Buildkit und Docker sind Diffs des echten Dateisystems und tragen nur
+    kanonische Pfade (`usr/bin/x`, nie `bin/x` bei `bin -> usr/bin`). So sind alle Schluessel in `links` kanonisch und die
+    Aufloesung folgt keinem verlinkten Elternordner an der Sperre vorbei. Ein Eintrag, der einen Symlink ersetzt, darf keinen
+    ersetzen, der nach `app/` oder ins Unbestimmte zeigt."""
     ordner = name.rpartition("/")[0]
     if ordner:
         eltern = _aufloesen(ordner, links)
-        if eltern is None or (eltern != ordner and _unter_app(eltern)):
-            raise SperreFehlt(f"Eintrag {name!r} liegt unter einem Symlink, der nach {BAUM} oder ins Unbestimmte zeigt")
+        if eltern is None or eltern != ordner:
+            raise SperreFehlt(f"Eintrag {name!r} liegt unter einem Symlink im Elternpfad: er waere im Container nicht der gelesene Pfad")
     if ersetzt_link and name in links:
         ziel = _aufloesen(name, links)
         if ziel is None or _unter_app(ziel):
