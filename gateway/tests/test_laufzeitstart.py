@@ -20,7 +20,10 @@ def _datei(tmp_path):
 
 def _ablegen(datei, inhalt):
     datei.parent.mkdir(parents=True, exist_ok=True)
-    datei.write_text(inhalt if isinstance(inhalt, str) else json.dumps(inhalt))
+    if isinstance(inhalt, bytes):
+        datei.write_bytes(inhalt)
+    else:
+        datei.write_text(inhalt if isinstance(inhalt, str) else json.dumps(inhalt))
 
 
 def _inhalt(datei):
@@ -88,7 +91,7 @@ def test_eine_werfende_boot_id_wirft_nicht(tmp_path):
 @pytest.mark.parametrize("inhalt", ["", "{kaputt", "[1]", "null", '{"boot": 5, "laufzeit_starts": 1}', "{}",
                                     f'{{"boot": "{BOOT}"}}', f'{{"boot": "{BOOT}", "laufzeit_starts": -1}}',
                                     f'{{"boot": "{BOOT}", "laufzeit_starts": true}}',
-                                    f'{{"boot": "{BOOT}", "laufzeit_starts": "3"}}', "\xff\xfe"])
+                                    f'{{"boot": "{BOOT}", "laufzeit_starts": "3"}}', b"\xff\xfe\n"])
 def test_eine_kaputte_datei_ist_unbekannt_und_wird_neu_geschrieben(tmp_path, inhalt, caplog):
     datei = _datei(tmp_path)
     _ablegen(datei, inhalt)

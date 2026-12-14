@@ -434,6 +434,14 @@ def test_eine_unbrauchbare_zeile_verwirft_nur_diese_phase(tmp_path, zeile):
     assert nachrichten.startbericht(bericht)
 
 
+def test_eine_datei_startphasen_ohne_utf8_ergibt_keine_phasen_und_einen_typ_ohne_wert(tmp_path, caplog):
+    fern = _mit_start(tmp_path, _laufzeit(False, 0), phasen=[f"boot {BOOT}"])
+    (tmp_path / "host" / "startphasen").write_bytes(b"\xff\xfe\n")
+    with caplog.at_level("WARNING"):
+        assert fern.startbericht()["phasen"] == []
+    assert "UnicodeDecodeError" in caplog.text and "xff" not in caplog.text
+
+
 def test_eine_dauer_ueber_dem_vertragsende_verwirft_die_phase(tmp_path):
     zeilen = [f"boot {BOOT}", "ablage 5.0", "docker 100000.0"]
     bericht = _mit_start(tmp_path, _laufzeit(False, 0, 50.0), phasen=zeilen).startbericht()

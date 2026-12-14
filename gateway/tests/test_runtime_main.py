@@ -728,6 +728,19 @@ def test_vorbereiten_verdrahtet_den_wlan_client_am_geraete_host(world, vor_dem_s
     assert isinstance(geraet.wlan, runtime_main.WlanUebergabe)
 
 
+def test_vorbereiten_zaehlt_den_start_der_laufzeit_und_reicht_ihn_an_den_geraete_host(world, vor_dem_start, monkeypatch):
+    """Der zweite Start im selben Kernel-Boot (gleiche Kennung, gleicher Datenordner) ist ein Neustart der Laufzeit:
+    die Diagnose traegt den Zaehler, der Bericht heisst `laufzeit`."""
+    monkeypatch.setattr(runtime_main.diagnose, "start_server", lambda *args, **kwargs: None)
+    echt = runtime_main.laufzeitstart.erfassen
+    monkeypatch.setattr(runtime_main.laufzeitstart, "erfassen", lambda datei: echt(datei, boot_id=lambda: "b" * 32))
+    erster, _ = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
+    assert erster.diagnose()["laufzeit_starts"] == 0
+    zweiter, _ = runtime_main.vorbereiten(world.paths, vor_dem_start.mirror)
+    assert zweiter.diagnose()["laufzeit_starts"] == 1
+    assert zweiter.startbericht()["start_grund"] == "laufzeit"
+
+
 def test_sigterm_ends_with_exit_0():
     with pytest.raises(SystemExit) as stop:
         runtime_main._terminate(15, None)

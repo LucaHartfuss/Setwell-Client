@@ -180,7 +180,9 @@ class Ferndiagnose:
         """Die Startphasen dieses Boots (Datei `startphasen`: Kopf `boot <boot_id>`, dann `<Phase> <Sekunden seit Boot>`) als
         Liste des Vertrags: nur Namen aus wire.STARTPHASEN, je Name einmal, dazu die eigene Phase `laufzeit` (Kernel-Uhr
         beim Erfassen), nach Zeit sortiert, `dauer_s` = ganze Sekunden zur vorigen Phase (die erste ab Boot). Eine Phase
-        mit unbrauchbarer Zeit oder Dauer faellt allein weg; eine fehlende, fremde oder defekte Datei ergibt []."""
+        mit unbrauchbarer Zeit oder Dauer faellt allein weg; eine fehlende, fremde oder defekte Datei ergibt [].
+        Sendet erst eine spaetere Laufzeit den Geraetestart (die erste endete vor dem hello), misst `laufzeit` deren
+        Start; die Dauer nach `gestartet` enthaelt dann Absturz und Pause."""
         try:
             text = roh_lesen(self._host_dir / PHASEN_DATEI).decode()
         except FileNotFoundError:
