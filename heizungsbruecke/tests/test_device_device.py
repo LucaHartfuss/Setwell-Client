@@ -15,6 +15,7 @@ from smartheat_device import bootstrap, commands, device, identity, nachrichten,
 from smartheat_device.geraet_host_basis import EV_RELOAD, GeraetHostBasis
 from smartheat_runtime import aufraeumen
 from smartheat_runtime.runtime import EV_MQTT_CONNECTED, EV_SETPOINTS
+from smartheat_runtime.texts import HostTexts
 from smartheat_runtime.worker import RegulationWorker
 
 HINWEIS = {"key": "geraet_doppelt", "code": "meldung.geraet_doppelt", "params": {}, "stufe": "rot"}
@@ -1430,6 +1431,20 @@ def test_setpoint_source_off_is_shown_and_cleared(tmp_path):
     world.device.soll_quelle_aus(False)
     world.device.schritt()
     assert world.host.anzeigen_liste[-1].meldungen == ()
+
+
+def test_the_own_messages_are_rendered_with_the_texts_of_the_host(tmp_path):
+    ha = World(tmp_path / "ha")
+    ha.device.soll_quelle_aus(True, 21.0)
+    ha.device.schritt()
+    assert "SmartHeat regelt weiter" in ha.host.anzeigen_liste[-1].meldungen[0]["text"]
+    host = FakeHost()
+    host.texts = HostTexts(produkt="Setwell")
+    world = World(tmp_path / "gw", host=host)
+    world.device.soll_quelle_aus(True, 21.0)
+    world.device.schritt()
+    text = world.host.anzeigen_liste[-1].meldungen[0]["text"]
+    assert "Setwell regelt weiter" in text and "SmartHeat" not in text
 
 
 @pytest.mark.parametrize("herkunft, durch", [("app", None), (None, "katze"), ("app", "katze")])

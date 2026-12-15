@@ -19,6 +19,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from smartheat_device import bootstrap, device, identity, wire
 from smartheat_device import documents as docs
+from smartheat_runtime.texts import HA_TEXTS
 
 
 def _now() -> datetime.datetime:
@@ -87,6 +88,7 @@ class Clock:
 
 class FakeHost:
     host = "gateway"
+    texts = HA_TEXTS
 
     def __init__(self, version="0.6.0") -> None:
         self.version = version

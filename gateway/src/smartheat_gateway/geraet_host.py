@@ -247,6 +247,7 @@ class GatewayDeviceHost(GeraetHostBasis):
             "geraet": self.device.identity.device_id if self.device is not None else None,
             "zustand": anzeige.zustand if anzeige is not None else "startet",
             "eingerichtet": anzeige.eingerichtet if anzeige is not None else False,
+            "nur_lesen": betriebsart.schreiben_gesperrt(),
             "versionen": {"gateway": GATEWAY_VERSION},
             "server_ok": anzeige.server_ok if anzeige is not None else False,
             "laufzeit": (self.zustand.status or {}).get("status"),
@@ -409,6 +410,13 @@ class GatewayDeviceHost(GeraetHostBasis):
         if anzeige.device_state is None:
             return (self.paths.device_dir / bootstrap.STATE_FILE).exists()
         return anzeige.device_state != "nicht_uebernommen"
+
+    def soll_quelle_aus(self, aus: bool, wirksam: float | None) -> None:
+        """Im Nur-Lese-Betrieb regelt das Geraet nichts weiter; "Thermostat ist aus, regelt weiter" waere falsch,
+        also geht die Meldung gar nicht erst an den Geraetekern."""
+        if betriebsart.schreiben_gesperrt():
+            return
+        super().soll_quelle_aus(aus, wirksam)
 
     def _nur_lesen_melden(self) -> None:
         """Bei Sperre geht die Info "nur lesen" einmal je Prozessstart als Ereignis an den Geraetekern (Server:

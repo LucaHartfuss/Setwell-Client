@@ -13,6 +13,7 @@ from typing import Protocol
 
 from smartheat_core.meldungen import Meldung
 from smartheat_device.commands import CommandRegister
+from smartheat_runtime.texts import HostTexts
 
 
 class MeldungSink:
@@ -70,6 +71,7 @@ class DeviceHost(Protocol):
     host: str  # wire.HOSTS
     version: str  # Software-Version (hello, register, Mindestversion)
     code_am_geraet: bool  # True (HA): das Geraet erzeugt den Uebernahme-Code; False (Gateway): der Hash kommt aus dem Werk
+    texts: HostTexts  # Absender, Traeger und Produktname, mit denen das Geraet seine Meldungen rendert
 
     def faehigkeiten(self) -> dict:
         """hello.faehigkeiten bzw. register.capabilities: drivers, zigbee, optional updater, programm, testphase, kaelteschutz."""
