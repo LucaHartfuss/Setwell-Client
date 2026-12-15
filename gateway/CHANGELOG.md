@@ -9,6 +9,8 @@
 - Im Nur-Lese-Betrieb sagt die Geräteseite „liest die Heizung und schreibt nichts“ statt „regelt die Heizung“, die Meldung
   „Thermostat ist aus, … regelt weiter“ entfällt, und die Meldungstexte des Geräts nennen den Produktnamen Setwell.
 
+- Die Diagnose (Befehl `diagnostics` und lokale Seite) zeigt die Funkqualität je Fühler und Thermostat (Feld `funk`:
+  Funkqualität 0 bis 255 und Sekunden seit der letzten Meldung); die Seite ordnet sie als schwach, mittel oder gut ein.
 - Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
   Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund

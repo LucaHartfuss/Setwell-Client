@@ -7,7 +7,8 @@ Server-Banner, keine Version. Zeigt den Zustand des Geraetekerns (wie die LED), 
 (Befehl hinweis), eigene Meldungen (Wunsch begrenzt, Soll-Quelle aus) und eine abgelehnte Konfiguration. Einen
 Uebernahme-Code gibt es am Gateway nicht: die Uebernahme laeuft ueber den Etikett-Code im Portal. Die Tabelle zeigt im Stand
 uebernommen die Zeile "uebernommen" und die Maske der Adresse des Kontos (`a***@e***.com`, nie die volle Adresse), solange
-das Geraet eine hat.
+das Geraet eine hat. Der Abschnitt "Funkgeraete" nennt je Fuehler und Thermostat die letzten 4 Zeichen der ieee und die
+Funkqualitaet (0 bis 255) mit Einordnung; ohne Geraete entfaellt er.
 Die festen Texte stehen in lokale_texte.json (de, en); Accept-Language waehlt nur zwischen den beiden (sonst en) und wird nie ausgegeben.
 Formulare (die WLAN-Wahl; jeder andere POST-Pfad ist unbekannt, 404): Hotspot-Sitzung, CSRF-Token der Sitzung (verstecktes
 Feld) und ein passender Origin sind Pflicht (fehlt Origin, 403 ohne Einzelheiten); jede Antwort traegt eine CSP mit form-action
@@ -46,6 +47,12 @@ from smartheat_gateway.wlan_uebergabe import LEERER_ZUSTAND, Ergebnis
 logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 10
+# Einordnung der Funkqualitaet (0 bis 255): unter 30 schwach, 30 bis 79 mittel, ab 80 gut. Erfahrungswerte Zigbee2MQTT,
+# Einbau-Hilfe, keine Grenze.
+FUNK_SCHWACH_BIS = 30
+FUNK_MITTEL_BIS = 80
+FUNK_ZEILEN_MAX = 32
+FUNK_ALTER_MAX_S = 3600  # ein aelterer Wert gilt als veraltet: die Seite zeigt dann "keine Angabe"
 VERBINDUNG_FRIST_SECONDS = 10.0  # Lebensdauer einer Verbindung, auch wenn der Client tropft (Angreifer im LAN)
 WLAN_ARBEIT_FRIST_SECONDS = 40.0  # Lebensdauer einer WLAN-Anfrage nach dem Lesen: Scan 25 s, Speichern plus Verbinden 10 s, Reserve
 UMLEITUNG_LOG_SEKUNDEN = 60.0  # hoechstens eine Journalzeile je Minute ueber die Captive-Umleitungen
@@ -173,6 +180,33 @@ def _liste(titel: str, eintraege: list[str]) -> str:
     return f"<h2>{html.escape(titel)}</h2><ul>{items}</ul>"
 
 
+def _funk_stufe(qualitaet: int) -> str:
+    """Einordnung der Funkqualitaet (0 bis 255) in schwach, mittel oder gut."""
+    return "schwach" if qualitaet < FUNK_SCHWACH_BIS else "mittel" if qualitaet < FUNK_MITTEL_BIS else "gut"
+
+
+def _funk_abschnitt(funk: object, sprache: str, t: dict[str, str]) -> str:
+    """Abschnitt "Funkgeraete": je Fuehler und Thermostat eine Zeile mit Art, den letzten 4 Zeichen der ieee und der
+    Funkqualitaet samt Einordnung; ohne Liste oder ohne lesbaren Eintrag entfaellt er."""
+    if not isinstance(funk, list):
+        return ""
+    arten = lokale_texte.gruppe(sprache, "funk.art")
+    stufen = lokale_texte.gruppe(sprache, "funk.stufe")
+    zeilen = []
+    for eintrag in funk[:FUNK_ZEILEN_MAX]:
+        if not isinstance(eintrag, dict) or eintrag.get("art") not in arten or not isinstance(eintrag.get("ieee"), str):
+            continue
+        qualitaet, alter = eintrag.get("linkquality"), eintrag.get("alter_s")
+        frisch = type(alter) is int and 0 <= alter <= FUNK_ALTER_MAX_S
+        wert = (f"{qualitaet} ({stufen[_funk_stufe(qualitaet)]})" if type(qualitaet) is int and frisch
+                else t["wert.keine_angabe"])
+        zeilen.append(f"<tr><th>{html.escape(arten[eintrag['art']])} …{html.escape(eintrag['ieee'][-4:])}</th>"
+                      f"<td>{html.escape(wert)}</td></tr>")
+    if not zeilen:
+        return ""
+    return f"<h2>{html.escape(t['abschnitt.funk'])}</h2><table>{''.join(zeilen)}</table>"
+
+
 def _hinweis_text(hinweis: dict, texte: dict[str, str]) -> str:
     """Text eines Hinweises (`{key, code, params, stufe}`) aus den lokalen Texten `hinweis.<key>`; ohne Eintrag oder
     bei einer unlesbaren Form der Code selbst."""
@@ -209,6 +243,7 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         _row(t["label.dns"], host.get("dns"), t), _row(t["label.zeit_synchron"], host.get("zeit_synchron"), t),
         _row(t["label.zigbee_stick"], data["zigbee_stick"], t), _row(t["label.regelung"], data["laufzeit"], t),
     ])
+    funk = _funk_abschnitt(data.get("funk"), sprache, t)
     abgelehnt = data.get("konfiguration_abgelehnt")
     hinweis_texte = lokale_texte.gruppe(sprache, "hinweis")
     hinweise = _liste(t["abschnitt.hinweise"], [_hinweis_text(eintrag, hinweis_texte)
@@ -230,7 +265,7 @@ def render_html(data: dict, sprache: str = lokale_texte.STANDARD) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}"><title>{titel}</title>'
         "<style>body{font-family:sans-serif;margin:16px;max-width:640px}th{text-align:left;padding-right:12px}</style>"
-        f"</head><body><h1>{titel}</h1><table>{rows}</table>{ablehnung}{hinweise}{meldungen}{wlan}"
+        f"</head><body><h1>{titel}</h1><table>{rows}</table>{funk}{ablehnung}{hinweise}{meldungen}{wlan}"
         "</body></html>"
     )
 
