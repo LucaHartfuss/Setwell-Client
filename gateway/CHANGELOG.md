@@ -8,7 +8,6 @@
 - Ein Test belegt, dass das Löschen der WLAN-Profile am Gerät den iwd-Ordner samt Sicherungen vollständig leert.
 - Im Nur-Lese-Betrieb sagt die Geräteseite „liest die Heizung und schreibt nichts“ statt „regelt die Heizung“, die Meldung
   „Thermostat ist aus, … regelt weiter“ entfällt, und die Meldungstexte des Geräts nennen den Produktnamen Setwell.
-
 - Die Diagnose (Befehl `diagnostics` und lokale Seite) zeigt die Funkqualität je Fühler und Thermostat (Feld `funk`:
   Funkqualität 0 bis 255 und Sekunden seit der letzten Meldung); die Seite ordnet sie als schwach, mittel oder gut ein.
 - Die Laufzeit zählt ihre Neustarts seit dem Start des Geräts (aus der Start-Kennung des Kernels, ein Schreibversuch je Start,
