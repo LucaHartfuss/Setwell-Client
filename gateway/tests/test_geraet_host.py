@@ -611,7 +611,7 @@ def test_snapshot_has_no_claim_code_and_only_known_host_fields(welt):
     assert snap["geraet"] == "shg-aaaaaaaaaaaaaaaa" and snap["host"] == {"netz": True, "dns": False,
                                                                         "zeit_synchron": True}
     assert "ABCDEFGHIJKLMNOP" not in json.dumps(snap) and snap["hinweise"] == [hinweis]
-    assert set(snap) == {"geraet", "zustand", "eingerichtet", "versionen", "server_ok", "laufzeit", "zigbee_stick", "funk",
+    assert set(snap) == {"geraet", "zustand", "eingerichtet", "versionen", "server_ok", "laufzeit", "zigbee_stick", "funk", "nur_lesen",
                          "host", "hinweise", "meldungen", "konfiguration_abgelehnt"}
 
 
