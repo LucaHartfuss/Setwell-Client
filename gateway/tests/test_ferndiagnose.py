@@ -10,8 +10,9 @@ import pytest
 from fakes import FakeBus
 
 from smartheat_device import nachrichten, wire
-from smartheat_gateway import ferndiagnose, geraet_host
+from smartheat_gateway import ferndiagnose, geraet_host, laufzeitstart
 from smartheat_gateway.ferndiagnose import Ferndiagnose
+from smartheat_gateway.laufzeitstart import LaufzeitStart
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.zigbee import ZigbeeMirror
 
@@ -333,3 +334,167 @@ def test_der_gateway_host_merkt_den_startbericht_im_datenordner(tmp_path, clock)
     host.startbericht_gesendet()
     assert neuer_host().startbericht() is None  # Neustart der Laufzeit im selben Boot
     assert not (host_dir / "startbericht_boot.json").exists()  # der Host-Ordner ist fuer die Laufzeit nur lesbar
+
+
+# --- laufzeit_starts, start_grund `laufzeit` und die Startphasen ---
+
+def _laufzeit(neustart, starts, zeit=40.0) -> LaufzeitStart:
+    return LaufzeitStart(neustart=neustart, starts=starts, monotonic_s=zeit)
+
+
+def _mit_start(tmp_path, laufzeit, *, phasen=None, grund="strom", merker=False) -> Ferndiagnose:
+    host = tmp_path / "host"
+    _schreiben(host, "diag-start.json", {"start_grund": grund, "neustarts": 1, "boot": BOOT})
+    if phasen is not None:
+        _schreiben(host, "startphasen", phasen if isinstance(phasen, str) else "\n".join(phasen) + "\n")
+    return Ferndiagnose(host, boot_id=lambda: BOOT, laufzeit_start=laufzeit,
+                        merker=tmp_path / "data" / "startbericht_boot.json" if merker else None)
+
+
+PHASEN = [f"boot {BOOT}", "ablage 5.0", "docker 12.0", "geladen 20.0", "gestartet 30.0"]
+
+
+def test_laufzeit_starts_reist_in_der_diagnose_auch_ohne_andere_felder(tmp_path):
+    fern = Ferndiagnose(tmp_path, boot_id=lambda: BOOT, laufzeit_start=_laufzeit(True, 3))
+    assert fern.diagnose() == {"laufzeit_starts": 3}
+    _schreiben(tmp_path, "wlan/diag-wlan.json", WLAN)
+    assert list(fern.diagnose()) == [f for f in wire.DIAGNOSE_FIELDS if f in {**WLAN, "laufzeit_starts": 3}]
+    assert nachrichten.diagnose(fern.diagnose())
+
+
+def test_laufzeit_starts_null_ist_eine_angabe_unbekannt_ist_keine(tmp_path):
+    assert Ferndiagnose(tmp_path, laufzeit_start=_laufzeit(False, 0)).diagnose() == {"laufzeit_starts": 0}
+    assert Ferndiagnose(tmp_path, laufzeit_start=_laufzeit(None, None)).diagnose() is None
+    assert Ferndiagnose(tmp_path, laufzeit_start=None).diagnose() is None
+
+
+def test_ein_neustart_der_laufzeit_sendet_den_bericht_laufzeit_ohne_phasen(tmp_path):
+    fern = Ferndiagnose(tmp_path, boot_id=lambda: BOOT, laufzeit_start=_laufzeit(True, 1))
+    bericht = fern.startbericht()
+    assert bericht == {"phasen": [], "start_grund": "laufzeit"}
+    assert nachrichten.startbericht(bericht)
+
+
+@pytest.mark.parametrize("start", [None, _laufzeit(False, 0), _laufzeit(None, None)])
+def test_ohne_neustart_der_laufzeit_und_ohne_geraetestart_kein_bericht(tmp_path, start):
+    assert Ferndiagnose(tmp_path, boot_id=lambda: BOOT, laufzeit_start=start).startbericht() is None
+
+
+def test_der_geraetestart_hat_vorrang_vor_laufzeit(tmp_path):
+    fern = _mit_start(tmp_path, _laufzeit(True, 1), merker=True)
+    assert fern.startbericht()["start_grund"] == "strom"
+    fern.startbericht_gesendet()  # der Geraetebericht ging hinaus: jetzt zaehlt nur noch der Neustart der Laufzeit
+    assert fern.startbericht() == {"phasen": [], "start_grund": "laufzeit"}
+
+
+def test_nach_einem_senden_und_laufzeit_neustart_geht_laufzeit_hinaus_nicht_der_alte_grund(tmp_path):
+    erste = _mit_start(tmp_path, _laufzeit(False, 0), merker=True)
+    assert erste.startbericht()["start_grund"] == "strom"
+    erste.startbericht_gesendet()
+    zweite = _mit_start(tmp_path, _laufzeit(True, 1), phasen=PHASEN, merker=True)
+    assert zweite.startbericht() == {"phasen": [], "start_grund": "laufzeit"}  # die Phasen des Geraetestarts waeren veraltet
+
+
+def test_die_phasen_des_geraetestarts_mit_dauer_zum_vorgaenger_und_der_eigenen_phase_laufzeit(tmp_path):
+    fern = _mit_start(tmp_path, _laufzeit(False, 0, 41.0), phasen=PHASEN)
+    bericht = fern.startbericht()
+    assert bericht["phasen"] == [{"phase": "ablage", "dauer_s": 5}, {"phase": "docker", "dauer_s": 7},
+                                 {"phase": "geladen", "dauer_s": 8}, {"phase": "gestartet", "dauer_s": 10},
+                                 {"phase": "laufzeit", "dauer_s": 11}]
+    assert nachrichten.startbericht(bericht)
+
+
+def test_die_dauer_ist_der_ganzzahlige_abstand_und_nach_zeit_sortiert(tmp_path):
+    fern = _mit_start(tmp_path, _laufzeit(False, 0, 20.9), phasen=[f"boot {BOOT}", "docker 12.5", "ablage 5.0"])
+    assert fern.startbericht()["phasen"] == [{"phase": "ablage", "dauer_s": 5}, {"phase": "docker", "dauer_s": 7},
+                                             {"phase": "laufzeit", "dauer_s": 8}]
+
+
+def test_fremde_phasen_fallen_weg_heilung_ist_weder_phase_noch_feld(tmp_path):
+    zeilen = [f"boot {BOOT}", "heilung 2.0", "ablage 5.0", "uebergeben 6.0", "gibtsnicht 7.0", "docker 12.0"]
+    bericht = _mit_start(tmp_path, _laufzeit(False, 0, 30.0), phasen=zeilen).startbericht()
+    assert [p["phase"] for p in bericht["phasen"]] == ["ablage", "docker", "laufzeit"]
+    assert "heilung" not in bericht and "heilung" not in json.dumps(bericht["phasen"])
+    assert bericht["phasen"][1]["dauer_s"] == 7  # gemessen an ablage, nicht an den verworfenen Zeilen
+    assert nachrichten.startbericht(bericht)
+
+
+def test_jede_phase_nur_einmal_und_laufzeit_aus_der_datei_gilt(tmp_path):
+    zeilen = [f"boot {BOOT}", "ablage 5.0", "ablage 6.0", "laufzeit 9.0"]
+    bericht = _mit_start(tmp_path, _laufzeit(False, 0, 40.0), phasen=zeilen).startbericht()
+    assert bericht["phasen"] == [{"phase": "ablage", "dauer_s": 5}, {"phase": "laufzeit", "dauer_s": 4}]
+
+
+@pytest.mark.parametrize("zeile", ["ablage -3.0", "ablage nan", "ablage inf", "ablage abc", "ablage", "ablage 1 2",
+                                   "ablage 100000.0", "", "   "])
+def test_eine_unbrauchbare_zeile_verwirft_nur_diese_phase(tmp_path, zeile):
+    bericht = _mit_start(tmp_path, _laufzeit(False, 0, 40.0), phasen=[f"boot {BOOT}", zeile, "docker 12.0"]).startbericht()
+    assert [p["phase"] for p in bericht["phasen"]] == ["docker", "laufzeit"]
+    assert bericht["phasen"][0]["dauer_s"] == 12
+    assert nachrichten.startbericht(bericht)
+
+
+def test_eine_datei_startphasen_ohne_utf8_ergibt_keine_phasen_und_einen_typ_ohne_wert(tmp_path, caplog):
+    fern = _mit_start(tmp_path, _laufzeit(False, 0), phasen=[f"boot {BOOT}"])
+    (tmp_path / "host" / "startphasen").write_bytes(b"\xff\xfe\n")
+    with caplog.at_level("WARNING"):
+        assert fern.startbericht()["phasen"] == []
+    assert "UnicodeDecodeError" in caplog.text and "xff" not in caplog.text
+
+
+def test_eine_dauer_ueber_dem_vertragsende_verwirft_die_phase(tmp_path):
+    zeilen = [f"boot {BOOT}", "ablage 5.0", "docker 100000.0"]
+    bericht = _mit_start(tmp_path, _laufzeit(False, 0, 50.0), phasen=zeilen).startbericht()
+    assert [p["phase"] for p in bericht["phasen"]] == ["ablage", "laufzeit"]
+    assert nachrichten.startbericht(bericht)
+
+
+def test_hoechstens_so_viele_phasen_wie_der_vertrag_erlaubt(tmp_path, monkeypatch):
+    zeilen = [f"boot {BOOT}", "ablage 1.0", "docker 2.0", "geladen 3.0", "gestartet 4.0", "register 5.0"]
+    assert len(_mit_start(tmp_path, _laufzeit(False, 0, 6.0), phasen=zeilen).startbericht()["phasen"]) <= wire.STARTPHASEN_MAX
+    monkeypatch.setattr(wire, "STARTPHASEN_MAX", 2)
+    bericht = _mit_start(tmp_path, _laufzeit(False, 0, 6.0), phasen=zeilen).startbericht()
+    assert [p["phase"] for p in bericht["phasen"]] == ["ablage", "docker"]
+
+
+@pytest.mark.parametrize("phasen", [
+    "boot xxxxx\nablage 5.0\n", "ablage 5.0\n", "", "\n", "boot\nablage 5.0\n", "\xff\xfe\n",
+    f"boot {BOOT} extra\nablage 5.0\n", "boot " + BOOT + "\n" + "a" * 20000])
+def test_fremder_boot_oder_defekte_datei_gibt_leere_phasen_der_bericht_geht_trotzdem(tmp_path, phasen):
+    bericht = _mit_start(tmp_path, _laufzeit(False, 0), phasen=phasen).startbericht()
+    assert bericht == {"phasen": [], "start_grund": "strom"}
+
+
+def test_ohne_datei_oder_ohne_eigene_laufzeit_zeit_gibt_es_keine_phase_laufzeit(tmp_path):
+    assert _mit_start(tmp_path, _laufzeit(False, 0)).startbericht()["phasen"] == []
+    bericht = _mit_start(tmp_path, None, phasen=PHASEN).startbericht()
+    assert [p["phase"] for p in bericht["phasen"]] == ["ablage", "docker", "geladen", "gestartet"]
+
+
+def test_ein_symlink_als_startphasen_wird_nicht_gefolgt(tmp_path):
+    fern = _mit_start(tmp_path, _laufzeit(False, 0))
+    ziel = tmp_path / "fremd"
+    ziel.write_text("\n".join(PHASEN) + "\n")
+    os.symlink(ziel, tmp_path / "host" / "startphasen")
+    assert fern.startbericht()["phasen"] == []
+
+
+def test_der_gateway_host_zaehlt_den_laufzeitstart_und_sendet_laufzeit(tmp_path, clock):
+    host_dir, datei = tmp_path / "host", tmp_path / "data" / "laufzeit_start.json"
+
+    def neuer_host():
+        start = laufzeitstart.erfassen(datei, lambda: BOOT)
+        return geraet_host.GatewayDeviceHost(Paths(tmp_path / "data"), ZigbeeMirror(FakeBus(), clock), host_dir=host_dir,
+                                             clock=clock, boot_id=lambda: BOOT, laufzeit_start=start)
+    erster = neuer_host()
+    assert erster.diagnose() == {"laufzeit_starts": 0} and erster.startbericht() is None
+    zweiter = neuer_host()
+    assert zweiter.diagnose() == {"laufzeit_starts": 1}
+    bericht = zweiter.startbericht()
+    assert bericht == {"phasen": [], "start_grund": "laufzeit"} and nachrichten.startbericht(bericht)
+
+
+def test_ohne_laufzeit_start_kennt_der_gateway_host_nichts_davon(tmp_path, clock):
+    host = geraet_host.GatewayDeviceHost(Paths(tmp_path / "data"), ZigbeeMirror(FakeBus(), clock),
+                                         host_dir=tmp_path / "host", clock=clock, boot_id=lambda: BOOT)
+    assert host.diagnose() is None and host.startbericht() is None

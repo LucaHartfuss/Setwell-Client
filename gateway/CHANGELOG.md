@@ -11,6 +11,9 @@
 
 - Die Diagnose (Befehl `diagnostics` und lokale Seite) zeigt die Funkqualität je Fühler und Thermostat (Feld `funk`:
   Funkqualität 0 bis 255 und Sekunden seit der letzten Meldung); die Seite ordnet sie als schwach, mittel oder gut ein.
+- Die Laufzeit zählt ihre Neustarts seit dem Start des Geräts (aus der Start-Kennung des Kernels, ein Schreibversuch je Start,
+  Fehler machen den Wert nur unbekannt) und meldet sie für die Diagnose; nach einem Neustart nur der Laufzeit sendet sie
+  einen Startbericht mit Grund „laufzeit“, nach einem Gerätestart mit den Startphasen des Geräts.
 - Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
   Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund
