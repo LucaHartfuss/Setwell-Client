@@ -3,7 +3,10 @@
 # (postbuild) steht: /boot/firmware/cmdline.txt (aus den cmdline.d-Fragmenten) und /boot/firmware/config.txt (aus den
 # config.txt.d-Fragmenten) im Root-Dateisystem des Bau-Baums IGconf_target_path.
 #   - cmdline.txt: panic=10 (Neustart 10 s nach einer Kernel-Panik, GW 6.3), root auf by-slot/active/system,
-#     cfg80211.ieee80211_regdom=DE (WLAN-Land)
+#     cfg80211.ieee80211_regdom=DE (WLAN-Land), keine serielle Konsole (kein console= auf serial*, ttyAMA*, ttyS*;
+#     console=tty1 fuer HDMI bleibt). rpi-image-gen setzt in der Basis console=serial0,115200; auf dem Pi 5 ist
+#     serial0 der Debug-UART, dort startete systemd eine Login-Konsole und der Kernel schriebe ans Kabel. Das Fragment
+#     80-smartheat-serial entfernt sie (die Zeile traegt keinen Kommentar, ein Fragment ist genau eine Zeile).
 #   - config.txt: nur Bluetooth des Pi 5 per Overlay aus (disable-bt-pi5) samt Overlay-Datei (overlays/<name>.dtbo) im
 #     Baum; ein Overlay ohne Datei laedt die Firmware still nicht. Der WLAN-Chip bleibt an (iwd, Hotspot): ein aktives
 #     dtoverlay=disable-wifi* in irgendeinem Abschnitt ist ein Fehler.
@@ -29,6 +32,7 @@ else
       panic=10) have_panic=1 ;;
       panic=*) have_panic=2; fail "cmdline.txt: $arg (panic=10 erwartet)" ;;
       root=/dev/disk/by-slot/active/system) have_root=1 ;;
+      console=serial* | console=ttyAMA* | console=ttyS*) fail "cmdline.txt: $arg (serielle Konsole aus erwartet)" ;;
     esac
   done
   [ "$have_panic" != 0 ] || fail "cmdline.txt: panic=10 fehlt"

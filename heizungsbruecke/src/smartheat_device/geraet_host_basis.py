@@ -316,6 +316,21 @@ class GeraetHostBasis:
             assert alt is not None
             aufraeumen.markieren(self.aufraeumen_pfad(), alt)  # vor dem Speichern
 
+    def rechner(self) -> dict | None:
+        """Ferndiagnose (status.rechner): ohne eigene Quelle keine Angabe."""
+        return None
+
+    def diagnose(self) -> dict | None:
+        """Ferndiagnose (status.diagnose): ohne eigene Quelle keine Angabe."""
+        return None
+
+    def startbericht(self) -> dict | None:
+        """Ferndiagnose (hello.startbericht): ohne eigene Quelle keine Angabe."""
+        return None
+
+    def startbericht_gesendet(self) -> None:
+        """Ferndiagnose: ohne eigene Quelle nichts zu merken."""
+
     def entfernen_wahl(self) -> str | None:
         """"freigeben", solange die Abmelde-Markierung der aktuellen Anlage den Wunsch traegt, das Geraet aus dem Konto zu
         loesen und der Server ihn noch nicht bestaetigt hat; sonst None."""

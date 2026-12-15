@@ -50,8 +50,8 @@ def _anzeige(zustand="regelt", **changes):
 
 def test_capabilities_and_version(welt):
     assert (welt.host.host, welt.host.version) == ("gateway", GATEWAY_VERSION)
-    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud"], "zigbee": True, "updater": True,
-                                         "testphase": True, "kaelteschutz": True, "programm": True}
+    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud", "weishaupt_modbus"], "zigbee": True,
+                                         "updater": True, "testphase": True, "kaelteschutz": True, "programm": True}
 
 
 def test_programm_nur_mit_zonendaten_uhr_port_und_thermostat(welt, monkeypatch):
@@ -76,8 +76,8 @@ def test_programm_ohne_konfiguration_meldet_der_host_es_nicht(welt):
 
 def test_locked_the_hello_carries_nur_lesen_and_denies_kaelteschutz_and_programm(welt, monkeypatch):
     monkeypatch.setattr(betriebsart, "GESPERRT", True)
-    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud"], "zigbee": True, "updater": True,
-                                         "testphase": True, "nur_lesen": True}
+    assert welt.host.faehigkeiten() == {"drivers": ["simulation", "vicare_cloud", "weishaupt_modbus"], "zigbee": True,
+                                         "updater": True, "testphase": True, "nur_lesen": True}
 
 
 def test_unlocked_the_hello_has_no_nur_lesen_and_the_rest_unchanged(welt):
@@ -218,7 +218,7 @@ def test_the_gateway_reports_the_ways_of_its_drivers(welt):
     assert set(registry.driver_ids()) <= set(gh.WEG_JE_TREIBER)
     assert welt.host.wege() == sorted({gh.WEG_JE_TREIBER[t] for t in registry.driver_ids()})
     assert all(isinstance(weg, str) and weg for weg in welt.host.wege())
-    assert welt.host.wege() == ["simulation", "viessmann_vicare"]
+    assert welt.host.wege() == ["simulation", "viessmann_vicare", "weishaupt_modbus"]
 
 
 def test_a_runtime_relevant_configuration_requests_a_restart(welt):
@@ -275,6 +275,34 @@ def test_vergessen_removes_the_plant_state_but_keeps_device_and_simulation(welt)
     assert not welt.paths.schutz_offen.exists()
     assert not (welt.paths.driver_secrets_dir / "vicare.json").exists()
     assert (welt.paths.device_dir / "konfiguration.json").exists() and (welt.paths.sim_dir / "plant.json").exists()
+
+
+def test_vergessen_removes_the_migration_backups_but_keeps_the_lock_and_its_backup(welt):
+    """Die Sicherungen `*.pre-<Release>` der Migrationen (device/, Kreisordner, runtime/) gehoeren zur alten Anlage und
+    fallen mit; die Rastung und ihre Sicherung bleiben wie die Rastung selbst."""
+    device_dir = welt.paths.device_dir
+    weg = [device_dir / "konfiguration.json.pre-0.0.2", welt.paths.backup(1).with_name("backup.json.pre-0.0.2"),
+           welt.paths.runtime_dir / "room_target.json.pre-0.0.2"]
+    bleibt = [welt.paths.rastung, device_dir / "sicherheitssatz.json.pre-0.0.2", device_dir / "konfiguration.json"]
+    for path in weg + bleibt + [welt.paths.backup(1)]:
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    verzeichnis = device_dir / "ordner.pre-1"  # nur Dateien sind Sicherungen: ein Verzeichnis mit dem Muster bleibt
+    verzeichnis.mkdir()
+    assert gh.vergessen(welt.paths) is True
+    assert not any(path.exists() for path in weg)
+    assert all(path.exists() for path in bleibt) and verzeichnis.is_dir()
+    assert not welt.paths.runtime_dir.exists()
+
+
+def test_a_device_migration_backup_that_cannot_be_deleted_keeps_the_backup_json(welt, monkeypatch):
+    """Scheitert das Loeschen einer Sicherung in device/, meldet vergessen keinen Erfolg: die Sicherung und backup.json
+    (der Wiederherstellungspunkt, der zuletzt faellt) bleiben."""
+    sicherung = welt.paths.device_dir / "konfiguration.json.pre-0.0.2"
+    for path in (sicherung, welt.paths.backup(1)):
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    _unlink_scheitert_fuer(monkeypatch, sicherung, errno.EIO)
+    assert gh.vergessen(welt.paths) is False
+    assert sicherung.exists() and welt.paths.backup(1).exists()
 
 
 def _dokument(inhalt: dict, version: int) -> dict:
@@ -628,11 +656,12 @@ def test_a_bound_thermostat_that_the_mirror_knows_as_a_sensor_is_refused(welt, c
 
 def test_a_bound_thermostat_is_accepted_when_it_is_a_thermostat_unknown_undefined_or_not_bound(welt):
     _z2m_dazu(welt)
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": THERMO}) is None
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": FERN}) is None  # kein definiertes Geraet
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": None}) is None
-    assert welt.host.treiber_pruefen(SIM_BINDUNG) is None
+    sim = {**SIM_BINDUNG, "hebelsatz": "viessmann_vicare"}  # config_check legt den Hebelsatz des Kreises mit hinein
+    assert welt.host.treiber_pruefen({**sim, "thermostat": THERMO}) is None
+    assert welt.host.treiber_pruefen({**sim, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
+    assert welt.host.treiber_pruefen({**sim, "thermostat": FERN}) is None  # kein definiertes Geraet
+    assert welt.host.treiber_pruefen({**sim, "thermostat": None}) is None
+    assert welt.host.treiber_pruefen(sim) is None
 
 
 def test_the_thermostat_check_comes_before_the_driver_check(welt):

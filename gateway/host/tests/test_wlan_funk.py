@@ -1,5 +1,6 @@
 """Funk-Anbindung des WLAN-Dienstes: Hotspot (hostapd, DHCP und DNS ueber dnsmasq), Heim-WLAN (iwd mit gespeicherter
 Passphrase), Scan. Alle Prozessaufrufe laufen ueber einen Laeufer; hier eine Attrappe, alle Dateien in tmp_path."""
+import json
 import logging
 import os
 import stat
@@ -19,6 +20,7 @@ from smartheat_host.wlan_funk import (
     dhcp_ereignis,
     profil_dateiname,
 )
+from smartheat_host.wlan_uebergabe import Uebergabe
 
 SSID = "Heimnetz Mueller"
 PASSWORT = "geheimes-passwort-123"
@@ -705,6 +707,24 @@ def test_profile_loeschen_entfernt_alle_profile_und_die_sicherung(funk, pfade):
     (ordner / "Offen.open").write_text("")
     funk.profile_loeschen()
     assert sorted(p.name for p in ordner.iterdir()) == []
+
+
+def test_loeschen_am_geraet_laesst_im_iwd_ordner_nichts_zurueck(funk, pfade):
+    """Der Rueckgabe- und Ruecksetzweg am Geraet (Hotspot, Anfrage `loeschen`): keine Profilart, keine Sicherung und kein
+    Rest einer unterbrochenen Sicherung bleibt im iwd-Ordner, auch nicht als Punktdatei."""
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    (ordner / ".sicherung.neu").mkdir()
+    (ordner / ".sicherung.neu" / "Alt2.psk").write_text("[Security]\nPassphrase=alt2alt2\n")
+    for name in ("Heim.psk", "Offen.open", "Firma.8021x"):
+        (ordner / name).write_text("[Security]\nPassphrase=heimheim\n")
+    uebergabe = Uebergabe(funk)
+    uebergabe.hotspot_ist_quelle(lambda: True)
+    uebergabe.entscheidung_melden(wlan.Entscheidung(wlan.FUNK_HOTSPOT, "Grund"))
+    antwort = json.loads(uebergabe.bearbeiten(json.dumps({"art": "loeschen", "absender": "10.213.47.20"}).encode()))
+    assert antwort["ok"] is True
+    assert list(ordner.rglob("*")) == []
 
 
 def test_profile_loeschen_ohne_ordner_ist_kein_fehler(funk, pfade):

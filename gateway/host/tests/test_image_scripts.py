@@ -677,6 +677,8 @@ def test_kernel_and_firmware_fragments_set_panic_regdom_and_switch_off_bluetooth
     fragments = IMAGE / "layer" / "smartheat-gateway.d" / "for"
     assert (fragments / "linux-base/cmdline.d/80-smartheat-panic").read_text() == "panic=10\n"
     assert (fragments / "linux-base/cmdline.d/80-smartheat-regdom").read_text() == "cfg80211.ieee80211_regdom=DE\n"
+    assert (fragments / "linux-base/cmdline.d/80-smartheat-serial").read_text() == (
+        "-console=serial0* -console=ttyAMA* -console=ttyS*\n")
     config = [ln for ln in (fragments / "rpi-boot-firmware/config.txt.d/80-smartheat-funk").read_text().splitlines()
               if ln and not ln.startswith("#")]
     assert config == ["[pi5]", "dtoverlay=disable-bt-pi5", "dtoverlay="]  # der WLAN-Chip bleibt an

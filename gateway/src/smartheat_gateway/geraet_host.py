@@ -33,10 +33,11 @@ from smartheat_device import bootstrap, fehler, nachrichten, programm, wire
 from smartheat_device.commands import CommandRegister
 from smartheat_device.geraet_host_basis import GeraetHostBasis
 from smartheat_device.host import Anzeige
-from smartheat_gateway import anmeldung, befehle, betriebsart
+from smartheat_gateway import anmeldung, befehle, betriebsart, ferndiagnose
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import KIND_CLOUD
+from smartheat_gateway.ferndiagnose import Ferndiagnose
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.texts import SHG_TEXTS
 from smartheat_gateway.version import GATEWAY_VERSION
@@ -48,7 +49,7 @@ from smartheat_runtime.status import ohne_kreise
 logger = logging.getLogger(__name__)
 
 #: Weg-ID des Server-Katalogs je Treiber-ID des Gateways; ein neuer Treiber ohne Eintrag faellt im Test auf.
-WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"}
+WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare", "weishaupt_modbus": "weishaupt_modbus"}
 
 UHR_MAX_ALTER_SECONDS = 300
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
@@ -147,6 +148,14 @@ def vergessen(paths: Paths) -> bool:
         gescheitert = True
         logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", paths.runtime_dir.name,
                        type(error).__name__)
+    # Die Sicherungen `*.pre-<Release>` der Migrationen in device/ gehoeren zur alten Anlage, die der Rastung bleiben
+    # mit ihr stehen; die im Laufzeit-Ordner sind oben schon erfasst.
+    try:
+        eintraege.extend(zustandspfade.migrationssicherungen(paths.device_dir))
+    except OSError as error:
+        gescheitert = True
+        logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", paths.device_dir.name,
+                       type(error).__name__)
     for path in eintraege:
         entfernen(path, eintrag_weg)
     entfernen(paths.schutz_offen, datei_weg)  # gehoert zur alten Anlage: keine Meldung an die naechste
@@ -187,9 +196,11 @@ class GatewayDeviceHost(GeraetHostBasis):
     def __init__(self, paths: Paths, mirror: ZigbeeMirror, *, host_dir: Path,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
-                 neustart: Callable[[], None] | None = None) -> None:
+                 neustart: Callable[[], None] | None = None,
+                 boot_id: Callable[[], str | None] = ferndiagnose.boot_id_lesen) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
+        self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id, merker=paths.startbericht_boot)
         #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
         self._neustart_weg = neustart if neustart is not None else self.neustart_anfordern
         #: `wall` ist die fachliche Zeit (Zeitstempel der Nachrichten und des Zustands, kann im Test versetzt sein);
@@ -283,6 +294,22 @@ class GatewayDeviceHost(GeraetHostBasis):
         integration_version (nur der Host ha). Ohne gueltiges Werk fehlt sie: das Geraet baut dann kein hello."""
         werk = anmeldung.werk_lesen(self._host_dir / anmeldung.WERK_DATEI)
         return {"seriennummer": werk["seriennummer"]} if werk is not None else {}
+
+    def rechner(self) -> dict | None:
+        """Ferndiagnose status.rechner (nur `neustarts`, aus host/diag-start.json); Einzelheiten: ferndiagnose."""
+        return self._ferndiagnose.rechner()
+
+    def diagnose(self) -> dict | None:
+        """Ferndiagnose status.diagnose aus host/wlan/diag-wlan.json und host/diag-geraet.json."""
+        return self._ferndiagnose.diagnose()
+
+    def startbericht(self) -> dict | None:
+        """Ferndiagnose hello.startbericht, nur wenn host/diag-start.json von diesem Boot ist."""
+        return self._ferndiagnose.startbericht()
+
+    def startbericht_gesendet(self) -> None:
+        """Merkt die boot_id im Datenordner der Laufzeit (neustartfest); Einzelheiten: ferndiagnose."""
+        self._ferndiagnose.startbericht_gesendet()
 
     def register_felder(self) -> dict:
         """Das Gateway meldet im register die Seriennummer und den Hash des Uebernahme-Codes aus dem Werk
