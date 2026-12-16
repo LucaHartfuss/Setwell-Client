@@ -323,20 +323,41 @@ class BundleStore:
 
     def install(self, version: str, files: dict[str, bytes]) -> Path:
         """Schreibt erst in einen temporaeren Ordner (fsync je Datei), dann ein Rename: ein halbes Bundle bleibt nie
-        unter bundles/<version>/ liegen."""
+        unter bundles/<version>/ liegen. Ein vorhandenes Ziel wird nicht geloescht, sondern erst auf `.alt-<version>` beiseite
+        gelegt (zwei Renames hintereinander statt eines langen Loeschens, in dem ein Schnitt den Ordner ganz verlieren
+        liesse) und erst nach dem fsync des Elternordners entfernt; Reste (`.tmp-*`, `.alt-*`) eines frueheren Abbruchs
+        raeumt der naechste Aufruf auf."""
         target = self.dir(version)
+        parent = target.parent
         tmp = target.with_name(f".tmp-{version}")
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
+        alt = target.with_name(f".alt-{version}")
+        parent.mkdir(parents=True, exist_ok=True)
+        for rest in (*parent.glob(".tmp-*"), *parent.glob(".alt-*")):
+            shutil.rmtree(rest, ignore_errors=True)
+        tmp.mkdir()
         for name, data in files.items():
             with open(tmp / name, "wb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-        if target.exists():
-            shutil.rmtree(target)
+        _fsync_ordner(tmp)
+        beiseite = target.exists()
+        if beiseite:
+            os.replace(target, alt)
         os.replace(tmp, target)
+        _fsync_ordner(parent)
+        if beiseite:
+            shutil.rmtree(alt, ignore_errors=True)
         return target
+
+
+def _fsync_ordner(ordner: Path) -> None:
+    """Sichert die Eintraege (Renames, neue Dateien) des Ordners auf den Datentraeger."""
+    fd = os.open(ordner, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def docker_load(archive: Path, timeout: float = LOAD_TIMEOUT_SECONDS) -> None:
@@ -356,6 +377,29 @@ def docker_load(archive: Path, timeout: float = LOAD_TIMEOUT_SECONDS) -> None:
 COMPOSE_PROJECT = "smartheat"  # Projektname von install.sh (`docker compose -p smartheat`), Updater und Erststart
 #: Die eine Quelle fuer Units und Compose (`--env-file`): install.sh legt sie im Image ab (root, nur lesend im System).
 GATEWAY_ENV = Path("/opt/smartheat/gateway.env")
+
+
+def _sperrdatei_oeffnen(root: Path, name: str) -> int:
+    """Offene Sperrdatei `updater/<name>` (angelegt, ohne Inhalt, ohne Symlink); der Ordner wird bei Bedarf angelegt."""
+    (root / "updater").mkdir(parents=True, exist_ok=True)
+    # nur eine Sperrdatei ohne Inhalt, kein Datei-Schreiber im Sinne von dateien.schreiben (test_kein_dateischreiber)
+    return os.open(root / "updater" / name, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+@contextlib.contextmanager
+def laden_sperre(root: Path):
+    """Lade-Sperre (blockierender flock auf `updater/laden.lock`): Updater und Erststart halten sie vom Schreiben des Merkers
+    `host/laden-offen` bis zu seinem Loeschen (bei einem Fehler bis zum Ende des Ladens, der Merker bleibt stehen). So loescht
+    keiner den Merker, waehrend der andere noch laedt; ein Stromschnitt im Rest-Laden bliebe sonst unbemerkt. Das Laden
+    dauert Minuten, das Warten blockiert. Gegen Verklemmung wird die Lade-Sperre nie unter der Compose-Sperre genommen
+    (Updater: Laden vor dem Auftrag, Erststart: Laden vor `up`); wer beide braucht, nimmt erst die Lade-Sperre. flock endet
+    mit dem Prozess."""
+    fd = _sperrdatei_oeffnen(root, "laden.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 class ComposeRunner:
@@ -378,9 +422,7 @@ class ComposeRunner:
         if self._gehalten:
             yield True
             return
-        # nur eine Sperrdatei ohne Inhalt, kein Datei-Schreiber im Sinne von dateien.schreiben (test_kein_dateischreiber)
-        (self._root / "updater").mkdir(parents=True, exist_ok=True)
-        fd = os.open(self._root / "updater" / "compose.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fd = _sperrdatei_oeffnen(self._root, "compose.lock")
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | (0 if blockieren else fcntl.LOCK_NB))

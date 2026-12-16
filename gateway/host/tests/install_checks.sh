@@ -48,7 +48,7 @@ ARGS=(--no-docker --no-activate --device-api-url https://api.example.test --root
 mkdir -p /etc/ssh/sshd_config.d && echo "PasswordAuthentication yes" >/etc/ssh/sshd_config.d/smartheat.conf
 bash "$SRC/install.sh" "${ARGS[@]}" >/tmp/run1.log 2>&1 || { cat /tmp/run1.log; fail "erster Lauf"; }
 snapshot() { find /opt/smartheat /etc/smartheat /etc/systemd/system/smartheat-* /etc/systemd/system/emergency.service.d \
-  /etc/systemd/system/rescue.service.d /etc/udev/rules.d/99-smartheat-zigbee.rules \
+  /etc/systemd/system/rescue.service.d /etc/systemd/system/docker.service.d /etc/udev/rules.d/99-smartheat-zigbee.rules \
   /etc/systemd/journald.conf.d/smartheat.conf /etc/systemd/logind.conf.d/smartheat.conf /var/lib/smartheat \
   -exec stat -c '%n %a %u:%g %s %Y' {} + 2>/dev/null | sort; }
 snapshot >/tmp/before
@@ -57,7 +57,7 @@ bash "$SRC/install.sh" "${ARGS[@]}" >/tmp/run2.log 2>&1 || fail "zweiter Lauf"
 snapshot >/tmp/after
 diff /tmp/before /tmp/after >/dev/null || { diff /tmp/before /tmp/after; fail "zweiter Lauf hat etwas geaendert"; }
 grep -q "Nichts zu tun" /tmp/run2.log || fail "zweiter Lauf meldet Aenderungen"
-for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk probestart-frist; do
+for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk herunterfahren probestart-frist dockerneuanlauf; do
   # Nur die fehlende Docker-Abhaengigkeit (Container ohne Docker) wird ausgefiltert, Syntaxfehler nicht: docker.service fehlt
   # ohne die eigene Kopie, mit ihr fehlt docker.socket (die Kopie verlangt ihn, das Paket docker.io bringt ihn im Image).
   systemd-analyze verify "/etc/systemd/system/smartheat-$unit.service" 2>&1 | grep -v "^$" | grep -vi "docker.service" \
@@ -75,6 +75,12 @@ for unit in emergency rescue; do
   cmp -s "$SRC/systemd/$unit.service.d/smartheat-probestart.conf" "$drop" || fail "Drop-in $unit.service weicht vom Repo ab"
   grep -q '^ExecStartPre=-/opt/smartheat/probestart-frist sofort$' "$drop" || fail "Drop-in $unit.service ruft die Frist nicht"
 done
+# Docker-Neuanlauf: das Drop-in haengt den Neuanlauf an OnFailure= von docker.service; die Unit selbst hat keinen [Install]
+drop=/etc/systemd/system/docker.service.d/smartheat-neuanlauf.conf
+[ "$(stat -c '%a %u:%g' "$drop")" = "644 0:0" ] || fail "Drop-in docker.service fehlt oder hat falsche Rechte"
+cmp -s "$SRC/systemd/docker.service.d/smartheat-neuanlauf.conf" "$drop" || fail "Drop-in docker.service weicht vom Repo ab"
+grep -q '^OnFailure=smartheat-dockerneuanlauf.service$' "$drop" || fail "Drop-in docker.service ruft den Neuanlauf nicht"
+if grep -q '^\[Install\]' /etc/systemd/system/smartheat-dockerneuanlauf.service; then fail "smartheat-dockerneuanlauf mit [Install]"; fi
 for unit in updater led hoststatus wlan waechter; do
   grep -q '^Restart=always$' "/etc/systemd/system/smartheat-$unit.service" || fail "Restart= fehlt in smartheat-$unit"
 done
@@ -212,7 +218,7 @@ done
 # steht diese implizite Regel hier als Drop-in explizit. Ein Gegenbeispiel (After=multi-user.target bei
 # WantedBy=multi-user.target) muss den Test ausloesen, sonst taugt er nichts.
 mkdir -p /etc/systemd/system/multi-user.target.wants /etc/systemd/system/multi-user.target.d
-for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk; do
+for unit in updater led hoststatus wlan waechter firewall firstboot ablage werk herunterfahren; do
   ln -sf "/etc/systemd/system/smartheat-$unit.service" "/etc/systemd/system/multi-user.target.wants/smartheat-$unit.service"
 done
 cycle_check() {  # Ausgabe von verify fuer multi-user.target mit der impliziten Reihenfolge fuer die Units $*
@@ -220,7 +226,7 @@ cycle_check() {  # Ausgabe von verify fuer multi-user.target mit der impliziten 
   systemd-analyze verify --man=no multi-user.target 2>&1
 }
 cycle_check smartheat-updater.service smartheat-led.service smartheat-hoststatus.service smartheat-wlan.service smartheat-waechter.service \
-  smartheat-firewall.service smartheat-firstboot.service smartheat-ablage.service smartheat-werk.service >/tmp/cycle.log
+  smartheat-firewall.service smartheat-firstboot.service smartheat-ablage.service smartheat-werk.service smartheat-herunterfahren.service >/tmp/cycle.log
 if grep -qi 'ordering cycle' /tmp/cycle.log; then grep -i cycle /tmp/cycle.log; fail "Ordnungszyklus in den Gateway-Units"; fi
 sed 's|^After=local-fs.target|After=multi-user.target|' /etc/systemd/system/smartheat-led.service \
   >/etc/systemd/system/smartheat-cycle.service
@@ -256,6 +262,7 @@ grep -q "^systemctl enable --now docker.service smartheat-updater.service" /tmp/
 grep -q "^systemctl enable --now .*smartheat-waechter.service" /tmp/stub.log || fail "Waechter nicht aktiviert"
 grep -q "smartheat-knopf" /tmp/stub.log && fail "Knopf-Dienst aktiviert, den es nicht mehr gibt"
 grep -q "^systemctl enable --now smartheat-ablage.service smartheat-werk.service" /tmp/stub.log || fail "Ablage und Werk nicht aktiviert"
+grep -q "^systemctl enable --now .*smartheat-herunterfahren.service" /tmp/stub.log || fail "Merker des Herunterfahrens nicht aktiviert"
 grep -q "probestart-frist" /tmp/stub.log && fail "Probestart-Frist ausserhalb des Images aktiviert (kein A/B-System)"
 cmp -s "$SRC/docker-daemon.json" /etc/docker/daemon.json || fail "docker daemon.json (Speicherweg fuer den Erststart) fehlt"
 touch "$STICK"
@@ -279,7 +286,7 @@ IMAGE_ROOT=/var/lib/smartheat-img
 IMAGE_ARGS=(--image --no-docker --device-api-url https://api.example.test --root "$IMAGE_ROOT" --bundle "$SIGNED_BUNDLE")
 bash "$SRC/install.sh" "${IMAGE_ARGS[@]}" >/tmp/run-image.log 2>&1 || { cat /tmp/run-image.log; fail "Lauf mit --image"; }
 [ ! -e "$IMAGE_ROOT" ] || fail "--image hat $IMAGE_ROOT angelegt"
-for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan; do
+for unit in smartheat-ablage smartheat-werk smartheat-firewall smartheat-hoststatus smartheat-led smartheat-wlan smartheat-herunterfahren; do
   [ -L "/etc/systemd/system/multi-user.target.wants/$unit.service" ] || fail "$unit mit --image nicht aktiviert"
 done
 [ -L /etc/systemd/system/timers.target.wants/smartheat-probestart-frist.timer ] \

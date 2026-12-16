@@ -31,10 +31,11 @@ STATE_FILE = "bootstrap.json"
 NEU_SUFFIX = ".neu"  # Dateien eines laufenden Zertifikatswechsels neben den aktuellen
 #: Marker eines begonnenen Verwerfens der Identitaet: liegt vor dem ersten Loeschen und geht nach dem letzten.
 MARKER_FILE = "neue_identitaet.json"
+TAUSCH_MARKER_FILE = "zertifikat_tausch.marker"  # Marker eines begonnenen Paartauschs (bootstrap.UEBERNAHME_MARKER)
 #: Alles, was die Identitaet und ihren Zugang ausmacht. Nie dabei: die Rastung des Sicherheitssatzes
 #: (sicherheitssatz.json) und die Sicherung (backup.json), sie gehoeren zur Anlage, nicht zum Geraet.
 _VERWORFEN = (KEY_FILE, TLS_KEY_FILE, CERTIFICATE_FILE, ENDPOINT_FILE, STATE_FILE,
-              TLS_KEY_FILE + NEU_SUFFIX, CERTIFICATE_FILE + NEU_SUFFIX)
+              TLS_KEY_FILE + NEU_SUFFIX, CERTIFICATE_FILE + NEU_SUFFIX, TAUSCH_MARKER_FILE)
 #: 10 Zufallsbytes = 80 Bit = genau 16 Base32-Zeichen ohne Auffuellung.
 _CODE_BYTES = wire.CLAIM_CODE_CHARS * 5 // 8
 

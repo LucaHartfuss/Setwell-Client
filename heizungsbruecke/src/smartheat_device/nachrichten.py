@@ -66,10 +66,12 @@ def _kreisnummern(name: str, eintraege, felder: tuple[str, ...]) -> list[dict]:
     return eintraege
 
 
-def hello(*, device_state: str | None = None, **felder) -> dict:
+def hello(*, device_state: str | None = None, startbericht_werte: dict | None = None, **felder) -> dict:
     body = {"schema": wire.SCHEMA, "schemata": list(wire.SCHEMATA), **felder}
     if device_state is not None:
         body["device_state"] = device_state
+    if startbericht_werte is not None:
+        body["startbericht"] = startbericht(startbericht_werte)
     pruefen("hello", body, wire.HELLO_FIELDS, wire.HELLO_OPTIONAL)
     _host("hello", body)
     for feld in HELLO_NUR_HA:
@@ -91,10 +93,78 @@ def hello(*, device_state: str | None = None, **felder) -> dict:
     return body
 
 
-def status(*, zustand: str, runtime_status, kreise: list[dict], ts: str, ursprungswerte: dict | None = None) -> dict:
+def _ganzzahl(wert, bereich: tuple[int, int]) -> bool:
+    return isinstance(wert, int) and not isinstance(wert, bool) and bereich[0] <= wert <= bereich[1]
+
+
+def _teilmenge(name: str, werte, erlaubt: tuple[str, ...]) -> dict:
+    """Ein nicht leeres Objekt, dessen Felder alle in `erlaubt` stehen; das Ergebnis traegt sie in der Reihenfolge des
+    Vertrags."""
+    if not isinstance(werte, dict) or not werte:
+        raise Vertragsfehler(f"{name}: kein nicht leeres Objekt")
+    fremd = sorted(str(feld) for feld in set(werte) - set(erlaubt))
+    if fremd:
+        raise Vertragsfehler(f"{name}: fremd {fremd}")
+    return {feld: werte[feld] for feld in erlaubt if feld in werte}
+
+
+def rechner(werte) -> dict:
+    """status.rechner: mindestens ein Feld des Vertrags, jedes in seinem Bereich."""
+    body = _teilmenge("rechner", werte, wire.RECHNER_FIELDS)
+    bereiche = {"platz_frei_mib": (0, wire.RECHNER_PLATZ_MIB_MAX), "temperatur_c": wire.RECHNER_TEMPERATUR_C,
+                "neustarts": (0, wire.RECHNER_NEUSTARTS_MAX), "leiter_stufe": wire.LEITER_STUFEN}
+    for feld, wert in body.items():
+        if not (isinstance(wert, bool) if feld == "unterspannung" else _ganzzahl(wert, bereiche[feld])):
+            raise Vertragsfehler(f"rechner.{feld}: ausserhalb des Vertrags")
+    return body
+
+
+def diagnose(werte) -> dict:
+    """status.diagnose: mindestens ein Feld des Vertrags; Zaehler von 0 bis zur Obergrenze, Codes aus den festen Listen."""
+    body = _teilmenge("diagnose", werte, wire.DIAGNOSE_FIELDS)
+    for feld, wert in body.items():
+        if feld in wire.DIAGNOSE_ZAEHLER_MAX:
+            ok = _ganzzahl(wert, (0, wire.DIAGNOSE_ZAEHLER_MAX[feld]))
+        else:
+            ok = isinstance(wert, str) and wert in wire.DIAGNOSE_CODES[feld]
+        if not ok:
+            raise Vertragsfehler(f"diagnose.{feld}: ausserhalb des Vertrags")
+    return body
+
+
+def startbericht(werte) -> dict:
+    """hello.startbericht: `phasen` (die Liste darf leer sein) ist Pflicht, `heilung` und `start_grund` sind optional."""
+    body = _teilmenge("startbericht", werte, wire.STARTBERICHT_FIELDS)
+    phasen = body.get("phasen")
+    if not isinstance(phasen, list) or len(phasen) > wire.STARTPHASEN_MAX:
+        raise Vertragsfehler("startbericht.phasen: keine Liste im Vertrag")
+    gesehen: set[str] = set()
+    for eintrag in phasen:
+        if not isinstance(eintrag, dict) or set(eintrag) != set(wire.PHASE_FIELDS):
+            raise Vertragsfehler("startbericht.phasen: Eintrag nicht im Vertrag")
+        if eintrag["phase"] not in wire.STARTPHASEN or eintrag["phase"] in gesehen \
+                or not _ganzzahl(eintrag["dauer_s"], wire.PHASE_DAUER_S):
+            raise Vertragsfehler("startbericht.phasen: Phase oder Dauer ausserhalb des Vertrags")
+        gesehen.add(eintrag["phase"])
+    heilung = body.get("heilung")
+    if heilung is not None and not (
+            isinstance(heilung, dict) and set(heilung) == set(wire.HEILUNG_FIELDS)
+            and _ganzzahl(heilung["stufe"], wire.HEILUNG_STUFEN) and _ganzzahl(heilung["at"], (0, 2 ** 40))):
+        raise Vertragsfehler("startbericht.heilung: nicht im Vertrag")
+    if "start_grund" in body and body["start_grund"] not in wire.START_GRUENDE:
+        raise Vertragsfehler("startbericht.start_grund: steht nicht in START_GRUENDE")
+    return body
+
+
+def status(*, zustand: str, runtime_status, kreise: list[dict], ts: str, ursprungswerte: dict | None = None,
+           rechner_werte: dict | None = None, diagnose_werte: dict | None = None) -> dict:
     body = {"schema": wire.SCHEMA, "zustand": zustand, "runtime_status": runtime_status, "kreise": kreise, "ts": ts}
     if ursprungswerte:
         body["ursprungswerte"] = ursprungswerte
+    if rechner_werte is not None:
+        body["rechner"] = rechner(rechner_werte)
+    if diagnose_werte is not None:
+        body["diagnose"] = diagnose(diagnose_werte)
     pruefen("status", body, wire.STATUS_FIELDS, wire.STATUS_OPTIONAL)
     if zustand not in wire.ZUSTAENDE:
         raise Vertragsfehler("status: zustand steht nicht in ZUSTAENDE")

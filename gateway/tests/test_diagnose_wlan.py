@@ -314,6 +314,28 @@ def test_der_grund_funk_fehler_hat_einen_eigenen_text_in_beiden_sprachen(starten
     assert de["wlan.verbindungsfehler.funk_fehler"] != de["wlan.verbindungsfehler.unbekannt"]
 
 
+def test_das_ssid_feld_verhindert_autokorrektur_und_vorschlaege_des_browsers(starten):
+    text = _anfrage(starten(FakeWlan()), "GET", "/wlan")[1]
+    feld = text[text.index('<input type="text" name="ssid"'):]
+    feld = feld[:feld.index(">") + 1]
+    for attribut in ('autocorrect="off"', 'autocomplete="off"', 'autocapitalize="none"', 'spellcheck="false"'):
+        assert attribut in feld
+
+
+@pytest.mark.parametrize("sprache, wort", [("de", "Schreibweise"), ("en", "spelling")])
+def test_der_fehler_netz_fehlt_rat_zur_schreibweise_und_zur_liste(sprache, wort):
+    text = lokale_texte.alle(sprache)["wlan.verbindungsfehler.netz_fehlt"]
+    assert wort in text
+
+
+@pytest.mark.parametrize("sprache, wort", [("de", "Passwort"), ("en", "password")])
+def test_der_funk_fehler_nennt_das_passwort_als_moegliche_ursache(sprache, wort):
+    # Geraeteprobe 2026-12-02: bei falschem Passwort haengt iwd nach dem abgelehnten Anmeldeversuch am zweiten Zugangspunkt
+    # desselben Routers, bis die Frist von `connect` ablaeuft. Das ist kein Beleg fuer das Passwort (Grund funk_fehler),
+    # der Text darf es aber als naheliegende Ursache nennen, statt nur vom Funk zu sprechen.
+    assert wort in lokale_texte.alle(sprache)["wlan.verbindungsfehler.funk_fehler"]
+
+
 def test_das_passwortfeld_ist_nie_vorbelegt(starten):
     port = starten(FakeWlan())
     text = _anfrage(port, "GET", "/wlan")[1]

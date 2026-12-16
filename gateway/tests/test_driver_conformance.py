@@ -13,7 +13,7 @@ from smartheat_gateway.drivers.registry import DRIVERS, create
 from smartheat_gateway.drivers.weishaupt_modbus import registers
 from smartheat_gateway.drivers.weishaupt_modbus.leser import FC_INPUT
 from smartheat_gateway.paths import Paths
-from smartheat_runtime.roles import REQUIRED_ROLES_BY_LEVER_SET
+from smartheat_runtime.roles import REQUIRED_ROLES_BY_LEVER_SET, REQUIRED_ROLES_READONLY
 
 # Treiber -> Parametersaetze, unter denen er im Test laeuft (ein Satz je Hebelsatz, den er bedienen kann).
 # Wie `parameter` eines Kandidaten der Erkennung (Server, gateway_erkennung.kandidaten), also auch mit lever_set.
@@ -24,8 +24,10 @@ PARAMETERS = {
     "vicare_cloud": [{**PARAMETER_BASIS}],
     "weishaupt_modbus": [{"adresse": "192.168.1.10", "heizkreis": 0, "lever_set": "weishaupt_wwp_basis"}],
 }
-# Nur-Lese-Treiber: haben keine Hebel und Hilfswerte und schreiben nie; ihre Hebel-, Schreib- und Pflicht-Rollen-Tests
-# stehen in test_weishaupt_driver.py. Alle anderen Konformitaetstests gelten auch fuer sie.
+# Nur-Lese-Treiber: haben keine Hebel und Hilfswerte und schreiben nie; ihre Hebel- und Schreib-Tests stehen in
+# test_weishaupt_driver.py. Ihre Pflicht-Rollen sind nur die des Lesens (REQUIRED_ROLES_READONLY, nicht die des
+# Hebelsatzes, die sie nie liefern); sie pruefen der Test unten und test_weishaupt_lesebetrieb.py (Start durch den
+# Gateway-Host). Alle anderen Konformitaetstests gelten auch fuer sie.
 NUR_LESEN = {"weishaupt_modbus"}
 LESE_TABELLE = (registers.Eintrag("outdoor_temp", FC_INPUT, 100, "u16", 0.1, "degC", 0.0, 90.0),)
 CASES = [(driver_id, parameter) for driver_id in DRIVERS for parameter in PARAMETERS[driver_id]]
@@ -89,6 +91,22 @@ def test_signals_cover_the_required_roles_except_the_room(driver):
     required = set(REQUIRED_ROLES_BY_LEVER_SET[driver.description.lever_set.id]) - {"room_actual", "room_target"}
     assert required <= set(driver.signals())
     assert all(ref == f"treiber:{role}" for role, ref in driver.signals().items())
+
+
+@pytest.mark.parametrize("driver", [fall for fall in CASES if fall[0] in NUR_LESEN], indirect=True)
+def test_a_read_only_driver_covers_the_read_roles_and_has_no_lever(driver):
+    assert set(REQUIRED_ROLES_READONLY) - {"room_actual", "room_target"} <= set(driver.signals())
+    assert not any(driver.has(hebel) for hebel in driver.description.lever_set.levers)
+
+
+@pytest.mark.parametrize("driver", [fall for fall in CASES if fall[0] in NUR_LESEN], indirect=True)
+def test_a_read_only_driver_never_writes(driver):
+    hebel = next(iter(driver.description.lever_set.levers))
+    for aufruf in (lambda: driver.write(hebel, 1.0), lambda: driver.write_group({hebel: 1.0}), driver.prepare,
+                   lambda: driver.restore_aux({"x": 1.0})):
+        with pytest.raises(RuntimeError, match="kann nur lesen"):
+            aufruf()
+    assert driver.needs_preparation() is False and driver.read_aux() == {}
 
 
 @pytest.mark.parametrize("driver", CASES, indirect=True)

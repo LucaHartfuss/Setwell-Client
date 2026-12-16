@@ -38,7 +38,7 @@ from typing import Protocol
 
 from smartheat_core import dateien
 
-from smartheat_host import wlan
+from smartheat_host import diag, wlan
 from smartheat_host.wlan_uebergabe import passwort_pruefen, ssid_pruefen
 
 log = logging.getLogger(__name__)
@@ -281,6 +281,16 @@ def _ssids_aus_iwctl(ausgabe: str) -> list[str]:
     return netze
 
 
+def _randleerzeichen_ergaenzen(iwctl_netze: list[str], iw_netze: list[str]) -> list[str]:
+    """Ersetzt einen iwctl-Namen n durch den iw-Namen m, wenn m != n, `m.strip() == n` und m der einzige solche Name ist
+    und kein iw-Name gleich n steht (sonst ist offen, welches Netz gemeint ist). Menge und Reihenfolge bleiben."""
+    ergebnis: list[str] = []
+    for name in iwctl_netze:
+        treffer = [m for m in iw_netze if m != name and m.strip() == name]
+        ergebnis.append(treffer[0] if len(treffer) == 1 and name not in iw_netze else name)
+    return ergebnis
+
+
 class SchliessenOffen(OSError):
     """Das Oeffnen scheiterte und auch das Aufraeumen danach: ein Rest (Prozess, Tabelle, Adresse, gestopptes iwd) bleibt,
     der Aufrufer muss das Schliessen wiederholen."""
@@ -296,8 +306,11 @@ class FunkAnbindung:
 
     def __init__(self, laeufer: Laeufer, arbeitsordner: str | Path = ARBEITSORDNER,
                  networkd_datei: str | Path = NETWORKD_DATEI, iwd_ordner: str | Path = IWD_ORDNER,
-                 uhr: Callable[[], float] = time.monotonic, schlafen: Callable[[float], None] = time.sleep):
+                 uhr: Callable[[], float] = time.monotonic, schlafen: Callable[[float], None] = time.sleep,
+                 zaehler: diag.WlanZaehler | None = None):
         self._laeufer = laeufer
+        self._zaehler = zaehler if zaehler is not None else diag.WlanZaehler()
+        self._untergrund: str | None = None  # feinerer Grund des letzten Misserfolgs (nur fuer die Diagnose)
         self._arbeit = Path(arbeitsordner)
         # systemd legt den Ordner mit dem Modus aller Laufzeitordner der Unit an und mit der Gruppe des Containers;
         # Konfigurationen, Leases und Profilsicherungen duerfen nur root sehen.
@@ -534,7 +547,8 @@ class FunkAnbindung:
 
     def scan(self) -> list[str]:
         """Sichtbare Netze. Im Hotspot `iw ... scan ap-force`, bei Misserfolg die zuletzt vor dem Oeffnen gescannte Liste;
-        sonst `iwctl` (`OSError`, wenn der Funk nicht antwortet)."""
+        sonst `iwctl ... scan` und `iwctl get-networks` (Randleerzeichen aus `iw ... scan dump`; `OSError`, wenn iwctl nicht
+        antwortet)."""
         if not self.hotspot_offen:
             return self._station_scan()
         try:
@@ -549,10 +563,20 @@ class FunkAnbindung:
         return list(netze)
 
     def _station_scan(self) -> list[str]:
+        """Scan unter iwd. Menge und Reihenfolge der Netze bestimmt `iwctl get-networks`: nur was iwd kennt, laesst sich
+        verbinden (der Kernel-Cache von `iw ... scan dump` haelt nach einem Hotspot-Scan auch Netze, die iwd nicht kennt).
+        `iwctl` polstert seine Spalten und verliert Leerzeichen am Rand des Namens; diese stellt der Cache wieder her
+        (Name aus `iw`, dessen Abschnitt ohne Rand dem iwctl-Namen gleicht). Scheitert `iw`, bleibt die iwctl-Liste."""
         with contextlib.suppress(OSError):  # laeuft schon ein Scan, liefert get-networks trotzdem die bekannte Liste
             self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "scan"], BEFEHL_FRIST_S)
         self._warten(SCAN_WARTEN_S)
         netze = _ssids_aus_iwctl(self._befehl(["iwctl", "station", SCHNITTSTELLE, "get-networks"]))
+        try:
+            rc, ausgabe = self._ausfuehren(["iw", "dev", SCHNITTSTELLE, "scan", "dump"], BEFEHL_FRIST_S)
+            if rc == 0:
+                netze = _randleerzeichen_ergaenzen(netze, _ssids_aus_iw(ausgabe))
+        except OSError:
+            pass
         self._zuletzt = netze
         return list(netze)
 
@@ -564,6 +588,8 @@ class FunkAnbindung:
         if ssid_pruefen(ssid) or passwort_pruefen(passwort):
             raise ValueError("SSID oder Passwort ungueltig")
         self._ergebnis = None
+        self._untergrund = None
+        self._zaehler.versuch()
         beginn = self._uhr()
         try:
             self.profile_zurueckspielen()  # Rest eines frueheren Versuchs zuerst auf den Altstand
@@ -580,10 +606,13 @@ class FunkAnbindung:
             finally:
                 self._deckel = None
         except Exception:
+            self._zaehler.fehlschlag("funk_fehler")
             with contextlib.suppress(OSError):  # bleibt der Ordner, spielt ihn der naechste Start oder Versuch zurueck
                 self.profile_zurueckspielen()
             log.error("Verbindungsversuch nicht moeglich")
             raise OSError("Verbindungsversuch nicht moeglich") from None
+        if ergebnis != wlan.VERSUCH_ERFOLG:
+            self._zaehler.fehlschlag(self._untergrund or ergebnis)
         try:
             if ergebnis != wlan.VERSUCH_ERFOLG:
                 self.profile_zurueckspielen()
@@ -754,7 +783,13 @@ class FunkAnbindung:
         for versuch in range(CONNECT_VERSUCHE):
             rc, ausgabe = self._ausfuehren(["iwctl", "station", SCHNITTSTELLE, "connect", ssid], VERBINDEN_FRIST_S)
             if rc == 0:
-                return wlan.VERSUCH_ERFOLG if self._auf_adresse_warten() else wlan.VERSUCH_NETZ_FEHLT
+                # Verbunden, aber ohne IPv4: fuer die Entscheidung weiter netz_fehlt. Der Untergrund steht schon vor dem
+                # Warten, damit er auch bleibt, wenn die Gesamtfrist waehrend der Adresssuche ablaeuft.
+                self._untergrund = "keine_adresse"
+                if self._auf_adresse_warten():
+                    self._untergrund = None
+                    return wlan.VERSUCH_ERFOLG
+                return wlan.VERSUCH_NETZ_FEHLT
             kategorie = _connect_kategorie(ausgabe)
             log.info("Antwort von iwctl connect: %s", kategorie)  # feste Kategorie, nie der Text (kann SSID oder MAC nennen)
             if kategorie == "not_found":

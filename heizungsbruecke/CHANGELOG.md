@@ -12,6 +12,8 @@ Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Re
 - Eine Übersteuerung im Leerstand gilt höchstens 4 Stunden ab dem Setzen (bisher ab dem jeweiligen Tick, eine längere
   wurde zu früh von selbst aktiv); das Gerät merkt sich dafür den Setzzeitpunkt. Eine gespeicherte Übersteuerung ohne
   Setzzeit gilt nach dem Update im Leerstand nicht, außerhalb des Leerstands wirkt sie weiter.
+- Die Fähigkeit `programm` meldet das Gerät nur mit bekanntem Soll-Ziel (nicht mehr ohne Kreise), und eine geänderte
+  Fähigkeit (etwa durch eine neue Konfiguration) geht binnen einer Minute in einem neuen hello zum Server.
 
 ## 2.1.1
 

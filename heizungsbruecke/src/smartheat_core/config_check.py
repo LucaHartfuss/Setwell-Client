@@ -610,7 +610,7 @@ def _pruefen(neu: Mapping, rastung: Rastung | None, *, host: str,
         if host == HOST_HA:
             if (details := treiber_pruefen(kreisansicht.dokument_aus_sicht(pruefsicht))) is not None:
                 return Ablehnung(ROLLE_UNZULAESSIG, details)
-        elif (details := treiber_pruefen(dict(pruefsicht["bindung"]))) is not None:
+        elif (details := treiber_pruefen({**pruefsicht["bindung"], "hebelsatz": pruefsicht["hebelsatz"]})) is not None:
             # Das gebundene Thermostat ist kein Thermostat: eine Rolle, kein Treiberparameter (sonst liest der Kunde
             # einen Text ueber den Treiber).
             return Ablehnung(ROLLE_UNZULAESSIG if details.get("feld") == "thermostat" else TREIBER_PARAMETER, details)

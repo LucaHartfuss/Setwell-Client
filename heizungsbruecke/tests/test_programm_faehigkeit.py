@@ -17,7 +17,7 @@ def _konfiguration(soll: str) -> dict:
 
 def test_hilfsfunktion_verlangt_alle_drei_bedingungen():
     assert programm.angeboten(uhr_port=True, soll_quellen=[True]) is True
-    assert programm.angeboten(uhr_port=True, soll_quellen=[]) is True  # noch kein Kreis bekannt: der Host kann es
+    assert programm.angeboten(uhr_port=True, soll_quellen=[]) is False  # ohne Kreis kein bekanntes Soll-Ziel
     assert programm.angeboten(uhr_port=False, soll_quellen=[True]) is False
     assert programm.angeboten(uhr_port=True, soll_quellen=[False]) is False
     assert programm.angeboten(uhr_port=True, soll_quellen=[True, False]) is False  # jeder Kreis braucht ein Ziel
@@ -39,9 +39,9 @@ def test_ha_host_meldet_programm_mit_schreibbarer_soll_entity(tmp_path, monkeypa
     assert host.faehigkeiten()["drivers"] == [] and host.faehigkeiten()["zigbee"] is False
 
 
-def test_ha_host_ohne_geraet_oder_kreis_kann_programm(tmp_path, monkeypatch):
+def test_ha_host_ohne_geraet_oder_kreis_meldet_programm_nicht(tmp_path, monkeypatch):
     host, _, _ = _host(tmp_path, monkeypatch)
-    assert host.faehigkeiten()["programm"] is True  # Konfiguration unbekannt (Registrierung): der Host kann es
+    assert "programm" not in host.faehigkeiten()  # Konfiguration unbekannt (Registrierung): kein Soll-Ziel bekannt
 
 
 def test_ha_host_ohne_schreibbare_soll_entity_laesst_das_feld_weg(tmp_path, monkeypatch):

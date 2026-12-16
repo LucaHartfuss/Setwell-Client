@@ -21,6 +21,7 @@ from smartheat_host.wlan_uebergabe import (
     UebergabeFehler,
     UebergabeServer,
     passwort_pruefen,
+    ssid_abgleichen,
     ssid_pruefen,
 )
 
@@ -132,6 +133,74 @@ def test_passwort_pruefen(passwort, ok):
 def test_passwort_muss_text_sein():
     assert passwort_pruefen(None) == "passwort_ungueltig"
     assert passwort_pruefen(12345678) == "passwort_ungueltig"
+
+
+# --- Abgleich der getippten SSID mit dem Scan ---
+
+
+@pytest.mark.parametrize("eingabe,scan,erwartet", [
+    ("Heimnetz", ["Heimnetz", "Anderes"], "Heimnetz"),  # exakt
+    ("  Heimnetz ", ["Heimnetz"], "Heimnetz"),  # Randleerzeichen
+    ("heimnetz", ["Heimnetz"], "Heimnetz"),  # Gross-/Kleinschreibung
+    ("Lucas iPhone", ["Lucas’ iPhone", "Lucas iPhone"], "Lucas iPhone"),  # exakter Treffer bleibt (andere Schluessel)
+    ("Lucas' iPhone", ["Lucas’ iPhone"], "Lucas’ iPhone"),  # typografischer Apostroph im Scan
+    ("Lucas’ iPhone", ["Lucas' iPhone"], "Lucas' iPhone"),  # Autokorrektur beim Tippen
+    ("“Cafe”-Netz", ['"Cafe"-Netz'], '"Cafe"-Netz'),  # typografische Anfuehrungszeichen
+    ("Netz–Gast", ["Netz-Gast"], "Netz-Gast"),  # Halbgeviertstrich
+    ("Café", ["Café"], "Café"),  # Unicode-Normalisierung
+    ("Heimnetz", ["HEIMNETZ", "heimnetz"], "Heimnetz"),  # mehrdeutig: unveraendert
+    ("Versteckt", ["Heimnetz", "Anderes"], "Versteckt"),  # kein Treffer: verstecktes Netz bleibt moeglich
+    ("Heimnetz", [], "Heimnetz"),  # leerer Scan
+    ("a—b", ["a--b"], "a--b"),  # iOS macht aus zwei Bindestrichen einen Geviertstrich
+    ("Netz…", ["Netz..."], "Netz..."),  # iOS macht aus drei Punkten ein Auslassungszeichen
+    ("X", ["X "], "X "),  # Randleerzeichen im Scan-Namen: genau ein Treffer
+    ("X", ["X ", " X"], "X"),  # zwei Namen mit gleichem Schluessel: mehrdeutig, Eingabe bleibt
+])
+def test_ssid_abgleichen(eingabe, scan, erwartet):
+    assert ssid_abgleichen(eingabe, scan) == erwartet
+
+
+def test_speichern_nimmt_den_namen_aus_dem_scan(uebergabe, funk):
+    funk.netze = ["Lucas’ iPhone", "Zwei"]
+    anfrage(uebergabe, art="scan")
+    assert anfrage(uebergabe, art="speichern", ssid=" lucas' iphone ", passwort=PASSWORT)["ok"] is True
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert funk.aufrufe[-1] == ("verbinden", "Lucas’ iPhone", PASSWORT)
+
+
+def test_speichern_laesst_ein_unbekanntes_netz_unveraendert(uebergabe, funk):
+    anfrage(uebergabe, art="scan")
+    anfrage(uebergabe, art="speichern", ssid="Versteckt ", passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    assert funk.aufrufe[-1] == ("verbinden", "Versteckt ", PASSWORT)
+
+
+def test_netzliste_wird_mit_einem_neuen_fenster_geleert(uebergabe, funk):
+    funk.netze = ["Eins"]
+    assert anfrage(uebergabe, art="scan")["zustand"]["netze"] == ["Eins"]
+    uebergabe.entscheidung_melden(entscheidung(wlan.FUNK_CLIENT))
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == []
+
+
+def test_netzliste_bleibt_nach_einem_beendeten_versuch_im_selben_fenster(uebergabe, funk):
+    funk.netze = ["Eins"]
+    anfrage(uebergabe, art="scan")
+    anfrage(uebergabe, art="speichern", ssid="Eins", passwort=PASSWORT)
+    anfrage(uebergabe, art="verbinden")
+    uebergabe.versuch_ausfuehren()
+    uebergabe.entscheidung_melden(entscheidung(fehler=wlan.VERSUCH_PASSWORT_FALSCH))  # Hotspot, vorher schon Hotspot
+    assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == ["Eins"]
+
+
+def test_netzliste_bleibt_bei_wiederholter_hotspot_meldung(uebergabe, funk):
+    funk.netze = ["Eins"]
+    anfrage(uebergabe, art="scan")
+    uebergabe.entscheidung_melden(entscheidung())
+    uebergabe.entscheidung_melden(entscheidung())
+    assert anfrage(uebergabe, art="zustand")["zustand"]["netze"] == ["Eins"]
 
 
 # --- Protokoll ohne Socket ---

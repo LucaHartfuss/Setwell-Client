@@ -13,6 +13,7 @@ Drei Anmeldefehler in Folge am Broker -> Rettungsweg (bootstrap.Bootstrap); gesp
 6 h. up/status nur bei inhaltlicher Aenderung (ohne Zeitstempel), hoechstens alle STATUS_MIN_SECONDS;
 up/notifications gebuendelt hoechstens alle MELDUNGEN_MIN_SECONDS (Drossel des Dienstes: 20 Nachrichten/min, Plan
 S2)."""
+import functools
 import logging
 import queue
 import threading
@@ -125,7 +126,10 @@ def _vergleichbar(body: dict) -> dict:
     """Status ohne Zeitstempel (der Raum jedes Kreises traegt bei jeder Veroeffentlichung einen frischen ts)."""
     def ohne_ts(raum):
         return {k: v for k, v in raum.items() if k != "ts"} if isinstance(raum, dict) else raum
-    return {**body, "kreise": [{**eintrag, "raum": ohne_ts(eintrag["raum"])} for eintrag in body["kreise"]]}
+    # rechner und diagnose (Platz, Temperatur, Zaehler) wechseln dauernd und loesen keinen Status aus: sie fahren mit
+    # dem naechsten mit
+    rest = {k: v for k, v in body.items() if k not in ("rechner", "diagnose")}
+    return {**rest, "kreise": [{**eintrag, "raum": ohne_ts(eintrag["raum"])} for eintrag in body["kreise"]]}
 
 
 class Device:
@@ -133,7 +137,7 @@ class Device:
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
                  bootstrap_client: Callable[[identity.Identity], bootstrap.BootstrapClient] | None = None,
-                 link_factory: Callable[..., Link] = Link,
+                 link_factory: Callable[..., Link] | None = None,
                  befehl_fehler: Callable[[Exception], commands.Failed | None] = lambda error: None) -> None:
         self.host = host
         self._dir = data_dir / DEVICE_DIR
@@ -141,11 +145,13 @@ class Device:
         # wall ist die fachliche Zeit der Nachrichten; die Signaturzeit des Bootstraps prueft der Server gegen die echte
         self._client_for = bootstrap_client or (
             lambda ident: bootstrap.BootstrapClient(bootstrap_url, ident, now=echt))
-        self._link_factory = link_factory
+        # der echte Link merkt seinen Port im Geraete-Ordner; eine eingesetzte Fabrik (Tests) bekommt nur die vier Argumente
+        self._link_factory = link_factory or functools.partial(Link, zustand_dir=self._dir)
         self._inbox: queue.Queue = queue.Queue()
         self._stop = threading.Event()
-        # Ein beim Neustart liegengebliebener Wechsel zaehlt nicht: es gilt das alte Paar, der Befehl endet als intern.
-        bootstrap.erneuerung_verwerfen(self._dir)
+        # Ein beim Neustart liegengebliebener Wechsel zaehlt nicht: es gilt das alte Paar, der Befehl endet als intern;
+        # nur ein begonnener Tausch der Dateien wird zu Ende gefuehrt (sonst blieben Schluessel und Zertifikat ungleich).
+        bootstrap.erneuerung_fortsetzen(self._dir)
         identity.fortsetzen(self._dir)  # ein vor dem Absturz begonnenes Verwerfen der Identitaet zu Ende fuehren
         self._wechsel: _Wechsel | None = None
         self._identitaet_erneuern = False  # das Verwerfen ist geschehen, der Takt wechselt Link und Identitaet
@@ -201,8 +207,11 @@ class Device:
         #: einer gesendet ist (sonst unterdrueckten Gleichheit und Mindestabstand ihn im naechsten Takt).
         self._status_erzwingen = False
         self._hello_stand: dict | None = None  # Host-Felder des zuletzt gesendeten hello (ha), sonst None
+        self._hello_faehigkeiten: dict | None = None  # Faehigkeiten des zuletzt gesendeten hello
         self._hello_nachgesendet_at: float | None = None  # Takt-Uhr des zuletzt nachgesendeten hello (_hello_nachsenden)
         self._hello_fehler: str | None = None  # letzte Fehlerart beim Bauen von hello (je Art einmal loggen)
+        self._startbericht_offen = True  # der Startbericht geht nur im ersten hello dieses Starts hinaus
+        self._ferndiagnose_gewarnt: set[tuple[str, str]] = set()  # verworfene Ferndiagnose-Felder (je Name und Text einmal)
         self._status_fehler: str | None = None  # letzter Vertragsverstoss beim Bauen (je Text einmal loggen)
         self._wunsch_fehler: str | None = None  # dito beim Bauen von up/wish
         self._wunsch_abgelehnt: set[str] = set()  # Gruende abgelehnter Bedienwuensche, schon geloggt (Host-Thread)
@@ -509,7 +518,7 @@ class Device:
             zustand=self.zustand(), server_ok=(link := self.link) is not None and link.connected,
             device_state=bootstrap.device_state(self._dir), eingerichtet=self.documents.eingerichtet(),
             hinweise=self.hinweise.alle(),
-            meldungen=tuple({"key": key, "text": meldungen.text(meldung), **meldungen.zu_dict(meldung)}
+            meldungen=tuple({"key": key, "text": self.host.texts.text(meldung), **meldungen.zu_dict(meldung)}
                             for key, meldung in sorted(self._eigene.items())),
             konfiguration_abgelehnt=(
                 meldungen.zu_dict(meldungen.neu("meldung.konfiguration_abgelehnt", grund=ablehnung[1]))
@@ -765,7 +774,25 @@ class Device:
             software_version=self.host.version, host=self.host.host, faehigkeiten=faehigkeiten, wege=wege,
             boot_id=self.boot_id,
             uhr_synchron=self._uhr_synchron() is True, device_state=bootstrap.device_state(self._dir),
+            startbericht_werte=(self._ferndiagnose("startbericht", self.host.startbericht, nachrichten.startbericht)
+                                if self._startbericht_offen else None),
             **self._hello_felder_jetzt())
+
+    def _ferndiagnose(self, name: str, rueckruf: Callable[[], dict | None],
+                      baustein: Callable[[dict], dict]) -> dict | None:
+        """Optionales Feld der Ferndiagnose (rechner, diagnose, startbericht) aus dem Host-Rueckruf. Nachrangig: ein
+        werfender Rueckruf, ein fehlender Wert oder ein Wert ausserhalb des Vertrags laesst nur das Feld weg, nie die
+        Nachricht (je Name und Text einmal loggen, ohne Wert)."""
+        werte, gescheitert = self._host_wert(name, rueckruf)
+        if gescheitert or werte is None:
+            return None
+        try:
+            return baustein(werte)
+        except nachrichten.Vertragsfehler as error:
+            if (name, str(error)) not in self._ferndiagnose_gewarnt:
+                self._ferndiagnose_gewarnt.add((name, str(error)))
+                logger.warning("Ferndiagnose %s nicht gesendet: %s", name, error)
+            return None
 
     def _hello_felder_jetzt(self) -> dict:
         """Die hello-Felder des Hosts. Der Host ha sendet auto_update und integration_version (None heisst unbekannt:
@@ -782,17 +809,21 @@ class Device:
                 "integration_version": version if nachrichten.integration_version_gueltig(version) else None}
 
     def _hello_nachsenden(self, now: float) -> None:
-        """Aendert sich eines der Host-Felder des hello, geht ein neues hello hinaus (verbunden und bereit), zwischen
-        zwei nachgesendeten hellos mindestens HELLO_NACHSENDEN_MIN_SECONDS: ein Feld, das schnell hin und her kippt,
-        loest sonst jede Sekunde ein hello aus (und beim Server jedes Mal das erneute Senden aller Meldungen). Eine
-        Aenderung im Abstand geht nicht verloren, der Stand bleibt verschieden und das naechste Fenster sendet sie."""
-        if self._hello_stand is None or self.host.host != "ha":
+        """Aendern sich die Faehigkeiten (beide Hosts) oder eines der Host-Felder des hello (Host ha), geht ein neues
+        hello hinaus (verbunden und bereit): der Server liest die gespeicherten Faehigkeiten und fordert kein hello an.
+        Zwischen zwei nachgesendeten hellos mindestens HELLO_NACHSENDEN_MIN_SECONDS: ein Wert, der schnell hin und her
+        kippt, loest sonst jede Sekunde ein hello aus (und beim Server jedes Mal das erneute Senden aller Meldungen).
+        Eine Aenderung im Abstand geht nicht verloren, der Stand bleibt verschieden und das naechste Fenster sendet sie.
+        Scheitert der Rueckruf faehigkeiten, bleibt der Stand unberuehrt (kein hello mit erfundenem Wert)."""
+        if self._hello_stand is None:
             return
         if self._hello_nachgesendet_at is not None and now - self._hello_nachgesendet_at < HELLO_NACHSENDEN_MIN_SECONDS:
             return
-        if self._hello_felder_jetzt() != self._hello_stand:
-            self._hello_nachgesendet_at = now
-            self._hello_senden()
+        faehigkeiten, gescheitert = self._host_wert("faehigkeiten", self.host.faehigkeiten)
+        geaendert = not gescheitert and faehigkeiten != self._hello_faehigkeiten
+        felder_geaendert = not geaendert and self.host.host == "ha" and self._hello_felder_jetzt() != self._hello_stand
+        if (geaendert or felder_geaendert) and self._hello_senden():
+            self._hello_nachgesendet_at = now  # nur ein gesendetes hello startet die Pause
 
     def _uhr_synchron(self) -> bool | None:
         """Rueckruf uhr_synchron; gescheitert gilt als None (unbekannt = nicht synchron), auch fuer Bootstrap."""
@@ -809,7 +840,8 @@ class Device:
         self._hello_offen = True
         self._hello_senden()
 
-    def _hello_senden(self) -> None:
+    def _hello_senden(self) -> bool:
+        """True, wenn das hello hinausging (und das Geraet bereit ist); sonst versucht es der naechste Takt erneut."""
         try:
             hello = self._hello()
         except Exception as error:
@@ -819,13 +851,17 @@ class Device:
             if art != self._hello_fehler:
                 self._hello_fehler = art
                 logger.error("hello nicht gebaut (%s), erneuter Versuch im naechsten Takt", art)
-            return
+            return False
         self._hello_fehler = None
         if hello is None:
-            return
+            return False
         if self._publish("up/hello", hello) is None:
-            return  # schon wieder getrennt: das naechste "verbunden" schickt hello
+            return False  # schon wieder getrennt: das naechste "verbunden" schickt hello
         self._hello_stand = {feld: hello[feld] for feld in nachrichten.HELLO_NUR_HA if feld in hello}
+        self._hello_faehigkeiten = hello["faehigkeiten"]
+        if "startbericht" in hello:
+            self._startbericht_offen = False
+            self._host_wert("startbericht_gesendet", self.host.startbericht_gesendet)  # nachrangig: scheitern loggt nur
         self._hello_offen = False
         self._bereit = True
         now = self._clock()
@@ -838,6 +874,7 @@ class Device:
         self._meldungen_senden(now)
         for kanal in tuple(self._kanaele.values()):
             kanal.verbunden()
+        return True
 
     def _nachricht(self, name: str, raw: bytes) -> None:
         if name not in wire.DOWN_TOPICS:  # Unbekannte Topics ignorieren, ohne die Nachricht zu lesen
@@ -1285,7 +1322,10 @@ class Device:
                   "kreise": kreise,
                   "ursprungswerte": self._ursprungswerte_neu() or None}
         try:
-            body = nachrichten.status(**felder, ts=_iso(self._wall()))
+            body = nachrichten.status(
+                **felder, ts=_iso(self._wall()),
+                rechner_werte=self._ferndiagnose("rechner", self.host.rechner, nachrichten.rechner),
+                diagnose_werte=self._ferndiagnose("diagnose", self.host.diagnose, nachrichten.diagnose))
         except nachrichten.Vertragsfehler as error:
             # Vertragsverstoss der Rueckruf-Ergebnisse (Baustein: nur Feldnamen im Text, nie Werte); je Text einmal
             # loggen, der Takt ruft das jede Sekunde

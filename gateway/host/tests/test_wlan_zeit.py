@@ -481,3 +481,37 @@ def test_die_logik_ruft_keine_uhr_auf():
     quelltext = inspect.getsource(wlan.schritt)
     for name in ("time.", "monotonic", "datetime"):
         assert name not in quelltext
+
+
+# --- hotspot_grund: der Code, den die Diagnose je Oeffnung meldet ---
+
+def test_hotspot_grund_ohne_profil_und_nicht_uebernommen_ist_einrichtung():
+    lauf = Lauf()
+    e = lauf.schritt(wlan.ERSTSTART_WARTEN_S)
+    assert (e.funk, e.hotspot_grund) == (H, "einrichtung")
+
+
+def test_hotspot_grund_ohne_profil_nach_der_uebernahme_ist_kein_profil():
+    lauf = Lauf(uebernommen=True)
+    e = lauf.schritt(wlan.ERSTSTART_WARTEN_S)
+    assert (e.funk, e.hotspot_grund) == (H, "kein_profil")
+
+
+def test_hotspot_grund_im_fenster_mit_profil_ist_netz_fehlt():
+    lauf = Lauf(profil=True)
+    e = lauf.schritt(wlan.PROFIL_WARTEN_S)
+    assert (e.funk, e.hotspot_grund) == (H, "netz_fehlt")
+
+
+@pytest.mark.parametrize("versuch", [wlan.VERSUCH_PASSWORT_FALSCH, wlan.VERSUCH_NETZ_FEHLT])
+def test_hotspot_grund_nach_einem_fehlschlag_ist_dessen_code(versuch):
+    lauf = Lauf(profil=True)
+    e = lauf.schritt(250, versuch=versuch)
+    assert (e.funk, e.hotspot_grund) == (H, versuch)
+    assert lauf.schritt(260).hotspot_grund == versuch  # solange das Fenster nach dem Fehlschlag gilt
+
+
+def test_hotspot_grund_fehlt_ohne_hotspot():
+    lauf = Lauf(profil=True)
+    assert lauf.schritt(10).hotspot_grund is None
+    assert lauf.schritt(20, kabel=True).hotspot_grund is None

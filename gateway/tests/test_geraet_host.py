@@ -67,11 +67,11 @@ def test_programm_nur_mit_zonendaten_uhr_port_und_thermostat(welt, monkeypatch):
     assert "programm" not in welt.host.faehigkeiten()
 
 
-def test_programm_ohne_konfiguration_kann_der_host_es(welt):
-    welt.device.konf = None  # Registrierung vor der ersten Konfiguration
-    assert welt.host.faehigkeiten()["programm"] is True
+def test_programm_ohne_konfiguration_meldet_der_host_es_nicht(welt):
+    welt.device.konf = None  # Registrierung vor der ersten Konfiguration: kein Soll-Ziel bekannt
+    assert "programm" not in welt.host.faehigkeiten()
     welt.device.konf = leer()
-    assert welt.host.faehigkeiten()["programm"] is True
+    assert "programm" not in welt.host.faehigkeiten()
 
 
 def test_locked_the_hello_carries_nur_lesen_and_denies_kaelteschutz_and_programm(welt, monkeypatch):
@@ -275,6 +275,34 @@ def test_vergessen_removes_the_plant_state_but_keeps_device_and_simulation(welt)
     assert not welt.paths.schutz_offen.exists()
     assert not (welt.paths.driver_secrets_dir / "vicare.json").exists()
     assert (welt.paths.device_dir / "konfiguration.json").exists() and (welt.paths.sim_dir / "plant.json").exists()
+
+
+def test_vergessen_removes_the_migration_backups_but_keeps_the_lock_and_its_backup(welt):
+    """Die Sicherungen `*.pre-<Release>` der Migrationen (device/, Kreisordner, runtime/) gehoeren zur alten Anlage und
+    fallen mit; die Rastung und ihre Sicherung bleiben wie die Rastung selbst."""
+    device_dir = welt.paths.device_dir
+    weg = [device_dir / "konfiguration.json.pre-0.0.2", welt.paths.backup(1).with_name("backup.json.pre-0.0.2"),
+           welt.paths.runtime_dir / "room_target.json.pre-0.0.2"]
+    bleibt = [welt.paths.rastung, device_dir / "sicherheitssatz.json.pre-0.0.2", device_dir / "konfiguration.json"]
+    for path in weg + bleibt + [welt.paths.backup(1)]:
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    verzeichnis = device_dir / "ordner.pre-1"  # nur Dateien sind Sicherungen: ein Verzeichnis mit dem Muster bleibt
+    verzeichnis.mkdir()
+    assert gh.vergessen(welt.paths) is True
+    assert not any(path.exists() for path in weg)
+    assert all(path.exists() for path in bleibt) and verzeichnis.is_dir()
+    assert not welt.paths.runtime_dir.exists()
+
+
+def test_a_device_migration_backup_that_cannot_be_deleted_keeps_the_backup_json(welt, monkeypatch):
+    """Scheitert das Loeschen einer Sicherung in device/, meldet vergessen keinen Erfolg: die Sicherung und backup.json
+    (der Wiederherstellungspunkt, der zuletzt faellt) bleiben."""
+    sicherung = welt.paths.device_dir / "konfiguration.json.pre-0.0.2"
+    for path in (sicherung, welt.paths.backup(1)):
+        dateien.schreiben_json(path, {"x": 1}, modus=dateien.LESBAR)
+    _unlink_scheitert_fuer(monkeypatch, sicherung, errno.EIO)
+    assert gh.vergessen(welt.paths) is False
+    assert sicherung.exists() and welt.paths.backup(1).exists()
 
 
 def _dokument(inhalt: dict, version: int) -> dict:
@@ -583,12 +611,28 @@ def test_snapshot_has_no_claim_code_and_only_known_host_fields(welt):
     assert snap["geraet"] == "shg-aaaaaaaaaaaaaaaa" and snap["host"] == {"netz": True, "dns": False,
                                                                         "zeit_synchron": True}
     assert "ABCDEFGHIJKLMNOP" not in json.dumps(snap) and snap["hinweise"] == [hinweis]
+    assert set(snap) == {"geraet", "zustand", "eingerichtet", "versionen", "server_ok", "laufzeit", "zigbee_stick", "funk", "nur_lesen",
+                         "host", "hinweise", "meldungen", "konfiguration_abgelehnt"}
 
 
 def test_wish_and_setpoint_source_go_to_the_device(welt):
     assert welt.host.wunsch(14.0) == 15.0 and welt.device.wuensche == [(14.0, "thermostat", None)]
     welt.host.soll_quelle_aus(True, 21.0)
     assert welt.device.aus == [(True, 21.0)]
+
+
+def test_locked_the_setpoint_source_off_message_is_not_sent(welt, monkeypatch):
+    """Im Nur-Lese-Betrieb regelt das Geraet nichts weiter: "Thermostat ist aus, regelt weiter" waere falsch."""
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    welt.host.soll_quelle_aus(True, 21.0)
+    welt.host.soll_quelle_aus(False, None)
+    assert welt.device.aus == []
+
+
+def test_the_snapshot_tells_whether_the_device_only_reads(welt, monkeypatch):
+    assert welt.host.snapshot()["nur_lesen"] is False
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    assert welt.host.snapshot()["nur_lesen"] is True
 
 
 def test_the_driver_check_and_commands(welt, tmp_path):
@@ -618,6 +662,142 @@ def _z2m_dazu(welt):
     return z2m
 
 
+def _funk_welt(welt):
+    z2m = _z2m_dazu(welt)
+    z2m.bridge(online=True)
+    z2m.add_plug("0x00124b0000000003")
+    return z2m
+
+
+def test_snapshot_funk_lists_sensors_and_thermostats_with_quality_and_age(welt):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    welt.clock.advance(42.9)
+    assert welt.host.snapshot()["funk"] == [
+        {"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 42},
+        {"ieee": THERMO, "art": "thermostat", "linkquality": None, "alter_s": None},
+    ]  # Filter ist die Art (fuehler, thermostat): weder der Zwischenstecker (sonstig) noch das Geraet FERN erscheint
+
+
+def _funk_replay(welt, body):
+    """Spiegel auf eigenem Bus; die Meldung des Fuehlers kommt als Broker-Replay (retained) wie nach einem Neustart."""
+    from fake_z2m import FakeZigbee2Mqtt
+
+    bus = FakeBus()
+    welt.mirror = ZigbeeMirror(bus, welt.clock, wall=lambda: WALL)
+    welt.mirror.start()
+    welt.host.mirror = welt.mirror
+    z2m = FakeZigbee2Mqtt(bus)
+    z2m.bridge(online=True)
+    z2m.add_sensor(FUEHLER)
+    bus.deliver(f"zigbee2mqtt/{FUEHLER}", body, retain=True)
+
+
+@pytest.mark.parametrize("body", [
+    {"linkquality": 120, "temperature": 20.0},  # ohne last_seen
+    {"linkquality": 120, "last_seen": "2020-01-01T00:00:00+00:00"},  # aelter als die Frist des Spiegels
+    {"linkquality": 120, "last_seen": "kaputt"},
+])
+def test_snapshot_funk_has_no_quality_and_no_age_for_a_replayed_message_without_fresh_last_seen(welt, body):
+    _funk_replay(welt, body)
+    assert welt.host.snapshot()["funk"] == [{"ieee": FUEHLER, "art": "fuehler", "linkquality": None, "alter_s": None}]
+
+
+def test_snapshot_funk_takes_quality_and_age_from_a_replayed_message_with_fresh_last_seen(welt):
+    _funk_replay(welt, {"linkquality": 120, "last_seen": datetime.fromtimestamp(WALL - 600, UTC).isoformat()})
+    assert welt.host.snapshot()["funk"] == [{"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 600}]
+
+
+def test_the_page_extract_carries_an_entry_from_the_mirror(welt, data_dir):
+    from smartheat_gateway.diagnose import render_html, seite
+
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    daten = seite(welt.host)
+    assert daten["funk"][0] == {"ieee": FUEHLER, "art": "fuehler", "linkquality": 120, "alter_s": 0}
+    assert "120 (gut)" in render_html(daten, "de")
+
+
+def test_the_funk_error_is_logged_again_after_a_successful_read(welt, caplog, monkeypatch):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    echt = welt.mirror.devices
+
+    def kaputt():
+        raise RuntimeError("x")
+
+    with caplog.at_level("DEBUG"):
+        monkeypatch.setattr(welt.mirror, "devices", kaputt)
+        welt.host.snapshot()
+        welt.host.snapshot()
+        assert caplog.text.count("RuntimeError") == 1
+        monkeypatch.setattr(welt.mirror, "devices", echt)
+        assert welt.host.snapshot()["funk"] != []
+        monkeypatch.setattr(welt.mirror, "devices", kaputt)
+        welt.host.snapshot()
+    assert caplog.text.count("RuntimeError") == 2
+
+
+@pytest.mark.parametrize("wert", [True, False, -1, 256, 300, "120", 12.5, None, [1], {"a": 1}])
+def test_snapshot_funk_takes_only_an_int_in_range_as_quality(welt, wert):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=wert)
+    eintrag = welt.host.snapshot()["funk"][0]
+    assert eintrag["ieee"] == FUEHLER and eintrag["linkquality"] is None and eintrag["alter_s"] == 0
+
+
+@pytest.mark.parametrize("wert", [0, 255])
+def test_snapshot_funk_keeps_the_range_limits(welt, wert):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=wert)
+    assert welt.host.snapshot()["funk"][0]["linkquality"] == wert
+
+
+def test_snapshot_funk_is_empty_while_the_mirror_is_offline_or_not_ready(welt):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+    z2m.bridge(online=False)
+    assert welt.host.snapshot()["funk"] == []
+    welt.mirror._online = None
+    assert welt.host.snapshot()["funk"] == []
+
+
+def test_a_failing_mirror_costs_only_funk_and_logs_the_type_once(welt, caplog, monkeypatch):
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=120)
+
+    def kaputt():
+        raise RuntimeError("geheim-wert-7")
+
+    monkeypatch.setattr(welt.mirror, "devices", kaputt)
+    with caplog.at_level("DEBUG"):
+        erste, zweite = welt.host.snapshot(), welt.host.snapshot()
+    assert erste["funk"] == [] and erste["zustand"] == "startet" and erste["zigbee_stick"] is True
+    assert set(erste) == set(zweite) and "geheim-wert-7" not in caplog.text
+    assert caplog.text.count("RuntimeError") == 1
+
+
+def test_snapshot_funk_has_at_most_32_entries(welt):
+    z2m = _funk_welt(welt)
+    for nummer in range(40):
+        z2m.add_sensor(f"0x00124b00000001{nummer:02x}")
+    assert len(welt.host.snapshot()["funk"]) == 32
+
+
+def test_the_diagnostics_command_carries_funk(welt, tmp_path):
+    from smartheat_device.commands import CommandRegister
+
+    z2m = _funk_welt(welt)
+    z2m.report(FUEHLER, temperature=20.0, linkquality=77)
+    gesendet: list[dict] = []
+    register = CommandRegister(tmp_path / "reg", lambda body: gesendet.append(body) or True, clock=welt.clock)
+    welt.host.befehle_eintragen(register)
+    register.empfangen({"schema": 2, "command_id": "c1", "kind": "diagnostics", "payload": {},
+                        "expires_at": "2027-01-01T00:00:00+00:00"})
+    ergebnis = gesendet[-1]["result"]
+    assert ergebnis["funk"][0] == {"ieee": FUEHLER, "art": "fuehler", "linkquality": 77, "alter_s": 0}
+
+
 def test_a_bound_thermostat_that_the_mirror_knows_as_a_sensor_is_refused(welt, caplog):
     _z2m_dazu(welt)
     with caplog.at_level("DEBUG"):
@@ -628,11 +808,12 @@ def test_a_bound_thermostat_that_the_mirror_knows_as_a_sensor_is_refused(welt, c
 
 def test_a_bound_thermostat_is_accepted_when_it_is_a_thermostat_unknown_undefined_or_not_bound(welt):
     _z2m_dazu(welt)
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": THERMO}) is None
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": FERN}) is None  # kein definiertes Geraet
-    assert welt.host.treiber_pruefen({**SIM_BINDUNG, "thermostat": None}) is None
-    assert welt.host.treiber_pruefen(SIM_BINDUNG) is None
+    sim = {**SIM_BINDUNG, "hebelsatz": "viessmann_vicare"}  # config_check legt den Hebelsatz des Kreises mit hinein
+    assert welt.host.treiber_pruefen({**sim, "thermostat": THERMO}) is None
+    assert welt.host.treiber_pruefen({**sim, "thermostat": "0x00124b00000000ee"}) is None  # unbekannt
+    assert welt.host.treiber_pruefen({**sim, "thermostat": FERN}) is None  # kein definiertes Geraet
+    assert welt.host.treiber_pruefen({**sim, "thermostat": None}) is None
+    assert welt.host.treiber_pruefen(sim) is None
 
 
 def test_the_thermostat_check_comes_before_the_driver_check(welt):
@@ -862,3 +1043,165 @@ def test_ohne_wechseldatei_und_ohne_gesehen_stand_gilt_null_als_gesehen(welt, cl
     _wechsel(welt, 1)  # nach dem Neustart: der Stand 0 blieb auf der Platte, der erste Wechsel wird gemeldet
     neu.anzeigen(_anzeige())
     assert len(_wlan_meldungen(welt)) == 1
+
+
+# --- Frische-Warnung des Updaters: updates_veraltet.json wird zur Meldung des Geraets ---
+
+def _frische(welt, inhalt) -> None:
+    dateien.schreiben_json(welt.paths.updates_veraltet, inhalt, modus=dateien.LESBAR)
+
+
+def _frische_meldungen(welt) -> list:
+    return [eintrag for eintrag in welt.device.meldungen if eintrag[0] == "updates_veraltet"]
+
+
+def _takt(welt, clock) -> None:
+    clock.advance(gh.SOFTWARE_SECONDS)
+    welt.host.anzeigen(_anzeige())
+
+
+@pytest.mark.parametrize("grund", ["ablauf", "kein_angebot"])
+def test_a_valid_staleness_file_shows_the_orange_message_once(welt, clock, grund):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": grund}, "stufe": "orange"}})
+    welt.host.anzeigen(_anzeige())
+    erwartet = meldungen.neu("meldung.updates_veraltet", grund=grund)
+    assert erwartet.stufe == "orange"
+    assert _frische_meldungen(welt) == [("updates_veraltet", erwartet, True)]
+    _takt(welt, clock)
+    _takt(welt, clock)
+    assert len(_frische_meldungen(welt)) == 1  # gleicher Inhalt: keine zweite Sendung
+
+
+def test_a_changed_reason_replaces_the_open_message(welt, clock):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "kein_angebot"}}})
+    _takt(welt, clock)
+    assert _frische_meldungen(welt) == [
+        ("updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="ablauf"), True),
+        ("updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="kein_angebot"), True)]
+
+
+@pytest.mark.parametrize("weg", ["null", "fehlt", "kaputt"])
+def test_the_message_is_withdrawn_when_the_file_has_no_valid_warning_any_more(welt, clock, weg):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    if weg == "null":
+        _frische(welt, {"meldung": None})
+    elif weg == "fehlt":
+        welt.paths.updates_veraltet.unlink()
+    else:
+        welt.paths.updates_veraltet.write_text("{kaputt")
+    _takt(welt, clock)
+    # geschlossen wird mit der zuletzt offenen Meldung des keys
+    assert _frische_meldungen(welt)[-1] == (
+        "updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="ablauf"), False)
+    assert len(_frische_meldungen(welt)) == 2
+    _takt(welt, clock)
+    assert len(_frische_meldungen(welt)) == 2  # nichts offen: nicht noch einmal schliessen
+
+
+FALSCHE_FRISCHE = [
+    {"meldung": {"code": "meldung.nur_lesen", "params": {"grund": "ablauf"}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "boese"}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": ["ablauf"]}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": {}}},
+    {"meldung": {"code": "meldung.updates_veraltet", "params": "ablauf"}},
+    {"meldung": {"code": ["meldung.updates_veraltet"], "params": {"grund": "ablauf"}}},
+    {"meldung": "meldung.updates_veraltet"},
+    {"meldung": []},
+    {"andere": 1},
+    ["meldung"],
+    "ablauf",
+    7,
+    {"meldung": {"code": "meldung.nur_lesen", "params": {"grund": "Hallo"}, "text": "Hallo"}},
+]
+
+
+def _frische_warnungen(caplog) -> list[str]:
+    return [satz.getMessage() for satz in caplog.records if satz.getMessage().startswith("Frische-Datei")]
+
+
+@pytest.mark.parametrize("inhalt", FALSCHE_FRISCHE)
+def test_a_foreign_or_malformed_staleness_file_shows_nothing_and_logs_no_content(welt, clock, caplog, inhalt):
+    _frische(welt, inhalt)
+    with caplog.at_level(logging.DEBUG):
+        welt.host.anzeigen(_anzeige())
+        _takt(welt, clock)
+    assert _frische_meldungen(welt) == []
+    for inhalt_wort in ("boese", "nur_lesen", "Hallo", "ablauf", "meldung.updates_veraltet"):
+        assert inhalt_wort not in caplog.text
+    assert len(_frische_warnungen(caplog)) == 1
+
+
+@pytest.mark.parametrize("lage", ["fremd", "kaputt"])
+def test_an_invalid_staleness_file_is_warned_about_once_per_situation_not_per_cycle(welt, clock, caplog, lage):
+    if lage == "fremd":
+        _frische(welt, {"meldung": {"code": "meldung.nur_lesen", "params": {"grund": "ablauf"}}})
+    else:
+        dateien.schreiben_text(welt.paths.updates_veraltet, '{"meldung": "Hallo ablauf', modus=dateien.LESBAR)
+    with caplog.at_level(logging.DEBUG):
+        welt.host.anzeigen(_anzeige())
+        _takt(welt, clock)
+        _takt(welt, clock)
+        assert len(_frische_warnungen(caplog)) == 1
+        _frische(welt, {"meldung": None})  # gueltig: die Lage ist vorbei
+        _takt(welt, clock)
+        welt.paths.updates_veraltet.write_text("{")  # neue ungueltige Lage: wieder genau eine Warnung
+        _takt(welt, clock)
+        _takt(welt, clock)
+    assert len(_frische_warnungen(caplog)) == 2
+    assert "Hallo" not in caplog.text and "ablauf" not in caplog.text
+    assert _frische_meldungen(welt) == []
+
+
+def test_a_broken_staleness_file_closes_an_open_message_like_a_foreign_one(welt, clock):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    welt.paths.updates_veraltet.write_text("")  # leere Datei: lesen_json liefert None, die Datei existiert
+    _takt(welt, clock)
+    assert _frische_meldungen(welt)[-1][2] is False
+
+
+def test_an_unexpected_exception_in_the_staleness_reader_never_stops_the_cycle(welt, clock, caplog, monkeypatch):
+    def kaputt(raw):
+        raise RecursionError("Hallo")
+
+    monkeypatch.setattr(welt.host, "_frische_lesen", kaputt)
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    with caplog.at_level(logging.DEBUG):
+        welt.host.anzeigen(_anzeige())
+        _takt(welt, clock)
+        _takt(welt, clock)
+    assert _frische_meldungen(welt) == []
+    treffer = [satz.getMessage() for satz in caplog.records if "nicht abgeglichen" in satz.getMessage()]
+    assert treffer == ["Frische-Meldung nicht abgeglichen (RecursionError)"]
+    monkeypatch.undo()
+    _takt(welt, clock)  # der Takt laeuft weiter: die gueltige Datei wird danach gelesen
+    assert len(_frische_meldungen(welt)) == 1
+
+
+def test_the_level_comes_from_the_catalog_never_from_the_file(welt):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf", "text": "Hallo"},
+                                "stufe": "rot", "text": "Hallo"}})
+    welt.host.anzeigen(_anzeige())
+    assert _frische_meldungen(welt) == [
+        ("updates_veraltet", meldungen.neu("meldung.updates_veraltet", grund="ablauf"), True)]
+    assert _frische_meldungen(welt)[0][1].stufe == "orange"
+
+
+def test_an_open_message_is_withdrawn_when_the_file_turns_foreign(welt, clock):
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "boese"}}})
+    _takt(welt, clock)
+    assert _frische_meldungen(welt)[-1][2] is False
+
+
+def test_the_staleness_file_is_read_in_the_cycle_of_the_software_bridge(welt, clock):
+    welt.host.anzeigen(_anzeige())
+    _frische(welt, {"meldung": {"code": "meldung.updates_veraltet", "params": {"grund": "ablauf"}}})
+    welt.host.anzeigen(_anzeige())
+    assert _frische_meldungen(welt) == []  # binnen SOFTWARE_SECONDS noch nicht
+    _takt(welt, clock)
+    assert len(_frische_meldungen(welt)) == 1
