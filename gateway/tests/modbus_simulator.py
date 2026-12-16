@@ -9,13 +9,25 @@ kann, dass nie ein Schreibcode ankam.
 Mit `max_verbindungen` bedient der Simulator nur so viele Verbindungen zugleich (die Waermepumpe eine) und schliesst jede
 weitere ohne Antwort. Fehler sind je Anfrage schaltbar (`fehler(art, wert, anzahl=...)`): Ausnahmecode, Verbindungsabbruch ohne Antwort,
 abgeschnittene oder um ein Register zu kurze Antwort, falsche Transaktions- oder Unit-ID, gestueckeltes Senden,
-Verzoegerung. Gedacht als In-Prozess-Pruefkoerper fuer die Leser-Tests auf demselben Host (Loopback, freier Port). Fuer
-Labor- oder E2E-Laeufe waere ein waehlbarer Host und Port sowie ein Start als eigener Prozess noetig; beides gibt es
-bisher nicht. Die Registerbelegung eines Geraets gehoert nicht hierher, sie kommt als Tabelle vom Aufrufer."""
+Verzoegerung. Gedacht als In-Prozess-Pruefkoerper fuer die Leser-Tests auf demselben Host (Loopback, freier Port), mit
+Host und Port waehlbar auch als eigener Prozess fuer Labor- oder E2E-Laeufe:
+
+    python modbus_simulator.py [--host 0.0.0.0] [--port 502] --tabelle tabelle.json [--zaehler zaehler.txt]
+
+Die Tabelle ist eine JSON-Liste von Objekten {"unit", "fc", "register", "wert"}. Jeden Funktionscode ausser 3 und 4
+(Schreiben, aber auch 22, 23 und unbekannte) lehnt der Simulator mit der Ausnahme 0x01 ab und zaehlt ihn
+(`schreibversuche`); mit `--zaehler` steht die Zahl nach jedem Versuch atomar als Text in der Datei (fehlt sie beim
+Start, wird sie mit 0 angelegt, sonst zaehlt der Simulator ab ihrem Wert weiter). Der Prozess laeuft im Vordergrund und endet auf SIGTERM oder
+SIGINT mit Code 0. Die Registerbelegung eines Geraets gehoert nicht hierher, sie kommt als Tabelle vom Aufrufer."""
+import argparse
 import contextlib
+import json
+import os
+import signal
 import socket
 import socketserver
 import struct
+import sys
 import threading
 import time
 
@@ -44,16 +56,23 @@ class _Server(socketserver.ThreadingTCPServer):
 
 
 class ModbusSimulator:
-    def __init__(self, tabelle: dict[tuple[int, int, int], int], *, max_verbindungen: int | None = None) -> None:
+    def __init__(self, tabelle: dict[tuple[int, int, int], int], *, max_verbindungen: int | None = None,
+                 host: str = "127.0.0.1", port: int = 0, zaehler_datei: str | os.PathLike[str] | None = None) -> None:
         """max_verbindungen: so viele Verbindungen zugleich bedient der Simulator (eine Waermepumpe nur eine); jede
-        weitere wird ohne Antwort geschlossen und in `abgewiesen` gezaehlt. Ohne Angabe gibt es keine Grenze."""
+        weitere wird ohne Antwort geschlossen und in `abgewiesen` gezaehlt. Ohne Angabe gibt es keine Grenze.
+        host und port: Bindeadresse (Vorgabe Loopback, freier Port). zaehler_datei: dort steht die Zahl der
+        Schreibversuche, beim Start 0 und nach jedem Versuch atomar neu geschrieben."""
         if max_verbindungen is not None and (
                 isinstance(max_verbindungen, bool) or not isinstance(max_verbindungen, int) or max_verbindungen < 1):
             raise ValueError("max_verbindungen muss eine ganze Zahl ab 1 sein")
         self.tabelle = dict(tabelle)
         self.max_verbindungen = max_verbindungen
+        self.host = host
+        self._bind_port = port
+        self._zaehler_datei = os.fspath(zaehler_datei) if zaehler_datei is not None else None
         self.abgewiesen = 0
         self.anfragen = 0
+        self.schreibversuche = 0
         self.funktionscodes: list[int] = []
         self._fehler: tuple[str, float | int | None, int | None] | None = None
         self._lock = threading.Lock()
@@ -99,11 +118,31 @@ class ModbusSimulator:
             def handle(self) -> None:
                 sim._bedienen(self.request)
 
-        self._server = _Server(("127.0.0.1", 0), Handler)
+        self._zaehler_anlegen()
+        self._server = _Server((self.host, self._bind_port), Handler)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self._thread.start()
         return self
+
+    def _zaehler_anlegen(self) -> None:
+        """Legt die Zaehlerdatei mit 0 an; eine vorhandene behaelt ihren Wert und der Zaehler zaehlt von dort weiter."""
+        if self._zaehler_datei is None:
+            return
+        if os.path.exists(self._zaehler_datei):
+            with open(self._zaehler_datei, encoding="utf-8") as datei:
+                self.schreibversuche = int(datei.read())
+        else:
+            self._zaehler_schreiben(0)
+
+    def _zaehler_schreiben(self, zahl: int) -> None:
+        """Schreibt die Zahl atomar in die Zaehlerdatei (im Betrieb haelt der Aufrufer die Sperre)."""
+        if self._zaehler_datei is None:
+            return
+        temp = f"{self._zaehler_datei}.tmp"
+        with open(temp, "w", encoding="utf-8") as datei:
+            datei.write(str(zahl))
+        os.replace(temp, self._zaehler_datei)
 
     def __exit__(self, *_exc: object) -> None:
         self._stopp.set()
@@ -187,6 +226,9 @@ class ModbusSimulator:
                 with self._lock:
                     self.anfragen += 1
                     self.funktionscodes.append(pdu[0])
+                    if pdu[0] not in _LESEN:
+                        self.schreibversuche += 1
+                        self._zaehler_schreiben(self.schreibversuche)
                 if not self._antworten(conn, tid, unit, pdu):
                     return
         finally:
@@ -255,3 +297,40 @@ def _schliessen(conn: socket.socket) -> None:
         conn.shutdown(socket.SHUT_RDWR)
     with contextlib.suppress(OSError):
         conn.close()
+
+
+def _tabelle_laden(pfad: str) -> dict[tuple[int, int, int], int]:
+    with open(pfad, encoding="utf-8") as datei:
+        zeilen = json.load(datei)
+    if not isinstance(zeilen, list):
+        raise ValueError("Die Tabelle muss eine Liste von Objekten sein")
+    tabelle: dict[tuple[int, int, int], int] = {}
+    for zeile in zeilen:
+        werte = [zeile.get(k) if isinstance(zeile, dict) else None for k in ("unit", "fc", "register", "wert")]
+        if any(isinstance(w, bool) or not isinstance(w, int) for w in werte):
+            raise ValueError(f"Tabellenzeile unbrauchbar: {zeile!r}")
+        unit, fc, register, wert = werte
+        if not (0 <= unit <= 255 and 0 <= register <= 65535 and 0 <= wert <= 65535):
+            raise ValueError(f"Tabellenzeile ausserhalb des Wertebereichs: {zeile!r}")
+        tabelle[(unit, fc, register)] = wert
+    return tabelle
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Modbus-TCP-Simulator (nur Lesen, Schreibversuche werden abgelehnt)")
+    parser.add_argument("--host", default="0.0.0.0")  # noqa: S104 - aus dem Compose-Netz erreichbar
+    parser.add_argument("--port", type=int, default=502)
+    parser.add_argument("--tabelle", required=True, help="JSON-Liste von {unit, fc, register, wert}")
+    parser.add_argument("--zaehler", help="Datei, in der die Zahl der Schreibversuche steht")
+    args = parser.parse_args(argv)
+    ende = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: ende.set())
+    signal.signal(signal.SIGINT, lambda *_: ende.set())
+    with ModbusSimulator(_tabelle_laden(args.tabelle), host=args.host, port=args.port, zaehler_datei=args.zaehler):
+        while not ende.wait(0.2):
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
