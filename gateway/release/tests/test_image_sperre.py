@@ -281,9 +281,20 @@ def test_ein_erweiterungsmodul_ausserhalb_von_app_oder_geloescht_stoert_nicht(tm
     pruefe_sperre(_archiv(tmp_path, schichten=[unten, oben]))
 
 
+def _kopierte_paketordner() -> list[Path]:
+    """Die Quellordner, die das Dockerfile nach /app/src kopiert (nicht ganz src/: dort liegen auch Entwickler-Artefakte
+    wie `*.egg-info` von `pip install -e`, die nie ins Image kommen)."""
+    dockerfile = (GW / "Dockerfile").read_text()
+    return [GW.parent / quelle for quelle in re.findall(r"^COPY (\S+) \./src/\S+$", dockerfile, re.MULTILINE)]
+
+
 def test_das_echte_image_hat_unter_app_nur_py_json_und_pem():
-    """Die Negativliste der Erweiterungen bricht den echten Aufbau nicht: der Quellbaum hat keine solche Datei."""
-    endungen = {p.suffix for wurzel in QUELLBAEUME for p in wurzel.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    """Die Negativliste der Erweiterungen bricht den echten Aufbau nicht: die kopierten Paketordner haben keine solche
+    Datei."""
+    ordner = _kopierte_paketordner()
+    assert {p.name for p in ordner} == {"smartheat_core", "smartheat_runtime", "smartheat_device", "smartheat_gateway"}
+    assert all(p.is_dir() for p in ordner)
+    endungen = {p.suffix for wurzel in ordner for p in wurzel.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
     assert endungen <= {".py", ".json", ".pem"}
 
 
