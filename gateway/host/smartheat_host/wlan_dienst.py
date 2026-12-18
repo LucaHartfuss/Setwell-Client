@@ -203,7 +203,11 @@ class Dienst:
         das Fenster endet dann nach der Uhr."""
         if not (self._funk.hotspot_offen and self._funk.hotspot_lebt()):
             return False
-        return self._funk.hotspot_clients() is True  # die Funk-Anbindung faengt und loggt Fehler der Abfrage selbst
+        try:
+            return self._funk.hotspot_clients() is True  # die Funk-Anbindung faengt und loggt Fehler der Abfrage selbst
+        except Exception as fehler:  # noqa: BLE001 - jeder unerwartete Fehler heisst "kein Geraet" (fail closed), der Takt laeuft weiter
+            log.warning("Abfrage der Hotspot-Stationen gescheitert: %s", type(fehler).__name__)
+            return False
 
     def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
         """Nach dem Start haengt iwd beim Autoconnect mitunter in `connecting`, ohne weiteres Ereignis (Stromschnitt, Boot

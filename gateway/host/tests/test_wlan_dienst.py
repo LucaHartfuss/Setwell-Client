@@ -53,6 +53,7 @@ class FunkAttrappe:
         self.ereignisse = []
         self.clients = False
         self.clients_fehler = None
+        self.clients_abfragen = 0
         self.anstoesse = []  # je Neustart von iwd ein "neustart"
         self.anstoss_fehler = None
         self.heilen_fehler = None
@@ -75,6 +76,7 @@ class FunkAttrappe:
         return self.offen and self.lebt
 
     def hotspot_clients(self):
+        self.clients_abfragen += 1
         if self.clients_fehler is not None:
             raise self.clients_fehler
         return self.clients
@@ -246,10 +248,20 @@ def test_ohne_angemeldetes_geraet_schliesst_das_fenster_nach_der_uhr(welt):
 
 
 def test_die_clients_werden_nur_bei_offenem_hotspot_abgefragt(welt):
-    welt.funk.clients_fehler = AssertionError("keine Abfrage ohne Hotspot")
     welt.dienst.takt()
     welt.weiter(5)
     assert not welt.funk.offen
+    assert welt.funk.clients_abfragen == 0
+
+
+def test_eine_unerwartete_ausnahme_der_abfrage_heisst_kein_geraet(welt):
+    profil_fenster_am_ende(welt)
+    welt.funk.clients = True
+    welt.funk.clients_fehler = RuntimeError("unerwartet")
+    welt.weiter(30)
+    assert welt.funk.clients_abfragen > 0
+    assert not welt.funk.offen  # fail closed: das Fenster endet nach der Uhr, der Takt laeuft weiter
+
 
 def test_start_ohne_netz_wartet_und_oeffnet_dann_den_hotspot(welt):
     welt.dienst.takt()
