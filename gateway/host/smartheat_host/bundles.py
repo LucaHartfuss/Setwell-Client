@@ -11,6 +11,7 @@ Manifest, das Geraet vergleicht `compatible` mit dem seiner system.conf. `art` (
 import contextlib
 import fcntl
 import json
+import logging
 import os
 import re
 import shutil
@@ -18,6 +19,8 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 MANIFEST_FILES = ("docker-compose.yml", "mosquitto.conf")
 MANIFEST_NAME = "manifest.json"
@@ -463,9 +466,14 @@ class ComposeRunner:
         """Startet das Bundle; mit `dienste` nur diese (und was sie voraussetzen), ohne Liste alle Dienste. Vorher entfernt
         `rm -f` (ohne `-s`) die gestoppten Container dieser Dienste, laufende bleiben: `up` legt sie aus dem Image neu an.
         Sonst haelt eine beschaedigte Schicht eines gestoppten Containers (Start bei voller Datenpartition, Labor P5:
-        one-shot `init` ohne `/usr`) jeden weiteren Start auf, auch wenn die Platte wieder frei ist."""
+        one-shot `init` ohne `/usr`) jeden weiteren Start auf, auch wenn die Platte wieder frei ist. Scheitert `rm`, nur
+        eine Warnung: `up` laeuft trotzdem (ein kurz haengender Daemon darf keine gute Version ablehnen oder den Rueckweg
+        aufhalten; ist ein Container wirklich kaputt, scheitert `up` mit eigener Meldung)."""
         with self.sperre():
-            self._compose(version, "rm", "-f", *dienste, timeout=RM_TIMEOUT_SECONDS)
+            try:
+                self._compose(version, "rm", "-f", *dienste, timeout=RM_TIMEOUT_SECONDS)
+            except ComposeError as error:
+                logger.warning("Gestoppte Container vor dem Start nicht entfernt: %s", error)
             self._compose(version, "up", "-d", "--remove-orphans", *dienste, timeout=UP_TIMEOUT_SECONDS)
 
     def restart(self, version: str, dienst: str) -> None:

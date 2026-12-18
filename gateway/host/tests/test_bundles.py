@@ -367,17 +367,22 @@ def test_up_legt_gestoppte_container_vor_dem_start_neu_an(tmp_path):
     assert calls == [(["rm", "-f", "init", "zigbee2mqtt"], 60), (["up", "-d", "--remove-orphans", "init", "zigbee2mqtt"], 300)]
 
 
-def test_up_startet_nicht_wenn_das_entfernen_scheitert(tmp_path):
-    """Scheitert `rm` (Daemon), endet `up` mit ComposeError wie ein gescheiterter Start; systemd wiederholt."""
+def test_up_startet_auch_wenn_das_entfernen_scheitert(tmp_path, caplog):
+    """Scheitert `rm` (Daemon haengt, Frist), laeuft `up` trotzdem, mit einer Warnung: ein Fehler beim Aufraeumen darf
+    beim Bundle-Wechsel keine gute Version ablehnen und den Rueckweg nicht aufhalten (pruefer 18.12.)."""
     calls = []
 
     def run(cmd, **kw):
-        calls.append(cmd[cmd.index("-f") + 2])
-        return _Done(1, "")
+        art = cmd[cmd.index("-f") + 2]
+        calls.append(art)
+        if art == "rm":
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return _Done(0, "")
 
-    with pytest.raises(bundles.ComposeError, match="rm -f"):
+    with caplog.at_level("WARNING", logger="smartheat_host.bundles"):
         bundles.ComposeRunner(tmp_path, run=run).up("0.3.0")
-    assert calls == ["rm"]
+    assert calls == ["rm", "up"]
+    assert "nicht entfernt" in caplog.text
 
 
 def test_compose_runner_restart_nutzt_dieselben_optionen_und_eine_frist_von_120_s(tmp_path):
@@ -577,10 +582,10 @@ def test_compose_calls_have_a_timeout_and_a_timeout_is_a_compose_error(tmp_path)
     runner = bundles.ComposeRunner(tmp_path, run=hanging)
     with pytest.raises(bundles.ComposeError, match="pull"):
         runner.pull("0.3.0")
-    with pytest.raises(bundles.ComposeError, match="rm -f"):
-        runner.up("0.3.0")  # das Entfernen vor dem Start laeuft zuerst ab
+    with pytest.raises(bundles.ComposeError, match="up"):
+        runner.up("0.3.0")  # `rm` laeuft zuerst ab (nur Warnung), dann scheitert `up`
     assert runner.health("0.3.0") == {}
-    assert seen == [(["pull"], 900), (["rm", "-f"], 60), (["ps", "--format", "json"], 60)]
+    assert seen == [(["pull"], 900), (["rm", "-f"], 60), (["up", "-d", "--remove-orphans"], 300), (["ps", "--format", "json"], 60)]
 
 
 def test_a_successful_compose_call_passes_its_timeout_to_run_too(tmp_path):
