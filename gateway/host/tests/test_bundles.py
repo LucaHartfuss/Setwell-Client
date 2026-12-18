@@ -352,7 +352,32 @@ def test_compose_runner_commands(tmp_path):
     runner.up("0.3.0")
     compose = str(tmp_path / "bundles" / "0.3.0" / "docker-compose.yml")
     base = ["docker", "compose", "-p", "smartheat", "--env-file", "/opt/smartheat/gateway.env", "-f", compose]
-    assert calls == [base + ["pull"], base + ["up", "-d", "--remove-orphans"]]
+    assert calls == [base + ["pull"], base + ["rm", "-f"], base + ["up", "-d", "--remove-orphans"]]
+
+
+def test_up_legt_gestoppte_container_vor_dem_start_neu_an(tmp_path):
+    """Labor P5 (18.12.): ein Start bei voller Datenpartition liess die Schicht des gestoppten one-shot-Containers `init`
+    ohne Daten zurueck ('exec python not found'); jedes spaetere `up` scheiterte daran, auch bei wieder freier Platte.
+    Vor jedem `up` entfernt `rm -f` (ohne `-s`: nur gestoppte Container, laufende bleiben) die Container derselben Dienste,
+    `up` legt sie aus dem Image neu an."""
+    calls = []
+    runner = bundles.ComposeRunner(tmp_path, run=lambda cmd, **kw: calls.append((cmd[cmd.index("-f") + 2:], kw["timeout"]))
+                                   or _Done(0, ""))
+    runner.up("0.3.0", ("init", "zigbee2mqtt"))
+    assert calls == [(["rm", "-f", "init", "zigbee2mqtt"], 60), (["up", "-d", "--remove-orphans", "init", "zigbee2mqtt"], 300)]
+
+
+def test_up_startet_nicht_wenn_das_entfernen_scheitert(tmp_path):
+    """Scheitert `rm` (Daemon), endet `up` mit ComposeError wie ein gescheiterter Start; systemd wiederholt."""
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd[cmd.index("-f") + 2])
+        return _Done(1, "")
+
+    with pytest.raises(bundles.ComposeError, match="rm -f"):
+        bundles.ComposeRunner(tmp_path, run=run).up("0.3.0")
+    assert calls == ["rm"]
 
 
 def test_compose_runner_restart_nutzt_dieselben_optionen_und_eine_frist_von_120_s(tmp_path):
@@ -398,7 +423,7 @@ def test_compose_runner_nimmt_die_env_datei_aus_dem_system_nicht_aus_shg_root(tm
     anders = bundles.ComposeRunner(tmp_path, run=lambda cmd, **kw: calls.append(cmd) or _Done(0, ""),
                                    env_datei=tmp_path / "test.env")
     anders.up("0.3.0")
-    assert calls[1][calls[1].index("--env-file") + 1] == str(tmp_path / "test.env")
+    assert calls[2][calls[2].index("--env-file") + 1] == str(tmp_path / "test.env")  # je `up`: rm und up
 
 
 def test_compose_health_reads_both_output_formats(tmp_path):
@@ -552,10 +577,10 @@ def test_compose_calls_have_a_timeout_and_a_timeout_is_a_compose_error(tmp_path)
     runner = bundles.ComposeRunner(tmp_path, run=hanging)
     with pytest.raises(bundles.ComposeError, match="pull"):
         runner.pull("0.3.0")
-    with pytest.raises(bundles.ComposeError, match="up"):
-        runner.up("0.3.0")
+    with pytest.raises(bundles.ComposeError, match="rm -f"):
+        runner.up("0.3.0")  # das Entfernen vor dem Start laeuft zuerst ab
     assert runner.health("0.3.0") == {}
-    assert seen == [(["pull"], 900), (["up", "-d", "--remove-orphans"], 300), (["ps", "--format", "json"], 60)]
+    assert seen == [(["pull"], 900), (["rm", "-f"], 60), (["ps", "--format", "json"], 60)]
 
 
 def test_a_successful_compose_call_passes_its_timeout_to_run_too(tmp_path):
@@ -570,7 +595,7 @@ def test_a_successful_compose_call_passes_its_timeout_to_run_too(tmp_path):
     runner.pull("0.3.0")
     runner.up("0.3.0")
     runner.health("0.3.0")
-    assert seen == [900, 300, 60]
+    assert seen == [900, 60, 300, 60]
 
 
 def test_prune_calls_have_a_timeout_and_a_timeout_stops_the_clean_up_quietly(tmp_path):
