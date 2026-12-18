@@ -71,14 +71,15 @@ def run_telemetry_tick(
     datenfehler: DataFault | None = None, room_target: float | None = None,
     energy: Callable[[dict, dict], dict] | None = None, einheiten: Mapping[str, str] | None = None, *, kreis: int,
     nur_raeume: bool = False, testphase_ohne: bool = False, kaelteschutz: str = KAELTESCHUTZ_AUS,
-    erzeuger_stoerung: str | None = None, soll_art: str | None = None,
+    erzeuger_stoerung: str | None = None, soll_art: str | None = None, kennzeichen: bool = False,
 ) -> None:
     """Liest room_actual selbst (lokaler HA-REST-Aufruf, kein Cloud-Roundtrip). `soll_art` (nur mit Plan, dann ist
     `room_target` das geltende Soll) nennt die Art dieses Solls; ohne Plan fehlt das Feld. `energy` normalisiert die
     Energie-Rohwerte (Tageszaehler, None = unveraendert), `einheiten` ist je Energiekanal die erwartete
     Einheit (ohne Eintrag kein Kanal). `nur_raeume` (Kreis ausser Betrieb) sendet ueber dasselbe Paket nur die
     Raumwerte: keine KPI-, Energie- und Regelfelder und keine Kennzeichen `testphase_ohne`, `kaelteschutz`,
-    `erzeuger_stoerung` (der Kreis ist ausser Betrieb, nichts davon gilt dort). Wirft nie."""
+    `erzeuger_stoerung` (der Kreis ist ausser Betrieb, nichts davon gilt dort). `kennzeichen=True` (Lesebetrieb ohne
+    Abo) haengt an das Raumwert-Paket die Kennzeichen an, damit die Kaelte-Meldung des Servers weiterlaeuft. Wirft nie."""
     if "room_actual" not in manifest.refs:
         return
     try:
@@ -105,7 +106,7 @@ def run_telemetry_tick(
             boost_active=boost_active, failsafe_active=failsafe_active,
             kpi_fields=kpi_fields, datenfehler=datenfehler, regulation_fields=regulation_fields, kreis=kreis,
             testphase_ohne=testphase_ohne, kaelteschutz=kaelteschutz, erzeuger_stoerung=erzeuger_stoerung,
-            mit_kennzeichen=not nur_raeume,
+            mit_kennzeichen=not nur_raeume or kennzeichen,
         )
         if "room_actual" in _AUSFALL_GEWARNT:  # erst nach dem gelungenen Senden
             _AUSFALL_GEWARNT.discard("room_actual")

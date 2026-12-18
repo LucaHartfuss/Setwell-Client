@@ -10,7 +10,7 @@ import pytest
 
 RULES = Path(__file__).resolve().parents[1] / "udev" / "99-smartheat-zigbee.rules"
 TOKEN = re.compile(r'([A-Z_]+(?:\{[^}]*\})?)\s*(==|!=|\+=|=)\s*"((?:[^"\\]|\\.)*)"')
-ADAPTER = re.compile(r"echo (\w+) > ")
+ADAPTER_KEY = "ENV{SMARTHEAT_ZIGBEE_ADAPTER}"
 
 
 def _matches(pattern: str, value: str) -> bool:
@@ -27,9 +27,9 @@ def _adapters(device: dict[str, str]) -> list[str]:
         conditions = [(key, op, value) for key, op, value in tokens if op in ("==", "!=")]
         assert conditions, line
         if all(_matches(value, device.get(key, "")) == (op == "==") for key, op, value in conditions):
-            run = [value for key, op, value in tokens if key == "RUN" and op == "+="]
-            assert len(run) == 1, line
-            found.append(ADAPTER.search(run[0]).group(1))
+            adapter = [value for key, op, value in tokens if key == ADAPTER_KEY and op == "="]
+            assert len(adapter) == 1, line
+            found.append(adapter[0])
     return found
 
 
@@ -46,6 +46,23 @@ def _stick(vendor: str, product_id: str, product: str) -> dict[str, str]:
 ], ids=["dongle-p", "dongle-e-cp210x", "dongle-e-ch9102", "dongle-plus-mg24"])
 def test_known_stick_gets_exactly_one_adapter(device, adapter):
     assert _adapters(device) == [adapter]
+
+
+def _regelzeilen() -> list[str]:
+    return [z for z in RULES.read_text().splitlines() if z.strip() and not z.lstrip().startswith("#")]
+
+
+def test_jede_regel_stoesst_den_nachstart_per_systemd_an_und_schreibt_keine_datei():
+    """Beim Kaltstart laeuft Coldplug vor dem Einhaengen von /var/lib/smartheat: ein RUN+= haette dort nichts zu schreiben.
+    Die Regel setzt nur die Eigenschaft; smartheat-zigbee.service (firstboot zigbee) liest sie und schreibt die Datei."""
+    zeilen = _regelzeilen()
+    assert len(zeilen) == 3
+    for zeile in zeilen:
+        tokens = [(key, op, value) for key, op, value in TOKEN.findall(zeile)]
+        assert ("TAG", "+=", "systemd") in tokens, zeile
+        assert ("ENV{SYSTEMD_WANTS}", "+=", "smartheat-zigbee.service") in tokens, zeile
+        assert not [key for key, op, value in tokens if key == "RUN"], zeile
+    assert "RUN" not in "\n".join(zeilen) and "@ROOT@" not in RULES.read_text()
 
 
 @pytest.mark.parametrize("device", [

@@ -33,6 +33,7 @@ def good_features(*, slope_step=0.1, with_normal=True, with_curve_command=True, 
         features.append(feature(f"heating.circuits.{n}.operating.programs.active",
                                 {"value": {"type": "string", "value": "normal"}}))
         features.append(feature(f"heating.circuits.{n}.sensors.temperature.supply", {"value": number(35)}))
+        features.append(feature(f"heating.circuits.{n}", {"active": {"type": "boolean", "value": True}}))
     if outside:
         features.append(feature("heating.sensors.temperature.outside", {"value": number(5)}))
     if burner:
@@ -142,10 +143,47 @@ def test_hebelstand_is_none_when_a_lever_is_missing():
     assert caps.hebelstand(caps.by_name(good_features(with_curve_command=False)), 0) is None
 
 
-GARBAGE = [None, 5, "x", [], {"feature": 3}, {"feature": "heating.circuits.0.heating.curve", "properties": "x", "commands": []},
+GARBAGE = [None, 5, "x", [], {"feature": 3}, {"feature": "heating.circuits.0", "properties": {"active": {"value": True}}},
+           {"feature": "heating.circuits.0.heating.curve", "properties": "x", "commands": []},
            {"feature": "heating.circuits.0.heating.curve", "properties": {"slope": 5, "shift": None}, "commands": {"setCurve": 7}},
            {"feature": "heating.circuits.0.operating.programs.normal", "properties": {"temperature": {"value": "warm"}},
             "commands": {"setTemperature": {"isExecutable": True, "params": {"targetTemperature": {"constraints": []}}}}}]
+
+
+def basis(n, active):
+    return feature(f"heating.circuits.{n}", {"active": {"type": "boolean", "value": active}})
+
+
+def test_only_circuits_with_an_active_base_feature_are_counted():
+    """ViCare liefert auch fuer nicht verbaute Kreise Features samt Heizkurve: gezaehlt wird nur der Kreis, dessen
+    Basis-Feature `active` mit genau dem Wert true traegt."""
+    phantom = [feature("heating.circuits.1.heating.curve", {"shift": number(0), "slope": number(1.4)}),
+               feature("heating.circuits.2.heating.curve"), feature("heating.circuits.3.heating.curve")]
+    index = caps.by_name([basis(0, True), feature("heating.circuits.0.heating.curve"), *phantom,
+                          basis(2, False), feature("heating.circuits.3", {"active": {"value": "true"}})])
+    assert caps.circuit_numbers(index) == [0]
+    assert caps.circuit_numbers(caps.by_name([basis(0, True), basis(1, True)])) == [0, 1]
+    assert caps.circuit_numbers(caps.by_name(phantom)) == []
+
+
+@pytest.mark.parametrize("ist_aktiviert", [True, False])
+def test_the_is_enabled_flag_is_ignored_for_the_circuit_count(ist_aktiviert):
+    """Wie auf dem Server zaehlt allein `active`; `isEnabled` des Basis-Features aendert nichts."""
+    basis_feature = {**basis(0, True), "isEnabled": ist_aktiviert}
+    assert caps.circuit_numbers(caps.by_name([basis_feature])) == [0]
+    nicht_aktiv = {**basis(1, False), "isEnabled": True}
+    assert caps.circuit_numbers(caps.by_name([nicht_aktiv])) == []
+
+
+@pytest.mark.parametrize("wert", ["true", 1, None, {}, [True]])
+def test_a_non_boolean_active_value_does_not_count(wert):
+    assert caps.circuit_numbers(caps.by_name([feature("heating.circuits.0", {"active": {"value": wert}})])) == []
+
+
+@pytest.mark.parametrize("name", ["heating.circuits.", "heating.circuits.1234", "heating.circuits.١",
+                                  "heating.circuits.1.x", "heating.circuits.1\n"])
+def test_only_a_plain_base_feature_name_with_at_most_three_ascii_digits_counts(name):
+    assert caps.circuit_numbers(caps.by_name([feature(name, {"active": {"value": True}})])) == []
 
 
 def test_garbage_features_do_not_raise_in_gekuerzt_and_hebelstand():

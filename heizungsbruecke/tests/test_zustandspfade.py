@@ -77,3 +77,13 @@ def test_die_wiederherstellungspunkte_sind_die_backups_der_kreisordner(tmp_path)
 def test_ohne_runtime_ordner_gibt_es_nichts_zu_loeschen(tmp_path):
     assert zustandspfade.ohne_wiederherstellungspunkt(tmp_path / "fehlt") == []
     assert zustandspfade.wiederherstellungspunkte(tmp_path / "fehlt") == []
+
+
+def test_migrationssicherungen_sind_die_pre_dateien_ohne_die_der_rastung(tmp_path):
+    for name in ("konfiguration.json.pre-0.0.2", "backup.json.pre-x", "konfiguration.json", "options.json",
+                 "sicherheitssatz.json", "sicherheitssatz.json.pre-0.0.2", "sicherheitssatz.json.pre-x.bak"):
+        (tmp_path / name).write_text("{}")
+    (tmp_path / "ordner.pre-1").mkdir()
+    assert [p.name for p in zustandspfade.migrationssicherungen(tmp_path)] == [
+        "backup.json.pre-x", "konfiguration.json.pre-0.0.2"]
+    assert zustandspfade.migrationssicherungen(tmp_path / "fehlt") == []

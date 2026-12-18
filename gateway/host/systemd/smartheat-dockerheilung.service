@@ -1,0 +1,22 @@
+[Unit]
+Description=SmartHeat-Gateway: beschaedigten Docker-Speicher beiseite schieben und Docker neu starten (nur wenn docker.service scheitert)
+# Nur ueber OnFailure=, nie beim Boot: kein [Install]. Zwei Ausloeser: docker.service scheitert, oder smartheat-firstboot
+# endet mit Exit 76 (Lade-Merker eines vorigen Boots). Je Start hoechstens ein Versuch (host/heilung), hoechstens zwei ohne
+# gesunden Start dazwischen (host/speicherheilungen), nur wenn alle Images des laufenden Bundles aus den Archiven der
+# Werkseinstellung wiederkommen. Ein offener Updater-Auftrag haelt nur den Weg ueber Exit 76 an (docker.service gesund);
+# scheitert docker.service, heilt die Unit trotz Auftrag, denn der Updater braucht Docker.
+RequiresMountsFor=@ROOT@ /persistent
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/smartheat/host
+EnvironmentFile=/opt/smartheat/gateway.env
+ExecStart=/usr/bin/python3 -m smartheat_host.firstboot heilen
+# Verschieben und Neustart von Docker dauern; das Laden der Archive danach macht smartheat-firstboot
+TimeoutStartSec=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# /persistent: der Datentraeger, auf dem die Speicher als Bind-Mounts liegen (rename ueber Mountpunkte scheitert)
+ReadWritePaths=/persistent /var/lib/docker /var/lib/containerd @ROOT@ /run

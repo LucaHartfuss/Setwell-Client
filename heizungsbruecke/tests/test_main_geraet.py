@@ -570,9 +570,9 @@ def test_cleanup_after_removal_deletes_the_plant_state_and_helpers(geraet_env):
     assert not config.DERIVED_SENSORS_PATH.exists() and not config.AUFRAEUMEN_PATH.exists()
 
 
-def test_cleanup_deletes_the_unmigrated_old_backup_but_keeps_the_pre_copies(geraet_env):
+def test_cleanup_deletes_the_unmigrated_old_backup_and_the_pre_copies(geraet_env):
     """Die Sicherung im Format vor der Kreisordnung bindet an die alte Anlage: bliebe sie liegen, stoppte sie den Start
-    der naechsten Anlage. Die Sicherungen `*.pre-<Release>` der Migration loescht das Aufraeumen nicht."""
+    der naechsten Anlage. Die Sicherungen `*.pre-<Release>` der Migration loescht das Aufraeumen ebenfalls."""
     _entfernt_vorbereiten()
     alt = config.ALTER_BACKUP_PATH
     alt.write_text(json.dumps({"plant_id": "alt"}))
@@ -580,7 +580,7 @@ def test_cleanup_deletes_the_unmigrated_old_backup_but_keeps_the_pre_copies(gera
     pre.write_text("{}")
     main_module.aufraeumen(DeletingHa())
     assert _anlage_geloescht() and not alt.exists() and not config.AUFRAEUMEN_PATH.exists()
-    assert pre.exists()
+    assert not pre.exists()
 
 
 def test_an_old_backup_that_cannot_be_deleted_keeps_the_marker(geraet_env, monkeypatch):
@@ -764,6 +764,39 @@ def test_cleanup_after_the_reset_deletes_everything(geraet_env):
     main_module.aufraeumen(ha)
     assert sorted(ha.deleted) == [("sensor.smartheat_aussen", "alt"), ("sensor.smartheat_raum", "alt")]
     assert _anlage_geloescht() and not config.AUFRAEUMEN_PATH.exists()
+
+
+def test_cleanup_deletes_the_migration_backups_but_keeps_the_lock_and_its_backup(geraet_env):
+    """Die Sicherungen `*.pre-<Release>` der Migrationen (alte Orte in /data, device/, Kreisordner) gehoeren zur alten
+    Anlage und fallen mit; die Rastung und ihre Sicherung bleiben wie die Rastung selbst."""
+    _entfernt_vorbereiten()
+    device_dir = config.RASTUNG_PATH.parent
+    device_dir.mkdir(parents=True)
+    weg = [config.ALTER_BACKUP_PATH.with_name(f"{name}.pre-0.0.2")
+           for name in ("backup.json", "failsafe_state.json", "entitlement_state.json")]
+    weg += [device_dir / "konfiguration.json.pre-0.0.2", config.kreis_dir(1) / "backup.json.pre-0.0.2",
+            config.RUNTIME_DIR / "room_target.json.pre-0.0.2"]
+    bleibt = [config.RASTUNG_PATH, device_dir / "sicherheitssatz.json.pre-0.0.2", device_dir / "konfiguration.json"]
+    for path in weg + bleibt:
+        path.write_text("{}")
+    aufraeumen_markierung.markieren(config.AUFRAEUMEN_PATH, ALTE)
+    assert aufraeumen_markierung.zurueckgesetzt(config.AUFRAEUMEN_PATH, "alt")
+    main_module.aufraeumen(DeletingHa())
+    assert not any(path.exists() for path in weg)
+    assert all(path.exists() for path in bleibt)
+    assert _anlage_geloescht() and not config.AUFRAEUMEN_PATH.exists()
+
+
+def test_a_migration_backup_that_cannot_be_deleted_keeps_the_marker_and_the_backup(geraet_env, monkeypatch):
+    """Scheitert das Loeschen einer Sicherung der Migration, bleiben die Markierung und backup.json (zuletzt) stehen."""
+    _entfernt_vorbereiten()
+    device_dir = config.RASTUNG_PATH.parent
+    device_dir.mkdir(parents=True)
+    sicherung = device_dir / "konfiguration.json.pre-0.0.2"
+    sicherung.write_text("{}")
+    _unlink_scheitert_fuer(monkeypatch, sicherung, errno.EIO)
+    main_module.aufraeumen(DeletingHa())
+    assert sicherung.exists() and config.AUFRAEUMEN_PATH.exists() and config.backup_path(1).exists()
 
 
 def test_a_new_setup_before_the_reset_discards_the_marker_and_keeps_the_state(geraet_env):

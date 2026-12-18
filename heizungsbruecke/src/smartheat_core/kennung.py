@@ -13,10 +13,12 @@ TEXT_MAX = 200
 # Plattform der HA-Integration -> Hersteller
 HERSTELLER_DER_PLATTFORM = {"mypyllant": "vaillant", "mqtt": "vaillant", "vicare": "viessmann", "weishaupt_modbus": "weishaupt"}
 
-# Gateway-Treiber -> (Hersteller, Parameter, die die Anlage benennen; der Heizkreis kommt aus `heizkreis`)
+# Gateway-Treiber -> (Hersteller, Parameter, die die Anlage benennen, fester Anlagenteil statt der Parameter oder None;
+# der Heizkreis kommt aus `heizkreis`)
 TREIBER = {
-    "vicare_cloud": ("viessmann", ("installation_id", "gateway_serial", "device_id")),
-    "simulation": ("simulation", ("lever_set",)),
+    "vicare_cloud": ("viessmann", ("installation_id", "gateway_serial", "device_id"), None),
+    "simulation": ("simulation", ("lever_set",), None),
+    "weishaupt_modbus": ("weishaupt", (), "waermepumpe"),
 }
 
 
@@ -49,14 +51,16 @@ def aus_ha_kreis(plattform, anlage, nummer) -> str:
 
 
 def aus_treiber(treiber_id, parameter) -> str:
-    """Kennung eines Gateway-Kreises: Hersteller aus dem Treiber, Anlage aus seinen Anlagenparametern, Nummer aus
-    `heizkreis`."""
+    """Kennung eines Gateway-Kreises: Hersteller aus dem Treiber, Anlage aus seinem festen Anlagenteil, sonst aus
+    seinen Anlagenparametern, Nummer aus `heizkreis`."""
     eintrag = TREIBER.get(treiber_id) if isinstance(treiber_id, str) else None
     if eintrag is None:
         raise KennungFehler("unbekannter Treiber")
     if not isinstance(parameter, dict):
         raise KennungFehler("Parameter fehlen")
-    hersteller, namen = eintrag
+    hersteller, namen, konstante = eintrag
+    if konstante is not None:
+        return _text(hersteller, konstante, parameter.get("heizkreis"))
     teile = []
     for name in namen:
         wert = parameter.get(name)

@@ -213,7 +213,7 @@ def test_scheitert_das_speichern_des_endes_wird_es_im_takt_des_ruhezustands_wied
     echte = entitlement.mark_beendet
     versuche = []
 
-    def scheitert(pfad):
+    def scheitert(pfad, **_):
         versuche.append(pfad)
         raise OSError("Datentraeger voll")
 

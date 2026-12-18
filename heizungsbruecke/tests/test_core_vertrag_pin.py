@@ -64,7 +64,7 @@ _VERTRAG_GEPINNT_ABO_LAUFZEIT =(wire.ABO, tuple(dokument_config.ABO))  # Schlues
 PINS = {name: wert for name, wert in sorted(globals().items()) if name.startswith("_VERTRAG_GEPINNT_")}
 
 
-@pytest.mark.parametrize("name", PINS)
+@pytest.mark.parametrize("name", list(PINS))
 def test_die_kopie_im_kern_gleicht_dem_vertrag(name):
     vertrag, kopie = PINS[name]
     assert kopie == (frozenset(vertrag) if isinstance(kopie, frozenset) else vertrag), name

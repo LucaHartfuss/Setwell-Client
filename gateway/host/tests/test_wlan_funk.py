@@ -1,5 +1,6 @@
 """Funk-Anbindung des WLAN-Dienstes: Hotspot (hostapd, DHCP und DNS ueber dnsmasq), Heim-WLAN (iwd mit gespeicherter
 Passphrase), Scan. Alle Prozessaufrufe laufen ueber einen Laeufer; hier eine Attrappe, alle Dateien in tmp_path."""
+import json
 import logging
 import os
 import stat
@@ -9,7 +10,7 @@ import time
 import pytest
 from smartheat_core import dateien
 
-from smartheat_host import wlan
+from smartheat_host import diag, wlan
 from smartheat_host.wlan_funk import (
     NFT_HOTSPOT_DATEI,
     STATION_ABFRAGE_FRIST_S,
@@ -20,6 +21,7 @@ from smartheat_host.wlan_funk import (
     dhcp_ereignis,
     profil_dateiname,
 )
+from smartheat_host.wlan_uebergabe import Uebergabe
 
 SSID = "Heimnetz Mueller"
 PASSWORT = "geheimes-passwort-123"
@@ -699,10 +701,128 @@ def test_verbinden_misserfolg_laesst_kein_profil_zurueck_auch_nicht_ohne_autocon
     assert not profil(pfade).exists()
 
 
+def test_profile_loeschen_entfernt_alle_profile_und_die_sicherung(funk, pfade):
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    (ordner / ".sicherung.neu").mkdir()  # Rest einer unterbrochenen Sicherung
+    (ordner / "Heim.psk").write_text("[Security]\nPassphrase=heimheim\n")
+    (ordner / "Offen.open").write_text("")
+    funk.profile_loeschen()
+    assert sorted(p.name for p in ordner.iterdir()) == []
+
+
+def test_loeschen_am_geraet_laesst_im_iwd_ordner_nichts_zurueck(funk, pfade):
+    """Der Rueckgabe- und Ruecksetzweg am Geraet (Hotspot, Anfrage `loeschen`): keine Profilart, keine Sicherung und kein
+    Rest einer unterbrochenen Sicherung bleibt im iwd-Ordner, auch nicht als Punktdatei."""
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    (ordner / ".sicherung.neu").mkdir()
+    (ordner / ".sicherung.neu" / "Alt2.psk").write_text("[Security]\nPassphrase=alt2alt2\n")
+    for name in ("Heim.psk", "Offen.open", "Firma.8021x"):
+        (ordner / name).write_text("[Security]\nPassphrase=heimheim\n")
+    uebergabe = Uebergabe(funk)
+    uebergabe.hotspot_ist_quelle(lambda: True)
+    uebergabe.entscheidung_melden(wlan.Entscheidung(wlan.FUNK_HOTSPOT, "Grund"))
+    antwort = json.loads(uebergabe.bearbeiten(json.dumps({"art": "loeschen", "absender": "10.213.47.20"}).encode()))
+    assert antwort["ok"] is True
+    assert list(ordner.rglob("*")) == []
+
+
+def test_profile_loeschen_ohne_ordner_ist_kein_fehler(funk, pfade):
+    assert not pfade["iwd_ordner"].exists()
+    funk.profile_loeschen()
+
+
+def test_nach_dem_loeschen_spielt_der_start_keine_alten_profile_zurueck(funk, pfade):
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    funk.profile_loeschen()
+    funk.profile_zurueckspielen()
+    assert list(ordner.iterdir()) == []
+
+
 def test_profil_ersetzen_legt_das_profil_ohne_autoconnect_false_ab(funk, pfade):
     funk.verbinden(SSID, PASSWORT)
     funk.profil_ersetzen(SSID, PASSWORT)
     assert profil(pfade).read_text() == f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
+
+
+# --- Start nach Stromschnitt: Selbstheilung und aktiver Anstoss ---
+
+PROFIL_OHNE = f"[Security]\nPassphrase={PASSWORT}\n{SENDHOSTNAME}"
+KANDIDAT_PROFIL = PROFIL_OHNE + KANDIDAT_EINSTELLUNG
+
+
+def test_profile_heilen_schreibt_autoconnect_false_ohne_sicherung_neu_und_loggt_ohne_inhalt(funk, pfade, caplog):
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_text(KANDIDAT_PROFIL)
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert modus(profil(pfade)) == 0o600
+    assert "AutoConnect=false" in caplog.text
+    assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
+
+
+def test_profile_heilen_laesst_ein_profil_ohne_die_zeile_unberuehrt(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_text(PROFIL_OHNE)
+    vorher = os.stat(profil(pfade)).st_mtime_ns
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert os.stat(profil(pfade)).st_mtime_ns == vorher
+
+
+def test_profile_heilen_tut_mit_sicherung_nichts(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    sicherung(pfade).mkdir()
+    profil(pfade).write_text(KANDIDAT_PROFIL)  # ein Versuch laeuft: der Kandidat steht mit Absicht unter AutoConnect=false
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == KANDIDAT_PROFIL
+
+
+def test_profile_heilen_ohne_iwd_ordner_tut_nichts(funk):
+    funk.profile_heilen()
+
+
+def test_profile_heilen_behaelt_andere_einstellungen_und_heilt_hex_dateinamen(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    hexname = pfade["iwd_ordner"] / profil_dateiname("Café Netz")
+    hexname.write_text("[Security]\nPassphrase=x\n\n[Settings]\nAutoConnect = false\nAlwaysRandomizeAddress=true\n")
+    funk.profile_heilen()
+    assert hexname.read_text() == "[Security]\nPassphrase=x\n\n[Settings]\nAlwaysRandomizeAddress=true\n"
+
+
+def test_profile_heilen_heilt_auch_eine_datei_mit_crlf_zeilenenden(funk, pfade):
+    pfade["iwd_ordner"].mkdir(parents=True)
+    profil(pfade).write_bytes(KANDIDAT_PROFIL.replace("\n", "\r\n").encode())
+    funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+
+
+def test_profile_heilen_mit_unlesbarer_datei_wirft_oserror_und_heilt_die_uebrigen(funk, pfade, caplog):
+    caplog.set_level(logging.INFO)
+    pfade["iwd_ordner"].mkdir(parents=True)
+    (pfade["iwd_ordner"] / "Aaa.psk").mkdir()  # nicht lesbar als Datei (auch unter root)
+    profil(pfade).write_text(KANDIDAT_PROFIL)
+    with pytest.raises(OSError, match="Profile nicht geheilt"):
+        funk.profile_heilen()
+    assert profil(pfade).read_text() == PROFIL_OHNE
+    assert not any(geheim in caplog.text for geheim in (*GEHEIM, SSID))
+
+
+def test_iwd_neustarten_ruft_systemctl_restart(funk, laeufer):
+    funk.iwd_neustarten()
+    assert laeufer.aufrufe == [["systemctl", "restart", "iwd"]]
+
+
+def test_iwd_neustarten_wirft_oserror_mit_festem_text(funk, laeufer):
+    laeufer.antwort_setzen("systemctl", "restart", "iwd", rc=1)
+    with pytest.raises(OSError, match="systemctl"):
+        funk.iwd_neustarten()
 
 
 def test_verbinden_misserfolg_stellt_das_altprofil_her(funk, laeufer, pfade):
@@ -1235,6 +1355,63 @@ def test_scan_im_station_zustand_nutzt_iwctl_und_entfernt_ansi(funk, laeufer):
     assert ["iwctl", "station", "wlan0", "scan"] in laeufer.aufrufe
 
 
+IW_DUMP_ABFRAGE = ("iw", "dev", "wlan0", "scan", "dump")
+
+
+def test_scan_im_station_zustand_ignoriert_veraltete_namen_des_iw_cache(funk, laeufer):
+    # Nach einem Hotspot-Scan haelt der Kernel-Cache Netze, die iwd nicht kennt: die Menge bestimmt iwd allein.
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Eins        psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: Eins\n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID: Veraltet\n")
+    assert funk.scan() == ["Eins"]
+    assert ["iwctl", "station", "wlan0", "scan"] in laeufer.aufrufe
+
+
+@pytest.mark.parametrize("iw_name", ["X\\x20", "X "])
+def test_scan_im_station_zustand_stellt_randleerzeichen_aus_dem_iw_cache_wieder_her(funk, laeufer, iw_name):
+    # `iw` schreibt ein Leerzeichen am Rand des Namens als Escape `\x20`.
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks",
+                           ausgabe="    X           psk    ****\n    Y           psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe=f"BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: {iw_name}\n")
+    assert funk.scan() == ["X ", "Y"]  # Reihenfolge und Menge bleiben die von iwctl
+
+
+def test_scan_im_station_zustand_stellt_fuehrende_randleerzeichen_wieder_her(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Rand        psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: \\x20Rand\n")
+    assert funk.scan() == [" Rand"]
+
+
+def test_scan_im_station_zustand_laesst_einen_mehrdeutigen_namen_unveraendert(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    X           psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: X\n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID: X\\x20\n")
+    assert funk.scan() == ["X"]
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: X\\x20\n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID: \\x20X\n")
+    assert funk.scan() == ["X"]
+
+
+def test_scan_im_station_zustand_belaesst_die_iwctl_liste_bei_iw_fehler(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, rc=240, ausgabe="command failed")
+    assert funk.scan() == ["Nur iwctl"]
+
+
+def test_scan_im_station_zustand_belaesst_die_iwctl_liste_bei_iw_ausnahme(funk, laeufer):
+    def kaputt(argv):
+        raise OSError("iw fehlt")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antworten[IW_DUMP_ABFRAGE] = kaputt
+    assert funk.scan() == ["Nur iwctl"]
+
+
+def test_scan_im_station_zustand_belaesst_die_iwctl_liste_bei_leerem_iw_cache(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="")
+    assert funk.scan() == ["Nur iwctl"]
+
+
 def test_scan_im_station_zustand_ohne_antwort_wirft_oserror(funk, laeufer):
     laeufer.ausnahme = TimeoutError("iwctl")
     with pytest.raises(OSError):
@@ -1338,3 +1515,94 @@ def test_ohne_merker_und_ohne_altlast_kein_reload(funk, verlauf, laeufer, pfade)
     assert funk.hotspot_schliessen_still() is True
     assert RELOAD not in verlauf
     assert not (pfade["arbeitsordner"] / MERKER).exists()
+
+
+# --- Diagnosezaehler ---
+
+@pytest.fixture
+def zaehler():
+    return diag.WlanZaehler()
+
+
+@pytest.fixture
+def zfunk(laeufer, pfade, zaehler):
+    zeit = Zeit()
+    return FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, zaehler=zaehler, **pfade)
+
+
+def test_zaehler_erfolg_zaehlt_nur_den_versuch(zfunk, zaehler):
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zfunk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG
+    assert zaehler.als_dict() == {"wlan_versuche": 1, "wlan_fehlschlaege": 0, "wlan_anstoesse": 0, "hotspot_oeffnungen": 0}
+
+
+def test_zaehler_ungueltige_werte_zaehlen_keinen_versuch(zfunk, zaehler):
+    with pytest.raises(ValueError):
+        zfunk.verbinden("", PASSWORT)
+    assert zaehler.als_dict()["wlan_versuche"] == 0
+
+
+def test_zaehler_passwort_falsch(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Operation failed\n")
+    zfunk.verbinden(SSID, PASSWORT)
+    daten = zaehler.als_dict()
+    assert (daten["wlan_versuche"], daten["wlan_fehlschlaege"], daten["wlan_grund"]) == (1, 1, "passwort_falsch")
+
+
+def test_zaehler_netz_nicht_gefunden(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Not found\n")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zaehler.als_dict()["wlan_grund"] == "netz_fehlt"
+    assert zaehler.als_dict()["wlan_fehlschlaege"] == 1
+
+
+def test_zaehler_verbunden_aber_ohne_adresse_ist_der_untergrund_keine_adresse(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zfunk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT  # die Entscheidung bleibt bei netz_fehlt
+    assert zaehler.als_dict()["wlan_grund"] == "keine_adresse"
+    assert zaehler.als_dict()["wlan_fehlschlaege"] == 1
+
+
+def test_zaehler_gesamtfrist_waehrend_der_adresssuche_behaelt_den_untergrund_keine_adresse(laeufer, pfade, zaehler):
+    zeit = Zeit()
+    antwort = laeufer.ausfuehren
+
+    def langsam(argv, frist_s):
+        if argv[3:4] == ["connect"]:
+            zeit.jetzt += wlan.VERBINDUNG_MAX_S  # verbunden, aber die Gesamtfrist ist beim ersten Adressbefehl abgelaufen
+        return antwort(argv, frist_s)
+
+    laeufer.ausfuehren = langsam
+    funk = FunkAnbindung(laeufer, uhr=zeit, schlafen=zeit.schlafen, zaehler=zaehler, **pfade)
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_NETZ_FEHLT
+    assert zaehler.als_dict()["wlan_grund"] == "keine_adresse"
+
+
+def test_zaehler_der_untergrund_haengt_nicht_am_naechsten_versuch(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="")
+    zfunk.verbinden(SSID, PASSWORT)
+    laeufer.antwort_setzen("ip", "-4", "-o", "addr", "show", "dev", "wlan0", ausgabe="3: wlan0 inet 192.168.2.31/24 brd x\n")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="Not found\n")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zaehler.als_dict()["wlan_grund"] == "netz_fehlt"
+
+
+def test_zaehler_netz_nicht_im_scan_ist_netz_fehlt(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen(*GET_NETWORKS_ABFRAGE, ausgabe="")
+    zfunk.verbinden(SSID, PASSWORT)
+    assert zaehler.als_dict()["wlan_grund"] == "netz_fehlt"
+
+
+def test_zaehler_ausnahme_in_verbinden_ist_funk_fehler(zfunk, laeufer, zaehler):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "connect", SSID, rc=1, ausgabe="was ganz anderes\n")
+    with pytest.raises(OSError):
+        zfunk.verbinden(SSID, PASSWORT)
+    daten = zaehler.als_dict()
+    assert (daten["wlan_versuche"], daten["wlan_fehlschlaege"], daten["wlan_grund"]) == (1, 1, "funk_fehler")
+
+
+def test_zaehler_ohne_zaehler_arbeitet_die_anbindung_wie_zuvor(funk):
+    funk.verbinden(SSID, PASSWORT)
+    assert funk.ergebnis_abholen() == wlan.VERSUCH_ERFOLG

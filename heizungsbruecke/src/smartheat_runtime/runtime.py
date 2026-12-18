@@ -59,6 +59,11 @@ class Runtime:
     status: StatusReporter | None = None
     # Ruhezustand im Betrieb (Fristende): alle Handler ausser dem Lebenszeichen laufen leer.
     idle: bool = False
+    # Lesebetrieb ohne Abo: der Host hat ihn fuer diesen Kreis zugelassen (Schreibsperre, gehuellter Treiber), Wert aus
+    # Host.lesebetrieb_moeglich beim Start; und das Abo-Ende ist abgewickelt, der Kreis liest und meldet weiter, schreibt
+    # nie (abo.lesebetrieb_beginnen). Beides nicht persistiert: der Neustart entscheidet neu.
+    lesebetrieb_moeglich: bool = False
+    lesebetrieb: bool = False
     # Durchsetzung (enforce.py): der mit dem laufenden Tick als KPI gesendete, schon
     # zurueckgesetzte Eingriff (wird nach der Serverantwort geloescht).
     manual_override_sent: dict | None = None

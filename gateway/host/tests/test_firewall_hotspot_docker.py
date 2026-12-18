@@ -22,11 +22,11 @@ _INSTALL_TEST = (REPO / "tests" / "test_gateway_install.sh").read_text()
 # Loeschen (alles wie zuvor) und der Rest des Geraets.
 PRUEFUNGEN = [
     "kontrolle_tcp22_ohne_hotspot_tabelle_offen", "kontrolle_haus_ohne_tabelle_erreichbar",
-    "kontrolle_tcp80_ohne_hotspot_tabelle", "tabelle_zweimal_ladbar",
+    "tcp80_ohne_hotspot_tabelle_zu", "tabelle_zweimal_ladbar",
     "tcp80_antwortet", "quelladresse_des_handys", "udp67_kommt_an", "udp67_anderer_quellport_nicht", "udp53_kommt_an", "udp53_anderer_quellport_kommt_an",
     "tcp22_nicht", "mqtt_nicht", "container_direkt_nicht", "haus_nicht", "tcp8080_an_hotspot_adresse_nicht",
-    "haus_tcp22_bleibt_offen", "haus_tcp80_bleibt_offen", "tabelle_loeschbar", "nach_loeschen_tcp22_wie_zuvor",
-    "nach_loeschen_haus_wie_zuvor",
+    "haus_tcp22_bleibt_offen", "haus_tcp80_nicht", "tabelle_loeschbar", "nach_loeschen_tcp22_wie_zuvor",
+    "nach_loeschen_haus_wie_zuvor", "nach_loeschen_tcp80_zu",
     # IPv6 am Hotspot (Auflage Planung 2026-11-28): ohne Tabelle offen, mit Tabelle verworfen, danach wie zuvor;
     # dazu der Bus-Container direkt (Weiterleitung in ein Docker-Netz)
     "kontrolle_ipv6_tcp22_ohne_tabelle_offen", "ipv6_tcp22_nicht", "bus_direkt_nicht", "nach_loeschen_ipv6_wie_zuvor",

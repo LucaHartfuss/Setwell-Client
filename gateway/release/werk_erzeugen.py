@@ -31,10 +31,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "heizungsbruecke" /
 from smartheat_core import dateien  # noqa: E402
 from smartheat_host import werk  # noqa: E402
 
-PASSWORT_MIN = 12  # Zeichen; das Etikett-Passwort soll mindestens 60 Bit Zufall haben (12 Zeichen aus a-zA-Z0-9 = 71 Bit)
+PASSWORT_MIN = 12  # Zeichen (Handweg-Gegenprobe); das Etikett-Passwort hat mindestens 60 Bit Zufall (S-13)
 PASSWORT_MAX = 63  # laengste WPA2-Passphrase
-PASSWORT_ZEICHEN = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"  # ohne leicht verwechselbare Zeichen
-PASSWORT_LAENGE = 12  # rund 69 Bit Zufall
+# Nur Kleinbuchstaben ohne l und o und die Ziffern 2-9: am Handy ohne Umschalttaste und ohne Verwechsler abzutippen
+# (Einbau client3, 2026-12-06); 32 Zeichen = 5 Bit je Zeichen.
+PASSWORT_ZEICHEN = "abcdefghijkmnpqrstuvwxyz23456789"
+PASSWORT_LAENGE = 13  # 65 Bit Zufall, auch als WPA2-Schluessel ueber 60 Bit
 HARDWARE_STANDARD = "Raspberry Pi 5"
 SCRYPT_MAXMEM = 268435456  # 256 MiB; n=131072, r=8 braucht rund 128 MiB
 SALZ_BYTES = 16

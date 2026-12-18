@@ -237,6 +237,19 @@ def test_ein_hebelsatz_am_eigenen_weg_wird_angenommen():
     assert _geprueft(neu, None, host=cc.HOST_HA) is None
 
 
+@pytest.mark.parametrize("hebelsatz", ["weishaupt_wwp_basis"])
+def test_der_weishaupt_treiber_am_gateway_hat_seinen_weg(hebelsatz):
+    """Der Treiber weishaupt_modbus gehoert zum Weg weishaupt_modbus (wire.WEG_DES_TREIBERS); ohne die Zuordnung lehnte
+    das Gateway jede Weishaupt-Konfiguration mit weg_unbekannt ab (E2E client2_durchstich, 13.12.). Nur der Hebelsatz des
+    Treibers: weishaupt_wwp nimmt config_check heute auch an (Treiberpruefung sieht den Hebelsatz nicht), der Start scheitert
+    dann an der Rastung; Sperre dagegen offen (Restpunkt, Regel 4)."""
+    neu = gateway_konfiguration(hebelsatz=hebelsatz, bindungsparameter=parameter(hebelsatz), verteilsystem="Fussbodenheizung",
+                                weg="weishaupt_modbus")
+    neu["kreise"][0]["bindung"] = {"treiber": {"id": "weishaupt_modbus", "parameter": {
+        "adresse": "10.231.77.2", "heizkreis": 0, "poll_seconds": 30.0}}, "thermostat": None}
+    assert _geprueft(neu, None) is None
+
+
 def test_ein_ha_hebelsatz_ohne_zeile_am_weg_der_plattform_wird_abgelehnt():
     neu = ha_konfiguration()  # vaillant_vrc720
     neu["kreise"][0]["bindung"]["kreis"]["plattform"] = "vicare"

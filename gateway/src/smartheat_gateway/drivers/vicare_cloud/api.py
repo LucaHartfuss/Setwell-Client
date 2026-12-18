@@ -61,14 +61,18 @@ class ViCareApi:
     def _url(self, path: str) -> str:
         return (self._base or oauth.api_base()) + PATH + path
 
-    def _request(self, method: str, path: str, body: dict | None = None) -> dict:
+    def _request(self, method: str, path: str, body: dict | None = None, *, bearer: str | None = None) -> dict:
+        """Mit `bearer` geht genau dieser Zugangstoken raus (kein gespeicherter, kein Erneuern: 401 ist NotAuthenticated)."""
         for attempt in (0, 1):
-            try:
-                token = self._tokens.access_token(force_refresh=attempt == 1)
-            except oauth.NotLoggedIn as error:
-                raise NotAuthenticated(str(error)) from error
-            except oauth.TokenUnavailable as error:
-                raise Unreachable(UNREACHABLE_TEXT) from error
+            if bearer is not None:
+                token = bearer
+            else:
+                try:
+                    token = self._tokens.access_token(force_refresh=attempt == 1)
+                except oauth.NotLoggedIn as error:
+                    raise NotAuthenticated(str(error)) from error
+                except oauth.TokenUnavailable as error:
+                    raise Unreachable(UNREACHABLE_TEXT) from error
             if self._guard is not None:
                 self._guard.take()  # QuotaExhausted bis zum Aufrufer; zaehlt auch den Wiederholungsversuch
             try:
@@ -78,7 +82,7 @@ class ViCareApi:
                 # Die Ausnahme nennt die URL (Seriennummer): nur den Typ loggen, nichts verketten.
                 logger.warning("Viessmann-API nicht erreichbar (%s)", type(error).__name__)
                 raise Unreachable(UNREACHABLE_TEXT) from None
-            if response.status_code == 401 and attempt == 0:
+            if response.status_code == 401 and attempt == 0 and bearer is None:
                 continue  # Token serverseitig widerrufen oder Uhr falsch: einmal erneuern
             return self._handle(method, response)
         raise NotAuthenticated(EXPIRED_TEXT)  # pragma: no cover
@@ -120,7 +124,15 @@ class ViCareApi:
     # --- Abrufe ---
 
     def installations(self) -> list[dict]:
-        body = self._request("GET", "/equipment/installations?includeGateways=true")
+        return self._flatten(self._request("GET", "/equipment/installations?includeGateways=true"))
+
+    def installations_fuer(self, access_token: str) -> list[dict]:
+        """Wie `installations`, aber mit genau diesem Zugangstoken (Pruefung eines neuen oder alten Kontos vor dem
+        Speichern); bei 401 kein Erneuern, sondern NotAuthenticated."""
+        return self._flatten(self._request("GET", "/equipment/installations?includeGateways=true", bearer=access_token))
+
+    @staticmethod
+    def _flatten(body: dict) -> list[dict]:
         flat = []
         for installation in body.get("data") or []:
             for gateway in (installation.get("gateways") or []) if isinstance(installation, dict) else []:

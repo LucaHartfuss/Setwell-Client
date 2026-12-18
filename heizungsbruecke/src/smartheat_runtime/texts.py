@@ -15,10 +15,12 @@ class HostTexts:
     delivery_prefix: str = meldungen.STANDARD_PRAEFIX
     # Log, wenn die Signalquelle nicht antwortet (battery, room_sensors).
     source_unavailable_log: str = "Home Assistant nicht erreichbar"
+    # Produktname in den Meldungen, die das Produkt nennen.
+    produkt: str = meldungen.STANDARD_PRODUKT
 
     def text(self, meldung: Meldung) -> str:
         """Kundentext einer Meldung fuer diesen Host."""
-        return meldungen.text(meldung, praefix=self.delivery_prefix, traeger=self.traeger)
+        return meldungen.text(meldung, praefix=self.delivery_prefix, traeger=self.traeger, produkt=self.produkt)
 
 
 HA_TEXTS = HostTexts()

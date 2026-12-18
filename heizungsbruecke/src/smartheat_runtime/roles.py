@@ -51,6 +51,11 @@ REQUIRED_ROLES_BY_LEVER_SET: dict[str, tuple[str, ...]] = {
 }
 
 
+# Pflicht-Rollen eines Treibers ohne Hebel (nur lesend, z. B. weishaupt_modbus): er liefert weder Hebel- noch
+# Bedienrollen. Gilt nur, wenn der Treiber selbst keinen Hebel hat (gateway: host.build_manifest), nie nach Hebelsatz-Name.
+REQUIRED_ROLES_READONLY: tuple[str, ...] = ("room_actual", "room_target", "outdoor_temp")
+
+
 class ManifestError(ValueError):
     pass
 

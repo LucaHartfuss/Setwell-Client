@@ -34,6 +34,28 @@ def test_hardening_everywhere():
         assert service["logging"] == {"driver": "journald", "options": {"tag": "{{.Name}}"}}, name
 
 
+def test_keine_benannten_volumes():
+    """Kein Zustand im Docker-Speicher: die Heilung schiebt ihn beiseite. Alle Mounts sind Bind-Mounts mit Host-Pfad."""
+    compose = yaml.load((COMPOSE / "docker-compose.yml").read_text(), Loader=_ComposeLoader)
+    assert not compose.get("volumes")
+    for name, service in compose["services"].items():
+        for volume in service.get("volumes", []):
+            quelle = volume.get("source", "") if isinstance(volume, dict) else str(volume).split(":", 1)[0]
+            assert quelle.startswith(("/", "./", "${SHG_ROOT")), (name, volume)  # Host-Pfad, kein Volume-Name
+
+
+def test_die_vorgabe_von_shg_root_liegt_nicht_im_docker_speicher():
+    """Die Heilung schiebt /var/lib/docker und /var/lib/containerd beiseite: Nutzdaten liegen nie darunter."""
+    install = (GATEWAY / "host" / "install.sh").read_text()
+    vorgabe = re.search(r"^ROOT=(\S+)", install, flags=re.MULTILINE)
+    assert vorgabe and vorgabe.group(1) == "/var/lib/smartheat"
+    for compose in COMPOSE.glob("*.yml"):
+        text = compose.read_text()
+        assert "/var/lib/docker" not in text and "/var/lib/containerd" not in text, compose.name
+        for standard in re.findall(r"\$\{SHG_ROOT:-([^}]*)\}", text):
+            assert standard == vorgabe.group(1), (compose.name, standard)
+
+
 def test_one_gateway_container_besides_init():
     assert set(_services()) == {"init", "runtime", "mosquitto", "zigbee2mqtt"}
 

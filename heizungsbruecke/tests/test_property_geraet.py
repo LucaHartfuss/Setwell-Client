@@ -46,6 +46,7 @@ from smartheat_core.safety import LOCAL_SAFETY
 from smartheat_device import bootstrap, wire
 from smartheat_device import commands as cmd
 from smartheat_device import identity as identity_module
+from smartheat_device.json_strikt import loads_strikt
 from smartheat_device.tls import ALPN_443, IOT_PORTS
 
 
@@ -324,11 +325,50 @@ _NICHT_ENDLICH = [float("nan"), float("inf"), float("-inf"), 10**400, -(10**400)
 _FORMEN = [lambda zahl: zahl, lambda zahl: [zahl], lambda zahl: {"x": zahl}, lambda zahl: {"x": [zahl]}]
 
 
-#: Felder, die der Leser nicht ablehnt: `push_regeln` lehnt das Dokument nie ab, der Leser
-#: (`config_check.push_regeln_lesen`) nimmt nur ganze Zahlen im Bereich und sonst den Standard. Alles andere prueft der
-#: Leser auf Typ und Zahl, auch die leere Konfiguration und `ursprungswerte`.
+#: Felder, in denen der Leser eine riesige Ganzzahl nicht ablehnt: `push_regeln` (der Leser
+#: `config_check.push_regeln_lesen` nimmt nur ganze Zahlen im Bereich und sonst den Standard, lehnt aber nie ab). NaN,
+#: Infinity und Zahlen, die als unendlich gelesen wuerden (`1e400`), lehnt dagegen schon der strenge Eingang des Geraets
+#: ab (`json_strikt.loads_strikt`), auch in `push_regeln`.
 UNGEPRUEFT = {"konfiguration": ("push_regeln",), "konfiguration_mit_ursprung": ("push_regeln",),
               "konfiguration_leer": ("push_regeln",), "bedienung": ()}
+
+
+def _ueber_den_draht(dokument):
+    """Das Dokument, wie das Geraet es vom Server liest: als JSON-Text (so sendet auch ein fehlerhafter Server), streng
+    gelesen. None: der Eingang verwirft die Nachricht ganz."""
+    try:
+        return loads_strikt(json.dumps(dokument))
+    except ValueError:
+        return None
+
+
+_PLATZHALTER = "__ueberlauf_platzhalter__"
+_UEBERLAUF_TEXTE = ["1e400", "-1e400"]
+
+
+def _ueber_den_draht_roh(dokument, literal):
+    """Wie `_ueber_den_draht`, aber der Platzhalter-Text im Dokument steht auf dem Draht als rohes Literal (`1e400`):
+    so schreibt es nur ein fehlerhafter Server von Hand, `json.dumps` erzeugt es nie."""
+    text = json.dumps(dokument).replace(json.dumps(_PLATZHALTER), literal)
+    assert literal in text
+    try:
+        return loads_strikt(text)
+    except ValueError:
+        return None
+
+
+@pytest.mark.parametrize("dokument", DOKUMENTE, ids=[d[0] for d in DOKUMENTE])
+def test_ein_rohes_ueberlauf_literal_an_jeder_stelle_wird_vom_eingang_verworfen(dokument):
+    _name, _art, gut, _optional = dokument
+    zaehler = 0
+    for pfad in pfade(gut):
+        if not pfad:
+            continue
+        for literal in _UEBERLAUF_TEXTE:
+            for form in _FORMEN:
+                zaehler += 1
+                assert _ueber_den_draht_roh(ersetze(gut, pfad, form(_PLATZHALTER)), literal) is None, (pfad, literal)
+    assert zaehler > 0
 
 
 @pytest.mark.parametrize("dokument", [d for d in DOKUMENTE if d[0] in UNGEPRUEFT], ids=list(UNGEPRUEFT))
@@ -340,18 +380,25 @@ def test_nicht_endliche_zahl_an_jeder_stelle_wird_abgelehnt_oder_nie_gespeichert
     name, art, gut, _optional = dokument
     zaehler = 0
     for pfad in pfade(gut):
-        if (not pfad or pfad[0] in ("version", "schema", *UNGEPRUEFT[name])
-                or pfad[:5] == ("kreise", 0, "bindung", "treiber", "parameter")):
+        if not pfad:
             continue
+        # Die Ausnahmen gelten nur fuer riesige Ganzzahlen; NaN und Infinity verwirft der Eingang an jeder Stelle
+        ganzzahl_frei = (pfad[0] in ("version", "schema", *UNGEPRUEFT[name])
+                         or pfad[:5] == ("kreise", 0, "bindung", "treiber", "parameter"))
         for zahl in _NICHT_ENDLICH:
-            if isinstance(zahl, int) and pfad[:2] == ("bindungsparameter", "schreibschutz"):
+            if isinstance(zahl, int) and (ganzzahl_frei or pfad[:2] == ("bindungsparameter", "schreibschutz")):
                 continue  # Tageszaehler: eine riesige Ganzzahl ist dort ein gueltiges Budget (lokal ohne Grenze = ohne Budget)
             for form in _FORMEN:
                 zaehler += 1
+                dokument = _ueber_den_draht(ersetze(gut, pfad, form(zahl)))
+                if isinstance(zahl, float):
+                    assert dokument is None, (pfad, zahl)
+                    continue
+                assert dokument is not None, (pfad, zahl)  # eine riesige Ganzzahl ist gueltiges JSON
                 verzeichnis = tmp_path / f"d{zaehler}"
                 verzeichnis.mkdir()
                 store = _store(verzeichnis)
-                ergebnis = store.empfangen(art, ersetze(gut, pfad, form(zahl)))
+                ergebnis = store.empfangen(art, dokument)
                 if ergebnis is not None and ergebnis.ok:
                     assert _nur_endliche_zahlen(store.inhalt(art)), (pfad, zahl)
     assert zaehler > 0

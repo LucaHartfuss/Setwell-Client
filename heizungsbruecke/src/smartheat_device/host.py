@@ -13,6 +13,7 @@ from typing import Protocol
 
 from smartheat_core.meldungen import Meldung
 from smartheat_device.commands import CommandRegister
+from smartheat_runtime.texts import HostTexts
 
 
 class MeldungSink:
@@ -70,6 +71,7 @@ class DeviceHost(Protocol):
     host: str  # wire.HOSTS
     version: str  # Software-Version (hello, register, Mindestversion)
     code_am_geraet: bool  # True (HA): das Geraet erzeugt den Uebernahme-Code; False (Gateway): der Hash kommt aus dem Werk
+    texts: HostTexts  # Absender, Traeger und Produktname, mit denen das Geraet seine Meldungen rendert
 
     def faehigkeiten(self) -> dict:
         """hello.faehigkeiten bzw. register.capabilities: drivers, zigbee, optional updater, programm, testphase, kaelteschutz."""
@@ -137,6 +139,25 @@ class DeviceHost(Protocol):
         ...
 
     def runtime_status(self) -> dict | None: ...
+
+    def rechner(self) -> dict | None:
+        """status.rechner: die Felder des Vertrags (RECHNER_FIELDS), die der Host kennt; None = keine Angabe."""
+        ...
+
+    def diagnose(self) -> dict | None:
+        """status.diagnose: die Felder des Vertrags (DIAGNOSE_FIELDS), die der Host kennt, Codes und Zaehler im
+        Vertragsbereich; None = keine Angabe."""
+        ...
+
+    def startbericht(self) -> dict | None:
+        """hello.startbericht des laufenden Starts (phasen, start_grund, heilung); None = keine Angabe. Das Geraet
+        sendet ihn nur im ersten hello eines Starts."""
+        ...
+
+    def startbericht_gesendet(self) -> None:
+        """Ein hello mit startbericht ging hinaus (Publish angenommen): der Host merkt sich das neustartfest je Boot
+        des Rechners, damit ein Neustart nur der Laufzeit den Bericht nicht erneut sendet."""
+        ...
 
     def entfernen_wahl(self) -> str | None:
         """Wahl des Nutzers beim Entfernen, solange sie dem Server noch nicht zugestellt ist: "freigeben" (das Geraet

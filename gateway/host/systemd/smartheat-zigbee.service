@@ -1,0 +1,18 @@
+[Unit]
+Description=SmartHeat-Gateway Zigbee-Nachstart: init und zigbee2mqtt starten, sobald udev den Stick meldet
+After=docker.service smartheat-firstboot.service
+Requires=docker.service
+RequiresMountsFor=@ROOT@
+# Kein [Install]: die udev-Regel (SYSTEMD_WANTS) zieht die Unit beim Einstecken und beim Kaltstart (Coldplug). Hinter dem
+# Erststart, damit sie nicht gegen das Laden der Archive arbeitet; fehlen Bundle oder Images, tut sie nichts.
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/smartheat/host
+EnvironmentFile=/opt/smartheat/gateway.env
+ExecStart=/usr/bin/python3 -m smartheat_host.firstboot zigbee
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=@ROOT@ /run/docker.sock

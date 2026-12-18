@@ -17,9 +17,9 @@ class Lauf:
     """Fuehrt den Zustand mit; `schritt(t, **aenderung)` merkt sich die Eingaben fuer die folgenden Schritte."""
 
     def __init__(self, **eingaben):
-        self.zustand = wlan.Zustand()
+        self.zustand = wlan.Zustand(laufzeit_seit=0.0)  # die Laufzeit lebt seit dem Start, auch wenn der erste Takt spaeter kommt
         self.eingaben = {"kabel": False, "wlan": False, "profil": False, "uebernommen": False, "probestart": False,
-                         "kollision": False, "client": False}
+                         "kollision": False, "laufzeit": True, "client": False}
         self.eingaben.update(eingaben)
         self.entscheidung = None
 
@@ -28,7 +28,7 @@ class Lauf:
         e = self.eingaben
         eingabe = wlan.Eingabe(sekunden=t, kabel_adresse=e["kabel"], wlan_adresse=e["wlan"], profil_gespeichert=e["profil"],
                                uebernommen=e["uebernommen"], probestart=e["probestart"], netz_kollision=e["kollision"],
-                               versuch=versuch, hotspot_client=e["client"])
+                               laufzeit_lebt=e["laufzeit"], versuch=versuch, hotspot_client=e["client"])
         self.zustand, self.entscheidung = wlan.schritt(self.zustand, eingabe)
         return self.entscheidung
 
@@ -322,6 +322,68 @@ def test_uebernommen_ausdruecklich_zaehlt_nur_ein_echtes_true_in_frischer_datei(
     assert wlan.uebernommen_ausdruecklich(tmp_path / "fehlt.json") is False
 
 
+def test_eine_datei_mit_stempel_in_der_zukunft_ist_nicht_frisch(tmp_path):
+    # Wanduhr nach einem Stromabbruch hinter st_mtime (fake-hwclock): negatives Alter ist Zweifel, nicht frisch
+    jetzt = 1_000_000.0
+    pfad = _datei(tmp_path, {"uebernommen": True, "zustand": "startet"})
+    os.utime(pfad, (jetzt + 100, jetzt + 100))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is False
+    assert wlan.uebernommen_ausdruecklich(pfad, lambda: jetzt) is False  # Zweifel: nicht uebernommen
+    pfad.write_text(json.dumps({"uebernommen": False}))
+    os.utime(pfad, (jetzt + 100, jetzt + 100))
+    assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is True  # Zweifel: uebernommen
+
+
+def test_laufzeit_lebt_nur_bei_frischer_lesbarer_datei_mit_objekt(tmp_path):
+    jetzt = 1_000_000.0
+    pfad = _datei(tmp_path, {"zustand": "startet"})
+    os.utime(pfad, (jetzt - 300, jetzt - 300))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is True  # genau 5 min: noch frisch
+    os.utime(pfad, (jetzt - 301, jetzt - 301))
+    assert wlan.laufzeit_lebt(pfad, lambda: jetzt) is False
+    assert wlan.laufzeit_lebt(_datei(tmp_path, {}), lambda: time.time()) is True
+    for inhalt in ("kaputt{", "", "[1, 2]", "null", "5"):
+        assert wlan.laufzeit_lebt(_datei(tmp_path, inhalt)) is False, inhalt
+    assert wlan.laufzeit_lebt(tmp_path / "fehlt.json") is False
+    assert wlan.laufzeit_lebt(tmp_path) is False
+    assert wlan.laufzeit_lebt(_datei(tmp_path, '{"x": "' + "a" * 70000 + '"}')) is False
+
+
+def test_ohne_lebende_laufzeit_oeffnet_kein_hotspot_auch_nicht_nach_einem_fehlschlag():
+    for profil in (False, True):
+        lauf = Lauf(profil=profil, laufzeit=False)
+        assert lauf.schritt(0).grund == "Laufzeit fehlt: kein Hotspot"
+        assert all(lauf.funk(t) != H for t in range(60, 4000, 60))
+        assert lauf.funk(4100, versuch=wlan.VERSUCH_PASSWORT_FALSCH) != H
+        assert lauf.funk(4110) != H
+
+
+def test_der_hotspot_wartet_2_min_ab_dem_ersten_stand_der_laufzeit():
+    lauf = Lauf(laufzeit=False)
+    assert lauf.funk(0) != H and lauf.funk(500) != H
+    assert lauf.funk(600, laufzeit=True) != H
+    assert lauf.funk(600 + 2 * MIN - 1) != H
+    assert lauf.funk(600 + 2 * MIN) == H
+
+
+def test_ein_toter_takt_der_laufzeit_setzt_die_wartezeit_zurueck():
+    lauf = Lauf()
+    assert lauf.funk(0) != H and lauf.funk(100) != H
+    assert lauf.funk(200, laufzeit=False) != H
+    assert lauf.funk(300, laufzeit=True) != H
+    assert lauf.funk(300 + 2 * MIN - 1) != H
+    assert lauf.funk(300 + 2 * MIN) == H
+
+
+def test_ein_netz_dazwischen_setzt_die_wartezeit_weiter_zurueck():
+    lauf = Lauf(laufzeit=False)
+    lauf.funk(0)
+    lauf.funk(1000, laufzeit=True)
+    lauf.funk(1050, wlan=True)
+    assert lauf.funk(1100, wlan=False) != H
+    assert lauf.funk(1100 + 2 * MIN) == H
+
+
 def test_ein_erfolg_loescht_den_alten_fehler():
     lauf = Lauf()
     lauf.schritt(200, versuch=wlan.VERSUCH_NETZ_FEHLT)
@@ -505,8 +567,61 @@ def test_nach_uebernahme_ein_netz_vor_minute_30_verhindert_den_nachlauf():
         assert lauf.funk(t) != H, f"t={t}"
 
 
+def test_ohne_lebende_laufzeit_haelt_ein_angemeldetes_geraet_den_hotspot_nicht_offen():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1199, H), (1200, H)])
+    assert lauf.funk(1300, laufzeit=False) != H
+    # nach uebernahme gilt dasselbe im Nachlauf nach Minute 30
+    lauf = Lauf(uebernommen=True, client=True)
+    pruefe_folge(lauf, [(120, H), (1800, H)])
+    assert lauf.funk(1900, laufzeit=False) != H
+
+
+def test_der_nachlauf_meldet_den_grund_des_fensters():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1300, H)])
+    assert lauf.entscheidung.hotspot_grund == wlan.VERSUCH_NETZ_FEHLT
+    lauf = Lauf(uebernommen=True, client=True)
+    pruefe_folge(lauf, [(120, H), (1900, H)])
+    assert lauf.entscheidung.hotspot_grund == "kein_profil"
+
+
 def test_die_logik_ruft_keine_uhr_auf():
     import inspect
     quelltext = inspect.getsource(wlan.schritt)
     for name in ("time.", "monotonic", "datetime"):
         assert name not in quelltext
+
+
+# --- hotspot_grund: der Code, den die Diagnose je Oeffnung meldet ---
+
+def test_hotspot_grund_ohne_profil_und_nicht_uebernommen_ist_einrichtung():
+    lauf = Lauf()
+    e = lauf.schritt(wlan.ERSTSTART_WARTEN_S)
+    assert (e.funk, e.hotspot_grund) == (H, "einrichtung")
+
+
+def test_hotspot_grund_ohne_profil_nach_der_uebernahme_ist_kein_profil():
+    lauf = Lauf(uebernommen=True)
+    e = lauf.schritt(wlan.ERSTSTART_WARTEN_S)
+    assert (e.funk, e.hotspot_grund) == (H, "kein_profil")
+
+
+def test_hotspot_grund_im_fenster_mit_profil_ist_netz_fehlt():
+    lauf = Lauf(profil=True)
+    e = lauf.schritt(wlan.PROFIL_WARTEN_S)
+    assert (e.funk, e.hotspot_grund) == (H, "netz_fehlt")
+
+
+@pytest.mark.parametrize("versuch", [wlan.VERSUCH_PASSWORT_FALSCH, wlan.VERSUCH_NETZ_FEHLT])
+def test_hotspot_grund_nach_einem_fehlschlag_ist_dessen_code(versuch):
+    lauf = Lauf(profil=True)
+    e = lauf.schritt(250, versuch=versuch)
+    assert (e.funk, e.hotspot_grund) == (H, versuch)
+    assert lauf.schritt(260).hotspot_grund == versuch  # solange das Fenster nach dem Fehlschlag gilt
+
+
+def test_hotspot_grund_fehlt_ohne_hotspot():
+    lauf = Lauf(profil=True)
+    assert lauf.schritt(10).hotspot_grund is None
+    assert lauf.schritt(20, kabel=True).hotspot_grund is None

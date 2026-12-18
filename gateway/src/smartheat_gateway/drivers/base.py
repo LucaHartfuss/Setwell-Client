@@ -24,9 +24,10 @@ CACHE_MAX_POLLS = 3
 #: Lokaler Text je Vertragsgrund fuer die Meldung einer DriverError (Log, Meldungen des Geraets, z. B. ein Schreibfehler
 #: bei abgelaufener Anmeldung). Er geht nie an den Server: dorthin gehen nur grund und details.
 DRIVER_ERROR_TEXTE = {
-    "nicht_angemeldet": "Die Anmeldung beim Hersteller ist abgelaufen. Bitte im SmartHeat-Portal die Anmeldung erneuern.",
+    "nicht_angemeldet": "Die Anmeldung beim Hersteller ist abgelaufen. Bitte im Setwell-Portal die Anmeldung erneuern.",
     "anlage_nicht_erreichbar": "Die Anlage oder die Hersteller-Cloud ist nicht erreichbar.",
     "login_fehlgeschlagen": "Die Anmeldung beim Hersteller ist fehlgeschlagen. Bitte noch einmal anmelden.",
+    "fremdes_konto": "Das angemeldete Konto sieht diese Anlage nicht. Bitte mit dem Konto anmelden, zu dem die Anlage gehört.",
     "login_nicht_noetig": "Für diesen Zugang ist keine Anmeldung nötig.",
     "treiber_unbekannt": "Dieser Hersteller-Zugang wird vom Gateway nicht unterstützt.",
 }
@@ -48,8 +49,8 @@ def erkennung_daten(treiber: str, anlagen: list[dict], features: list[dict]) -> 
 
 class DriverError(RuntimeError):
     """Fehler mit Vertragsgrund (smartheat_device/wire.py; gemeldet vom Geraetekern ueber die Befehle driver_login und
-    inventory): nicht_angemeldet, anlage_nicht_erreichbar, login_fehlgeschlagen, login_nicht_noetig,
-    treiber_unbekannt. Zum Server gehen nur grund und details (den Text bildet der Server); die
+    inventory): nicht_angemeldet, anlage_nicht_erreichbar, login_fehlgeschlagen, fremdes_konto (das Konto der
+    Anmeldung sieht die Anlage nicht, die Token-Datei bleibt), login_nicht_noetig, treiber_unbekannt. Zum Server gehen nur grund und details (den Text bildet der Server); die
     Meldung der Ausnahme ist ein lokaler Text (DRIVER_ERROR_TEXTE) fuer Log und lokale Meldungen (6.3)."""
 
     def __init__(self, grund: str, details: dict | None = None) -> None:

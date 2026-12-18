@@ -53,6 +53,18 @@ def test_the_lock_follows_the_literal(monkeypatch):
     assert betriebsart.schreiben_gesperrt() is False
 
 
+def test_the_reading_mode_needs_the_lock_and_the_wrapped_driver(monkeypatch):
+    """Lesebetrieb ohne Abo nur bei Sperre und gehuelltem Treiber, jede der beiden Bedingungen allein genuegt nicht."""
+    ungehuellt = object()
+    monkeypatch.setattr(betriebsart, "GESPERRT", True)
+    assert betriebsart.lesebetrieb_moeglich(betriebsart.GesperrterTreiber(ungehuellt)) is True
+    assert betriebsart.lesebetrieb_moeglich(ungehuellt) is False
+    assert betriebsart.ist_gehuellt(ungehuellt) is False
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    assert betriebsart.lesebetrieb_moeglich(betriebsart.GesperrterTreiber(ungehuellt)) is False
+    assert betriebsart.lesebetrieb_moeglich(ungehuellt) is False
+
+
 # --- Huellentreiber: jeder Treiber der Registry ---
 
 @pytest.mark.parametrize("driver_id,parameter", CASES, ids=[f"{i}-{p['lever_set']}" for i, p in CASES])

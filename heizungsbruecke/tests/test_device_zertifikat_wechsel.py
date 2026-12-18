@@ -1,5 +1,6 @@
 """Zertifikatswechsel auf Anforderung (Befehl zertifikat_erneuern): neues Paar neben dem alten, MQTT-Anmeldung damit,
 erst dann ersetzt es das alte und das Ergebnis traegt den Abdruck; sonst bleibt das alte Paar. Nie Schluessel oder PEM im Log."""
+import contextlib
 import hashlib
 import logging
 
@@ -200,3 +201,54 @@ def test_ohne_verbindung_wird_nicht_gewechselt(tmp_path):
     world.empfangen("down/command", _befehl())
     assert world.client.calls == []
     assert not (world.dir / (SCHLUESSEL + NEU)).exists()
+
+
+def _neustart(world: World, tmp_path):
+    links: list = []
+    neu = device.Device(world.host, tmp_path, "https://accounts.example.test", clock=world.clock, wall=lambda: 1.0,
+                        bootstrap_client=lambda ident: world.client,
+                        link_factory=lambda *args: links.append(world.links[0].__class__(*args)) or links[-1])
+    neu.schritt()
+    return links
+
+
+def test_ein_absturz_zwischen_den_beiden_tauschen_fuehrt_den_wechsel_zu_ende(tmp_path, monkeypatch):
+    world = _welt(tmp_path)
+    alt_zertifikat = (world.dir / ZERTIFIKAT).read_text()
+    _anfordern(world)
+    neuer_schluessel = (world.dir / (SCHLUESSEL + NEU)).read_text()
+    neues_zertifikat = (world.dir / (ZERTIFIKAT + NEU)).read_text()
+
+    ersetzt: list[str] = []
+    echt = bootstrap.os.replace
+
+    def absturz_nach_dem_schluessel(quelle, ziel, **kwargs):
+        if kwargs:  # das Schreiben des Markers (Datei im Ordner), kein Tausch des Paars
+            return echt(quelle, ziel, **kwargs)
+        if ersetzt:
+            raise KeyboardInterrupt  # der Prozess endet zwischen den Tauschen
+        ersetzt.append(str(ziel))
+        echt(quelle, ziel, **kwargs)
+
+    monkeypatch.setattr(bootstrap.os, "replace", absturz_nach_dem_schluessel)
+    with contextlib.suppress(KeyboardInterrupt):
+        bootstrap.erneuerung_uebernehmen(world.dir)
+    monkeypatch.undo()
+    # gemischter Stand: neuer Schluessel, altes Zertifikat
+    assert (world.dir / SCHLUESSEL).read_text() == neuer_schluessel
+    assert (world.dir / ZERTIFIKAT).read_text() == alt_zertifikat
+
+    links = _neustart(world, tmp_path)
+
+    assert (world.dir / SCHLUESSEL).read_text() == neuer_schluessel
+    assert (world.dir / ZERTIFIKAT).read_text() == neues_zertifikat
+    assert not list(world.dir.glob("*" + NEU)) and not (world.dir / bootstrap.UEBERNAHME_MARKER).exists()
+    assert len(links) == 1 and links[0].key_pem == neuer_schluessel
+
+
+def test_ein_gelungener_tausch_laesst_keinen_marker_zurueck(tmp_path):
+    world = _welt(tmp_path)
+    _anfordern(world)
+    bootstrap.erneuerung_uebernehmen(world.dir)
+    assert not (world.dir / bootstrap.UEBERNAHME_MARKER).exists()
+    assert not list(world.dir.glob("*" + NEU))

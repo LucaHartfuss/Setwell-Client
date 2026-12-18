@@ -9,16 +9,20 @@ Protokoll: eine Zeile JSON je Anfrage (hoechstens `BEFEHL_MAX_BYTES` samt Zeilen
 das Ist, nicht das Soll `funk`; wahr nur, wenn der Hotspot jetzt wirklich offen ist). Anfragen (`art`):
 - `scan`: Netzliste auffrischen.
 - `zustand`: nur den Zustand lesen; ohne Funkaktion und auch ohne offenes Fenster (immer `ok`).
-- `speichern` (`ssid`, `passwort`): pruefen, den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
+- `speichern` (`ssid`, `passwort`): pruefen, die SSID mit dem letzten Scan abgleichen (`ssid_abgleichen`: genau ein
+  normalisierter Treffer ersetzt sie), den Kandidaten (SSID und Passwort) nur im Speicher merken; hoechstens
   `SPEICHERN_JE_FENSTER` je Fenster des Hotspots.
 - `verbinden`: den Kandidaten verwenden (Funk-Anbindung startet den Versuch). Das gespeicherte Profil ersetzt der Host erst
   nach Erfolg des Versuchs (`Entscheidung.profil_ersetzen`), sonst bleibt das alte.
-`scan`, `speichern` und `verbinden` gelten nur, solange der Hotspot offen ist (`kein_fenster`). Gruende einer Ablehnung:
-`anfrage_ungueltig`, `zu_gross`, `art_unbekannt`, `kein_fenster`, `ssid_ungueltig`, `passwort_ungueltig`,
-`zu_viele_anfragen`, `kein_kandidat`, `funk_fehler`.
+- `loeschen` (`absender`): alle gespeicherten Profile samt Sicherung entfernen; der Absender (IPv4 der Anfrage an die
+  Geraeteseite) muss im DHCP-Bereich des Hotspots liegen (`absender_fremd`). Der Hotspot bleibt offen.
+`scan`, `speichern`, `verbinden` und `loeschen` gelten nur, solange der Hotspot offen ist (`kein_fenster`). Gruende einer
+Ablehnung: `anfrage_ungueltig`, `zu_gross`, `art_unbekannt`, `kein_fenster`, `ssid_ungueltig`, `passwort_ungueltig`,
+`zu_viele_anfragen`, `kein_kandidat`, `funk_fehler`, `absender_fremd`.
 
 Nicht threadsicher: Dienstschleife und Socket laufen im selben Thread (`UebergabeServer.bedienen` je Takt).
 Die Funk-Anbindung (`Funk`) ist eine schmale Schnittstelle; der Dienst setzt sie ein."""
+import ipaddress
 import json
 import logging
 import os
@@ -26,6 +30,7 @@ import socket
 import stat
 import struct
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -45,6 +50,7 @@ ART_SCAN = "scan"
 ART_ZUSTAND = "zustand"
 ART_SPEICHERN = "speichern"
 ART_VERBINDEN = "verbinden"
+ART_LOESCHEN = "loeschen"
 
 SSID_MAX_BYTES = 32
 PASSWORT_MIN = 8
@@ -72,6 +78,10 @@ class Funk(Protocol):
         """Ersetzt das gespeicherte Profil durch dieses (erst nach erfolgreicher Verbindung)."""
         ...
 
+    def profile_loeschen(self) -> None:
+        """Entfernt alle gespeicherten Profile samt Sicherung. Wirft `OSError`, wenn ein Profil bleibt."""
+        ...
+
 
 def ssid_pruefen(ssid: object) -> str | None:
     """None, wenn die SSID gueltig ist (1 bis 32 Byte UTF-8, keine Steuerzeichen), sonst der Grund."""
@@ -86,6 +96,31 @@ def ssid_pruefen(ssid: object) -> str | None:
     return None
 
 
+_SSID_ZEICHEN = str.maketrans({
+    "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'", "ʼ": "'",
+    "“": '"', "”": '"', "„": '"', "‟": '"', "″": '"',
+    "‐": "-", "‑": "-", "‒": "-", "–": "-", "−": "-",
+    "—": "--", "…": "...",  # die iOS-Tastatur macht aus "--" und "..." einen Geviert- bzw. Auslassungspunkt
+})
+
+
+def _ssid_schluessel(ssid: str) -> str:
+    """Vergleichsform eines Netznamens: ohne Randleerzeichen, Unicode NFC, typografische Zeichen als ASCII (Geviertstrich "--", Auslassungspunkt "..." wie die iOS-Tastatur sie aus Doppelstrich und drei Punkten bildet), ohne Gross-/Kleinschreibung."""
+    text = unicodedata.normalize("NFC", ssid.strip()).translate(_SSID_ZEICHEN)
+    return unicodedata.normalize("NFC", text.casefold())
+
+
+def ssid_abgleichen(eingabe: str, scan: list[str]) -> str:
+    """Der getippte Netzname gegen die letzte Scan-Liste: steht er exakt darin, bleibt er; trifft genau ein Scan-Name nach
+    Normalisierung (siehe `_ssid_schluessel`), gilt dieser Name byte-genau; sonst (kein oder mehrdeutiger Treffer, etwa ein
+    verstecktes Netz) bleibt die Eingabe unveraendert."""
+    if eingabe in scan:
+        return eingabe
+    schluessel = _ssid_schluessel(eingabe)
+    treffer = {name for name in scan if _ssid_schluessel(name) == schluessel}
+    return treffer.pop() if len(treffer) == 1 else eingabe
+
+
 def passwort_pruefen(passwort: object) -> str | None:
     """None, wenn das Passwort gueltig ist (8 bis 63 druckbare ASCII-Zeichen oder genau 64 Hex-Zeichen), sonst der Grund."""
     if not isinstance(passwort, str):
@@ -95,6 +130,18 @@ def passwort_pruefen(passwort: object) -> str | None:
     if PASSWORT_MIN <= len(passwort) <= PASSWORT_MAX and all(0x20 <= ord(z) <= 0x7E for z in passwort):
         return None
     return "passwort_ungueltig"
+
+
+def _absender_im_dhcp_bereich(absender: object) -> bool:
+    """Der Absender (IPv4 als Text) liegt im Bereich, aus dem der Hotspot Adressen vergibt."""
+    if not isinstance(absender, str):
+        return False
+    try:
+        ip = ipaddress.IPv4Address(absender)
+    except ValueError:
+        return False
+    netz = ipaddress.IPv4Interface(wlan.HOTSPOT_ADRESSE).network
+    return netz.network_address + wlan.DHCP_VON <= ip <= netz.network_address + wlan.DHCP_BIS
 
 
 class Uebergabe:
@@ -129,6 +176,10 @@ class Uebergabe:
         if hotspot and (vorher != wlan.FUNK_HOTSPOT or beendet):  # neues Fenster samt Zaehler
             self._speichern_zaehler = 0
             self._versuch = None  # ein neues Fenster heisst: der letzte Versuch ist vorbei
+        if hotspot and vorher != wlan.FUNK_HOTSPOT:
+            # Nur ein wirklich neues Fenster macht die Liste veraltet; nach einem beendeten Versuch im selben Fenster
+            # gleicht die Seite weiter gegen sie ab (z. B. Name mit Randleerzeichen nach falschem Passwort).
+            self._netze = []
         versuch = self._versuch
         if beendet:
             self._versuch = None  # das Ergebnis liegt vor: nur `versuch` unten kann noch Profil werden
@@ -191,7 +242,7 @@ class Uebergabe:
             return self.ablehnen("anfrage_ungueltig")
         art = anfrage.get("art")
         behandlung = {ART_SCAN: self._scan, ART_ZUSTAND: self._nur_zustand, ART_SPEICHERN: self._speichern,
-                      ART_VERBINDEN: self._verbinden}.get(art) if isinstance(art, str) else None
+                      ART_VERBINDEN: self._verbinden, ART_LOESCHEN: self._loeschen}.get(art) if isinstance(art, str) else None
         if behandlung is None:
             log.warning("Anfrage abgelehnt: Art unbekannt")
             return self.ablehnen("art_unbekannt")
@@ -237,7 +288,7 @@ class Uebergabe:
         grund = ssid_pruefen(ssid) or passwort_pruefen(passwort)
         if grund is not None or not isinstance(ssid, str) or not isinstance(passwort, str):
             return grund or "ssid_ungueltig"
-        self._kandidat = (ssid, passwort)
+        self._kandidat = (ssid_abgleichen(ssid, self._netze), passwort)
         return None
 
     def _verbinden(self, _anfrage: dict) -> str | None:
@@ -249,6 +300,24 @@ class Uebergabe:
         # Dienstes fuehrt ihn aus (`versuch_ausfuehren`); bis zu dessen Meldung bleibt das Fenster zu (kein zweiter Versuch).
         self._ausstehend = self._kandidat
         self._fenster, self._versuch_gestartet, self._funk_fehler = False, True, False
+        return None
+
+    def _loeschen(self, anfrage: dict) -> str | None:
+        """Alle gespeicherten Profile entfernen. Die unabhaengige Sperre des Hosts ist `_fenster_nutzbar`: der Hotspot ist
+        jetzt wirklich offen (nur dann gibt es keine Verbindung, die das Geraet zum Server braucht). Der Absender kommt
+        vom Container und ist hier nur eine Plausibilitaetspruefung gegen dessen Fehler (Adresse im DHCP-Bereich des
+        Hotspots), kein Nachweis; einen Abgleich mit vergebenen Adressen gibt es nicht. Die Zeitsteuerung aendert sich nicht:
+        bei einem uebernommenen Geraet bleibt der Hotspot nur bis 30 Minuten nach dem Start offen, danach oeffnet ihn erst
+        ein Neustart wieder."""
+        if not self._fenster_nutzbar():
+            return "kein_fenster"
+        if not _absender_im_dhcp_bereich(anfrage.get("absender")):
+            return "absender_fremd"
+        try:
+            self._funk.profile_loeschen()
+        except OSError:
+            return "funk_fehler"
+        self._kandidat = None
         return None
 
     def versuch_ausfuehren(self) -> None:

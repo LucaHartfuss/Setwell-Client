@@ -47,11 +47,24 @@ def test_a_new_version_is_a_change_and_an_event_after_expiry_too():
     assert stand.version(5000.0) == "0.5.0"
 
 
+def test_an_unreadable_event_leaves_one_warning_per_change_without_its_content(caplog):
+    stand = IntegrationStand()
+    geheim = ereignis(version="geheimer wert <b>")
+    with caplog.at_level("WARNING"):
+        stand.ereignis(geheim, 0.0)
+        stand.ereignis(geheim, 1.0)  # weiter unlesbar: keine zweite Warnung
+        assert len(caplog.records) == 1
+        stand.ereignis(ereignis("0.4.2"), 2.0)  # lesbar: der Wechsel ist vorbei
+        stand.ereignis(geheim, 3.0)
+    assert len(caplog.records) == 2
+    assert "geheimer" not in caplog.text and "0.4.2" not in caplog.text
+
+
 @pytest.mark.parametrize("daten", [
     None, [], "x", {}, ereignis(version=5), ereignis(version=None), ereignis(version=""), ereignis(version="a" * 33),
     ereignis(version="1.0 <b>"), ereignis(schema="1"), ereignis(schema=True), ereignis(schema=0),
     {"schema": 1, "version": "1.0"}, ereignis(schemas=()), ereignis(schemas=("4",)), ereignis(schemas=(True,)),
-    ereignis(schemas=(0,)), ereignis(schemas=tuple(range(1, 40))),
+    ereignis(schemas=(0,)), ereignis(schemas=tuple(range(1, 40))), ereignis(version="1.0_x"),
 ])
 def test_an_unreadable_event_changes_nothing(daten):
     stand = IntegrationStand()
@@ -109,3 +122,10 @@ def test_a_change_of_only_the_flag_is_a_change():
     stand = IntegrationStand()
     stand.ereignis(ereignis("0.4.2", schemas=(STATUS,)), 0.0)
     assert stand.ereignis(ereignis("0.4.2", schemas=(STATUS - 2,)), 1.0) is True
+
+
+def test_the_version_pattern_is_the_one_the_server_accepts():
+    stand = IntegrationStand()
+    assert stand.ereignis(ereignis("1.2.0+abc"), 0.0) is True and stand.version(0.0) == "1.2.0+abc"
+    assert stand.ereignis(ereignis("a" * 32), 1.0) is True
+    assert stand.ereignis(ereignis("a" * 33), 2.0) is False and stand.ereignis(ereignis("1.0_x"), 2.0) is False

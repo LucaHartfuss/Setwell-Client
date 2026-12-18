@@ -51,7 +51,9 @@ def enter_inactive(rt: Runtime, now: datetime) -> None:
         since, newly_set = now, True
     rt.store.update(abo_inactive_since=since)
     rt.store.set_delivery(replace(state.delivery, pending=None, notbetrieb=True))
-    if rt.mqtt_client is not None and not testphase.aktiv(rt):  # die Testphase sendet weiter Raumwerte (app._on_telemetry)
+    # die Testphase und der zugelassene Lesebetrieb senden weiter Raumwerte (app._on_telemetry); stop() laesst sich nicht
+    # zuruecknehmen, und das Fristende kommt erst nach diesem Aufruf
+    if rt.mqtt_client is not None and not (testphase.aktiv(rt) or rt.lesebetrieb_moeglich):
         try:
             rt.mqtt_client.stop()
         except Exception:
@@ -79,7 +81,9 @@ def finish_grace(rt: Runtime, *, always_restore: bool, final_notice: bool) -> bo
     Prozesses es (`ende_festhalten`: EV_HEALTH im Betrieb, EV_RECHECK im Ruhezustand)."""
     if rt.store.state.abo_finished:
         return True
-    if not rt.override.restore_and_clear(always_restore):
+    # Ende im Lesebetrieb ohne je geschrieben zu haben: nichts Eigenes zurueckzunehmen, die Einstellungen des Kunden
+    # an der Anlage bleiben (ein Rueckschreiben alter Werte uebergaebe sie)
+    if not entitlement.ohne_schreiben(rt.config.entitlement_path) and not rt.override.restore_and_clear(always_restore):
         return False
     erstes = not entitlement.ist_beendet(rt.config.entitlement_path)
     try:
@@ -102,13 +106,62 @@ def finish_grace(rt: Runtime, *, always_restore: bool, final_notice: bool) -> bo
     return True
 
 
-def ende_festhalten(rt: Runtime) -> bool:
+def lesebetrieb_zugelassen(rt: Runtime) -> bool:
+    """Ob das Fristende in den Lesebetrieb fuehrt: der Host hat ihn zugelassen und der Anlass ist das Abo. Die kritische
+    Mindestversion bleibt Ruhe mit Rueckstellung der urspruenglichen Werte (`finish_grace`), auch beim Start mit
+    gemerktem Ende."""
+    return rt.lesebetrieb_moeglich and not entitlement.ist_kritisch(rt.config.entitlement_path)
+
+
+def lesebetrieb_beginnen(rt: Runtime) -> bool:
+    """Fristende (im Lauf oder beim Start) eines Kreises, dem der Host den Lesebetrieb zugelassen hat
+    (`rt.lesebetrieb_moeglich`: Schreibsperre, gehuellter Treiber): statt in den Ruhezustand zu gehen liest und meldet er
+    weiter (MQTT, lokaler Check, Raumwerte und Kennzeichen der Telemetrie), schreibt aber nie: die Pipeline schreibt
+    ueber den Null-Override, die Huelle des Treibers faengt jeden Rest ab. Das Ende wird dauerhaft gemerkt
+    (entitlement.mark_beendet), nicht aber `abo_finished` (es schaltete den lokalen Check ab); ein Neustart ohne Sperre
+    oder mit ungehuelltem Treiber findet das Ende und geht in den Ruhezustand. Es gibt keine Abschlussmeldung und kein
+    Zuruecksetzen (es wurde nie geschrieben). False, wenn das Ende nicht gespeichert werden konnte oder der Lesebetrieb
+    nicht zugelassen ist: der Aufrufer versucht es im naechsten Check erneut bzw. geht in den Ruhezustand."""
+    if rt.lesebetrieb:
+        return True
+    if not lesebetrieb_zugelassen(rt):
+        return False
+    # erst das Ende festhalten, dann den Null-Override setzen: scheitert das Speichern, bleibt die Regelung wie sie war
+    if not ende_festhalten(rt, ohne_schreiben=not rt.store.state.hat_geschrieben):
+        return False
+    rt.override.nur_lesen()
+    rt.lesebetrieb = True
+    logger.warning("Abo-inaktiv-Frist abgelaufen - der Kreis liest und meldet weiter, schreibt aber nicht (Lesebetrieb).")
+    return True
+
+
+def lesebetrieb_fortsetzen(rt: Runtime, now: datetime) -> bool:
+    """Start mit schon gespeichertem Ende (entitlement.ist_beendet): der zugelassene Kreis (`lesebetrieb_zugelassen`)
+    laeuft im Abo-inaktiv-Modus weiter, ohne zu schreiben. False (Ruhezustand wie ohne Sperre), wenn der Lesebetrieb nicht
+    zugelassen ist, das Ende schon aus der Ruhe abgewickelt wurde (`abo_finished`: die Werte sind zurueckgegeben, ein
+    Lesebetrieb ohne laufenden lokalen Check waere nur ein halber Betrieb) oder der Beginn der Frist fehlt (der Modus
+    braucht ihn; bei unsicherer Uhr und ohne gespeicherten Beginn geht der Kreis in die Ruhe)."""
+    if not lesebetrieb_zugelassen(rt):
+        return False
+    if rt.store.state.abo_finished:
+        return False
+    enter_inactive(rt, now)
+    if rt.store.state.abo_inactive_since is None:
+        logger.warning("Lesebetrieb nach dem Ende nicht fortgesetzt: der Beginn der Frist fehlt und die Uhr ist unsicher - "
+                       "der Kreis bleibt im Ruhezustand.")
+        return False
+    rt.override.nur_lesen()
+    rt.lesebetrieb = True
+    return True
+
+
+def ende_festhalten(rt: Runtime, *, ohne_schreiben: bool = False) -> bool:
     """Speichert das Ende dauerhaft (entitlement.mark_beendet), solange es noch nicht steht. True = gespeichert. Bei
     einem Fehler False und eine Warnung: der Aufrufer versucht es im naechsten Takt erneut, bis es gelingt."""
     if entitlement.ist_beendet(rt.config.entitlement_path):
         return True
     try:
-        entitlement.mark_beendet(rt.config.entitlement_path)
+        entitlement.mark_beendet(rt.config.entitlement_path, ohne_schreiben=ohne_schreiben)
     except Exception as error:
         logger.warning("Das Ende der Regelung konnte nicht gespeichert werden (%s) - erneuter Versuch im naechsten Takt",
                        type(error).__name__)
@@ -193,6 +246,9 @@ def check_grace_end(rt: Runtime) -> None:
         entitlement.clear(rt.config.entitlement_path)
         logger.warning("Abo wieder aktiv, Neustart im Normalbetrieb")
         rt.neustart()
+        return
+    if lesebetrieb_zugelassen(rt):
+        lesebetrieb_beginnen(rt)  # scheitert das Speichern des Endes, versucht es der naechste Check erneut
         return
     if finish_grace(rt, always_restore=True, final_notice=True):
         report_restore(rt.notifier, ok=True)

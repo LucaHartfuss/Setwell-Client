@@ -3,7 +3,8 @@
 # MQTT ueber TLS aus dem Container `runtime`. Gateway-Dienste bauen lokal (build:); der Bundle-Bau ersetzt das durch
 # image: ...@sha256. Host-Ordner unter ${SHG_ROOT:-/var/lib/smartheat}. Start auf dem Geraet:
 #   docker compose -f gateway/compose/docker-compose.yml up -d
-# Die Diagnoseseite antwortet nur unter IP-Adressen, localhost und den Namen aus SHG_DIAG_HOSTNAMES (kommagetrennt).
+# Die Diagnoseseite (Port 80) antwortet nur Absendern im eigenen Hotspot, unter IP-Adressen, localhost und dem Hostnamen aus
+# werk.json; der Gesundheitsserver (8081) zusaetzlich unter den Namen aus SHG_DIAG_HOSTNAMES (kommagetrennt).
 # G2b-1: Dienst init vor allen anderen; Bus mit Anmeldung.
 x-hardening: &hardening
   read_only: true

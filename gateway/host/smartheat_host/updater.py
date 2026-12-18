@@ -16,16 +16,23 @@ Zustand in updater/state.json (atomar, 0644), Format:
     {"current": str|null, "previous": str|null, "rejected": [str],
      "rejected_context": {"updater": str, "roots": str}|null,
      "zertifikat_untergrenze": str|null,
-     "in_progress": {"version": str, "previous": str|null, "since": float, "zertifikat_ab": str (optional),
+     "in_progress": {"version": str, "previous": str|null, "since": float|null, "boot": str (optional), "zertifikat_ab": str (optional),
                      "rollback": str (optional), "reject": false (optional)}|null,
      "pending_reports": [{"version": str, "result": str, "reason": str}],
      "system": {"version": str, "phase": "installiere"|"installiert"|"probestart"|"bestaetigt"|"zurueck",
                 "slot_alt": "A"|"B", "seit": ISO-Zeit|null, "grund": str|null, "ablehnen": bool|null}|null,
      "system_abstand": {"version": str, "rueckfaelle": int, "naechster_versuch": ISO-Zeit|null}|null,
-     "system_installfehler": int}
+     "system_installfehler": int,
+     "retry_abstand": {"version": str, "naechster_versuch": ISO-Zeit|null}|null}
+
+retry_abstand: nach einem Rueckweg wegen RETRY_REASON wird dieselbe Version fruehestens RETRY_MINDESTABSTAND_SEKUNDEN
+spaeter erneut versucht (sonst startet jeder Durchlauf die Laufzeit neu); eine andere Version geht sofort. Der Zeitpunkt ist
+ein Wanduhr-Zeitpunkt (traegt ueber Neustarts); fehlt er (keine synchrone Uhr beim Rueckweg), ist er unlesbar oder liegt er
+weiter als der Abstand in der Zukunft (Uhr zurueckgesprungen), gilt der Abstand ab dem ersten Durchlauf mit synchroner Uhr.
 
 in_progress wird vor `compose up` geschrieben und uebersteht einen Stromausfall: recover() startet das Bundle dann
-erneut (up ist idempotent) und wartet auf Gesundheit. Ist "rollback" gesetzt (Grund), scheiterte der Rueckweg auf
+erneut (up ist idempotent) und wartet auf Gesundheit. Dabei setzt recover() `since` und `boot` (Boot-Kennung) nur einmal je
+Boot neu, `since` nur mit plausibler Uhr (sonst null); der Waechter pausiert nur fuer einen jungen Auftrag. Ist "rollback" gesetzt (Grund), scheiterte der Rueckweg auf
 `previous`; recover()/run_once wiederholen ihn, bevor sonst etwas geschieht, und melden das Ergebnis erst danach
 ("reject": false = die Version kommt danach nicht nach rejected, siehe unten).
 rejected hat je Eintrag "<version>@<sha256 ueber Fingerabdruck des Release-Zertifikats + manifest_sha256>": eine neu
@@ -97,6 +104,8 @@ logger = logging.getLogger(__name__)
 #: Grund eines Rueckwegs ohne Ablehnung: der Server war waehrend der ganzen Gesundheitspruefung nicht erreichbar, die
 #: Version wird erneut versucht (G3-Restpunkt; der Server zeigt ihn dem Betreiber als "wird erneut versucht").
 RETRY_REASON = "server_unerreichbar"
+#: So lange wartet dieselbe Version nach einem Rueckweg mit RETRY_REASON, bevor sie erneut gestartet wird.
+RETRY_MINDESTABSTAND_SEKUNDEN = 6 * 3600
 #: Gruende einer Ablehnung oder eines Rueckwegs (wire.SOFTWARE_ERRORS des Vertrags, test_vertrag_im_host.py). Der
 #: Updater meldet nur diese Namen, nie ein Literal (test_updater.py::test_der_updater_meldet_nur_gruende_aus_reasons).
 MANIFEST_UNGUELTIG = "manifest_ungueltig"
@@ -267,13 +276,20 @@ def _system_abstand(value) -> dict | None:
     return {"version": version, "rueckfaelle": anzahl, "naechster_versuch": _zeit_text(value.get("naechster_versuch"))}
 
 
+def _retry_abstand(value) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("version"), str):
+        return None
+    return {"version": value["version"], "naechster_versuch": _zeit_text(value.get("naechster_versuch"))}
+
+
 def abstand_sekunden(rueckfaelle: int) -> int:
     """Abstand bis zum naechsten Systemwechsel nach dem n-ten Rueckfall ohne Ablehnung: 3600 * 2^(n-1) s, hoechstens 86400 s."""
     return min(ABSTAND_GRUND_SECONDS * 2 ** min(max(rueckfaelle, 1) - 1, 5), ABSTAND_MAX_SECONDS)
 
 
 _STATE_FELDER = ("current", "previous", "rejected", "in_progress", "rejected_context", "pending_reports",
-                 "zertifikat_untergrenze", "system", "system_abstand", "system_installfehler", "aus_gemeldet")
+                 "zertifikat_untergrenze", "system", "system_abstand", "system_installfehler", "aus_gemeldet",
+                 "retry_abstand")
 
 
 @dataclass
@@ -288,6 +304,7 @@ class State:
     system: dict | None = None
     system_abstand: dict | None = None
     system_installfehler: int = 0
+    retry_abstand: dict | None = None
     aus_gemeldet: str | None = None  # Kennung des Angebots, dessen Ablehnung wegen der Einstellung gemeldet ist
     unbekannt: dict = field(default_factory=dict)  # Felder, die dieser Updater nicht kennt: `save` erhaelt sie (GPC24)
     #: Ein vorhandener, aber nicht lesbarer Systemauftrag (etwa eine Phase oder ein Grund eines neueren Updaters): bleibt
@@ -317,6 +334,7 @@ class State:
                 system_abstand=_system_abstand(data.get("system_abstand")),
                 system_installfehler=fehler if isinstance(fehler, int) and not isinstance(fehler, bool) and fehler > 0 else 0,
                 aus_gemeldet=_text_or_none(data.get("aus_gemeldet")),
+                retry_abstand=_retry_abstand(data.get("retry_abstand")),
                 unbekannt={key: value for key, value in data.items() if key not in _STATE_FELDER})
         except (OSError, ValueError, AttributeError, TypeError):
             return cls()
@@ -610,6 +628,10 @@ def _hash_file(path: Path):
     return digest
 
 
+def _boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
 def _file_sha256(path: Path) -> str:
     return _hash_file(path).hexdigest()
 
@@ -838,7 +860,9 @@ class Updater:
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, allow_http: bool = False,
                  health_seconds: float = HEALTH_SECONDS, path_exists: Callable[[str], bool] = os.path.exists,
-                 startauswahl: Startauswahl, lokal_health: Callable[[str], bool]) -> None:
+                 startauswahl: Startauswahl, lokal_health: Callable[[str], bool],
+                 sync: Callable[[], None] = os.sync, boot_id: Callable[[], str] = _boot_id) -> None:
+        self._sync, self._boot_id = sync, boot_id
         self._kanal, self._store, self._compose, self._fetch = kanal, store, compose, fetch
         self._startauswahl, self._lokal_health = startauswahl, lokal_health
         self._unlesbar_gemeldet = False
@@ -922,6 +946,17 @@ class Updater:
                 logger.warning("Unterbrochenes Update auf %s wartet: Geraet fehlt (%s)", version, ", ".join(missing))
                 return
         logger.warning("Unterbrochenes Update auf %s gefunden, starte es erneut und pruefe Gesundheit", version)
+        # Echte Wiederaufnahme, einmal je Boot: der Auftrag gilt wieder als jung (der Waechter pausiert nur fuer einen jungen
+        # Auftrag), gespeichert vor `up`, damit er die neue Kennung waehrend des Starts sieht. Ohne plausible Uhr (Boot nach
+        # Stromausfall, keine RTC) ist `since` None: nach dem NTP-Sprung wirkte ein Wanduhrwert sonst Stunden alt und beendete
+        # die Pause mitten im Start; dann zaehlt im Waechter nur der monotone Zaehler. Ein Wiederholen im selben Boot (jeder
+        # `run_once` mit offenem Auftrag) laesst `since` stehen, sonst pausierte der Waechter bei einem dauerhaften Fehler
+        # nach dem Speichern unbegrenzt. Ein liegengebliebener Auftrag (Geraet fehlt, Rueckweg, unlesbar) behaelt sein `since`.
+        boot = self._boot_id()
+        if progress.get("boot") != boot:
+            progress["since"] = time.time() if self._uhr() is not None else None
+            progress["boot"] = boot
+            state.save(self._state_path)
         try:
             self._compose.up(version)
         except bundles.ComposeError as error:
@@ -965,6 +1000,8 @@ class Updater:
             logger.warning("Update %s wartet: die Uhr (%s) steht vor dem juengsten angenommenen Zertifikat (%s)", version,
                            jetzt.isoformat(), untergrenze.isoformat())
             return WARTET_AUF_ZEIT
+        if not self._retry_freigabe(state, version, jetzt):
+            return "vorlaeufig"
         untergrenze_version = _untergrenze_version(state.current, self._version)
         if _older_or_equal(version, untergrenze_version):
             logger.error("Soll-Version %s ist nicht neuer als %s, abgelehnt (Downgrade-Schutz)", version,
@@ -1029,7 +1066,7 @@ class Updater:
             return "vorlaeufig"
         try:
             with self._compose.sperre():  # Auftrag schreiben und starten unteilbar gegen den Erststart (compose up der alten Version)
-                state.in_progress = {"version": version, "previous": state.current, "since": time.time(),
+                state.in_progress = {"version": version, "previous": state.current, "since": time.time(), "boot": self._boot_id(),
                                      "zertifikat_ab": zertifikat.not_valid_before_utc.isoformat()}
                 state.save(self._state_path)  # vor dem Umschalten: ein Stromausfall findet den Auftrag wieder
                 self._compose.up(version)
@@ -1195,7 +1232,26 @@ class Updater:
             pfad.unlink()  # ein Rest, der nicht zum jetzigen Angebot gehoert
         if not pfad.is_file():
             self._hole_archiv(urllib.parse.urljoin(paket.basis_url, archiv.datei), archiv, pfad)
-        self._docker_load(pfad)
+        offen = self._store.root / "host" / "laden-offen"
+        # Lade-Sperre vom Merker bis zu seinem Loeschen: der Erststart laedt ausserhalb der Compose-Sperre und teilt den Merker
+        with bundles.laden_sperre(self._store.root):
+            boot = self._boot_id()
+            try:
+                vorhanden = offen.read_text().split()
+            except OSError:
+                vorhanden = []
+            if vorhanden and vorhanden[0] != boot:
+                # Der Merker eines vorigen Boots gehoert dem Erststart (Z10: er heilt); ueberschriebe ihn der Updater, sahe der
+                # Erststart `alter_boot == boot` und heilte nicht. Vorlaeufig: Heilung oder ausgeschoepfte Heilung raeumt ihn
+                # beim naechsten Erststart ab, dann laedt der naechste Durchlauf. Der Inhalt steht nicht im Log.
+                raise bundles.LoadError(f"{pfad.name}: Merker laden-offen eines vorigen Boots, der Erststart heilt zuerst")
+            try:  # vor dem load gesichert (fsync der Datei und des Ordners): ein Schnitt hinterlaesst ihn dem naechsten Boot
+                dateien.schreiben_text(offen, boot + "\n", modus=dateien.LESBAR)
+            except OSError as error:  # ohne Merker nicht laden: ein Schnitt bliebe unbemerkt
+                raise bundles.LoadError(f"{pfad.name}: Merker laden-offen nicht schreibbar ({type(error).__name__})") from None
+            self._docker_load(pfad)  # ein Fehler laesst den Merker stehen: der Speicher kann halb beschrieben sein
+            self._sync()  # Docker-Speicher auf den Datentraeger, erst dann gilt das Archiv als geladen
+            offen.unlink(missing_ok=True)
         if not self._compose.has_image(archiv.ref):
             pfad.unlink(missing_ok=True)
             raise _Refused(MANIFEST_UNGUELTIG, f"Image {archiv.ref} fehlt nach dem Laden des Archivs")
@@ -1228,6 +1284,26 @@ class Updater:
             raise _Refused(grund, f"SHA-256 oder Groesse {des} passt nicht")
 
     # --- Systemwechsel (GW 6.3) ---
+
+    def _retry_freigabe(self, state: State, version: str, jetzt: datetime) -> bool:
+        """Darf `version` wieder starten? Nicht, solange der Mindestabstand nach einem Rueckweg mit RETRY_REASON laeuft
+        (`naechster_versuch`, Wanduhr); eine andere Version ist nie betroffen. Fehlt der Zeitpunkt, ist er unlesbar oder liegt
+        er ueber dem Abstand in der Zukunft, beginnt der Abstand jetzt: konservativ (lieber einmal zu spaet als zu frueh),
+        aber nie laenger als RETRY_MINDESTABSTAND_SEKUNDEN."""
+        abstand = state.retry_abstand
+        if abstand is None or abstand["version"] != version:
+            return True
+        dauer = timedelta(seconds=RETRY_MINDESTABSTAND_SEKUNDEN)
+        naechster = _zeit(abstand["naechster_versuch"])
+        if naechster is None or naechster > jetzt + dauer:
+            naechster = jetzt + dauer
+            abstand["naechster_versuch"] = naechster.isoformat()
+            state.save(self._state_path)
+        if jetzt < naechster:
+            logger.info("Update %s wartet bis %s (Mindestabstand nach einem Rueckweg, Server nicht erreichbar)", version,
+                        naechster.isoformat())
+            return False
+        return True
 
     def _system_freigabe(self, state: State, version: str, jetzt: datetime) -> bool:
         """Darf jetzt ein Systemwechsel auf `version` beginnen? Nur ohne Probestart (sonst lage `rauc install` den alten,
@@ -1324,7 +1400,7 @@ class Updater:
         # Fehlstart (`system_fehlstart`, abgelehnt): eine sichere, aber unter Umstaenden unnoetige Ablehnung.
         auftrag["phase"] = "installiert"
         state.system_installfehler = 0
-        state.in_progress = {"version": version, "previous": state.current, "since": time.time(),
+        state.in_progress = {"version": version, "previous": state.current, "since": time.time(), "boot": self._boot_id(),
                              "zertifikat_ab": paket.zertifikat.not_valid_before_utc.isoformat()}
         state.save(self._state_path)
         try:
@@ -1666,6 +1742,7 @@ class Updater:
         previous = progress.get("previous") if state.in_progress else state.current
         state.zertifikat_untergrenze = _hoehere_untergrenze(state.zertifikat_untergrenze, progress.get("zertifikat_ab"))
         state.previous, state.current, state.in_progress = previous, version, None
+        state.retry_abstand = None
         mit_system = state.system is not None
         state.system, state.system_abstand, state.system_installfehler = None, None, 0
         self._queue(state, version, "ok", "")
@@ -1694,7 +1771,8 @@ class Updater:
                 logger.error("Rueckweg auf %s gescheitert (%s), wird wiederholt", previous, error)
                 since = progress.get("since")
                 state.in_progress = {"version": version, "previous": previous,
-                                     "since": since if isinstance(since, float) else time.time(), "rollback": reason}
+                                     "since": since if since is None or isinstance(since, float) else time.time(),
+                                     "rollback": reason}
                 if not reject:
                     state.in_progress["reject"] = False
                 state.save(self._state_path)
@@ -1707,6 +1785,10 @@ class Updater:
         if reject:
             self._reject(state, version, reason, *self._installed_angebot(version))
         else:
+            if reason == RETRY_REASON:  # ohne synchrone Uhr kein Zeitpunkt: der Abstand beginnt mit der ersten
+                jetzt = self._uhr()
+                state.retry_abstand = {"version": version, "naechster_versuch": None if jetzt is None else (
+                    jetzt + timedelta(seconds=RETRY_MINDESTABSTAND_SEKUNDEN)).isoformat()}
             self._queue(state, version, "rollback", reason)
             state.save(self._state_path)
             self._flush(state)

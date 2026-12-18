@@ -163,6 +163,17 @@ def test_der_host_bestimmt_praefix_und_traeger():
     assert "des Home-Assistant-Systems" in meldungen.text(voll)
 
 
+@pytest.mark.parametrize("code", sorted(meldungen.TABELLE))
+def test_der_host_bestimmt_den_produktnamen(code):
+    meldung = meldungen.neu(code, **_beispiel(code))
+    assert "SmartHeat" not in meldungen.text(meldung, produkt="Setwell")
+
+
+def test_ohne_produktname_des_hosts_bleibt_es_bei_smartheat():
+    assert meldungen.text(meldungen.neu("meldung.nur_lesen")).startswith("SmartHeat liest nur mit")
+    assert meldungen.text(meldungen.neu("meldung.nur_lesen"), produkt="Setwell").startswith("Setwell liest nur mit")
+
+
 def test_der_zusatz_haengt_den_hinweis_zur_anderen_anlage_an():
     ohne = meldungen.text(meldungen.neu("meldung.abmeldung_boost_aktiv", werte="Vorlauf 45"))
     mit = meldungen.text(meldungen.neu("meldung.abmeldung_boost_aktiv", werte="Vorlauf 45", zusatz="zustand_andere_anlage"))

@@ -221,9 +221,9 @@ class Welt(Handgriffe, Diagnose):
         welt = self
 
         class _Host(GatewayDeviceHost):
-            def __init__(self, paths, mirror, *, host_dir):
+            def __init__(self, paths, mirror, *, host_dir, laufzeit_start=None):
                 super().__init__(paths, mirror, host_dir=host_dir, clock=welt.uhr, wall=welt.uhr.epoche,
-                                 echt=welt.uhr.epoche)
+                                 echt=welt.uhr.epoche, laufzeit_start=laufzeit_start)
 
         class _Geraet(Device):
             def __init__(self, host, data_dir, bootstrap_url, *, befehl_fehler):

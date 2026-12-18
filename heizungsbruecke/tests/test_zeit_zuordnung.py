@@ -40,6 +40,8 @@ ZUORDNUNG: list[tuple[str, str, str, str, str]] = [
      "Ablauf der Tokens und der offenen Anmeldung gegen die Zeit des Herstellers"),
     ("smartheat_gateway/drivers/vicare_cloud/driver.py", "ViCareCloudDriver.__init__", "time.time", "echt",
      "Vorgabe von wall, die an Tokenspeicher, Kontingent und API geht; der Stempel der Inventurprobe wird nirgends gelesen"),
+    ("smartheat_gateway/drivers/weishaupt_modbus/driver.py", "WeishauptModbusDriver.__init__", "time.time", "echt",
+     "Vorgabe von wall fuer den Stempel der Inventurprobe; er wird nirgends gelesen"),
 ]
 
 

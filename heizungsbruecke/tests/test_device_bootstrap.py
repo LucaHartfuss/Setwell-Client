@@ -54,6 +54,42 @@ def test_register_sends_a_signed_body_with_csr(ident, ca):
     assert antwort.zugang.endpoint == bootstrap.Endpoint("mqtt.e2e.test", 8883, ca.pem, None)
 
 
+def _zeitstempel(session):
+    return [int(aufruf[3][wire.HEADER_TIMESTAMP]) for aufruf in session.calls]
+
+
+def test_zwei_anfragen_derselben_sekunde_tragen_streng_wachsende_zeitstempel(ident, ca):
+    """Der Server uebernimmt einen neuen Code-Hash nur bei juengerem register_ts: zwei register in einer Sekunde
+    (Erstanmeldung, dann neuer Uebernahmecode) duerfen nicht denselben Zeitstempel tragen, auch nicht ueber zwei Clients."""
+    session = FakeSession(FakeResponse(200, _body(ident, ca)), FakeResponse(200, _body(ident, ca)),
+                          FakeResponse(200, _body(ident, ca)))
+    _client(ident, session).register(**ARGS)
+    _client(ident, session).register(**ARGS)
+    _client(ident, session).certificate()
+    assert _zeitstempel(session) == [NOW, NOW + 1, NOW + 2]
+
+
+def test_springt_die_uhr_vor_gilt_die_uhrzeit(ident, ca):
+    session = FakeSession(FakeResponse(200, _body(ident, ca)), FakeResponse(200, _body(ident, ca)),
+                          FakeResponse(200, _body(ident, ca)))
+    _client(ident, session).register(**ARGS)
+    _client(ident, session).register(**ARGS)
+    spaeter = bootstrap.BootstrapClient(BASE, ident, session=session, now=lambda: NOW + 100.7)
+    spaeter.register(**ARGS)
+    assert _zeitstempel(session) == [NOW, NOW + 1, NOW + 100]
+
+
+def test_verschiedene_geraete_beeinflussen_ihre_zeitstempel_nicht(ident, ca, tmp_path):
+    andere = identity.load_or_create(tmp_path / "anderes_geraet")
+    assert andere.device_id != ident.device_id
+    session = FakeSession(FakeResponse(200, _body(ident, ca)), FakeResponse(200, _body(ident, ca)),
+                          FakeResponse(200, _body(andere, ca)))
+    _client(ident, session).register(**ARGS)
+    _client(ident, session).register(**ARGS)
+    _client(andere, session).register(**ARGS)
+    assert _zeitstempel(session) == [NOW, NOW + 1, NOW]
+
+
 @pytest.mark.parametrize("wert", [float("nan"), float("inf"), float("-inf")])
 def test_der_bootstrap_sendet_nie_eine_nicht_endliche_zahl(ident, ca, wert):
     """allow_nan=False; Bootstrap.holen faengt die Ausnahme (Backoff), die Anfrage geht nie raus."""

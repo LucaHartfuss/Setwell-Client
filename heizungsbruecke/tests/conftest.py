@@ -53,6 +53,17 @@ def _tag_der_tageszaehler_zuruecksetzen():
     write_budget._tag = None
 
 
+@pytest.fixture(autouse=True)
+def _bootstrap_zeitstempel_zuruecksetzen():
+    """Der letzte Anfrage-Zeitstempel je Geraet ist prozessweit (der Client wird je Aufruf neu gebaut): je Test frisch,
+    damit feste Testuhren nicht vom Vorlauf eines anderen Tests verschoben werden."""
+    from smartheat_device import bootstrap
+
+    bootstrap._LETZTER_TS.clear()
+    yield
+    bootstrap._LETZTER_TS.clear()
+
+
 @pytest.fixture(scope="session")
 def _anker_datei(tmp_path_factory):
     """Die oeffentlichen Teile der Testkette (device_helpers.ANKER_AKTIV und ANKER_RESERVE) als Datei."""

@@ -32,6 +32,16 @@ def test_valid_ha_configuration_passes_and_the_host_sees_all_of_it():
     assert sicht["raumfuehler"] == ["sensor.wohnzimmer_thermostat_temperatur"] and "bindung" in sicht
 
 
+def test_the_ha_host_gets_the_whole_document_without_a_lever_set_requirement():
+    """Der HA-Weg ist unveraendert: der Rueckruf bekommt das Dokument (kein `hebelsatz` im Bindungs-Dict als Zwang),
+    die Pruefung des Hebelsatzes gegen den Treiber gibt es nur auf dem Gateway-Weg."""
+    seen = []
+    assert _geprueft(ha_konfiguration(), None, host=cc.HOST_HA, treiber_pruefen=lambda k: seen.append(k)) is None
+    assert len(seen) == 1
+    bindung = kreisansicht.erste(seen[0])["bindung"]
+    assert bindung and "hebelsatz" not in bindung
+
+
 def test_host_details_become_role_rejection():
     details = {"feld": "heat_limit", "regel": "unbekannt"}
     ablehnung = _geprueft(ha_konfiguration(), None, host=cc.HOST_HA, treiber_pruefen=lambda k: details)

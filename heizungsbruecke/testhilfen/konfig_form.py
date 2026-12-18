@@ -6,7 +6,7 @@ from collections.abc import Mapping
 #: Anbindungswege (Kopie der Abbildung aus der Bindung; die Tests pruefen den Vertrag, nicht diese Tabelle)
 _WEG_DER_PLATTFORM = {"mypyllant": "vaillant_myvaillant", "mqtt": "vaillant_ebus", "vicare": "viessmann_vicare",
                       "weishaupt_modbus": "weishaupt_modbus"}
-_WEG_DES_TREIBERS = {"vicare_cloud": "viessmann_vicare", "simulation": "simulation"}
+_WEG_DES_TREIBERS = {"vicare_cloud": "viessmann_vicare", "simulation": "simulation", "weishaupt_modbus": "weishaupt_modbus"}
 KREIS_FELDER = ("hebelsatz", "verteilsystem", "bindung", "abo", "ursprungswerte")
 HUELLE = ("schema", "version")
 #: Flache Angaben, die einen Platz im Dokument haben; alles andere gilt als Fremdfeld und bleibt oben im Dokument.

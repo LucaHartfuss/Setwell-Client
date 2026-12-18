@@ -4,7 +4,7 @@
 # RAUC-System-Bundle mit dem Release-Schluessel (Hardware-Token oder Test-Kette) und laedt das Bundle per scp in die Ablage.
 #
 # Aufruf:  release_lokal.sh VERSION --art ART --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL
-#                           [--roots DATEI] [--aus DIR] [--ohne-system] [--probe | --labor [--anker DATEI]]
+#                           [--roots DATEI] [--aus DIR] [--ohne-system] [--ohne-cache] [--probe | --labor [--anker DATEI]]
 #   VERSION       x.y.z, ohne "v"; der Tag heisst gateway-vVERSION.
 #   --art ART     sicherheit | funktion | treiberfix (Pflicht): Art der Aenderung, steht im signierten Manifest. Bei
 #                 `sicherheit` verweigert verify_bundle.py, wenn der Changelog der Version einen Eintrag unter „Funktion“ hat.
@@ -22,7 +22,8 @@
 #                 System gebaut wird.
 #   --ohne-system Nur das Container-Bundle, ohne Werks-Image und System-Bundle (das Manifest nennt dann kein `system`,
 #                 min_updater_version bleibt 0.8.0): fuer Releases, in denen sich das System nicht geaendert hat.
-#   --aus DIR     Arbeitsordner (Standard: $HOME/setwell-release/<VERSION>, dort sucht tools/bespielen.py das Werks-Image;
+#   --ohne-cache  Liest und schreibt den Cache nicht (siehe unten); alles wird neu gebaut.
+#   --aus DIR    Arbeitsordner (Standard: $HOME/setwell-release/<VERSION>, dort sucht tools/bespielen.py das Werks-Image;
 #                 bei --probe ein neuer Ordner unter $TMPDIR, der am Ende geloescht wird). Der Ordner bleibt, ausser bei
 #                 --probe oder einem Fehler (dann wird ein vom Skript angelegter Ordner geloescht, ein vorhandener behaelt
 #                 seinen Inhalt).
@@ -83,13 +84,27 @@
 # Abfrage durch openssl auf /dev/tty, bis zu dreimal, danach Abbruch vor dem Bau). Die Signierschritte (signieren.py, rauc_bundle.py) laufen bei einem Fehler bis
 # zu dreimal, ohne den Bau davor zu wiederholen; openssl fragt dann erneut. Bei pkcs11: keine Probe, ein Versuch je Schritt
 # (falsche PINs koennen das Token sperren). Das Skript speichert die Passphrase nie.
+# Cache: Das Image-Archiv (rund 10 min Bau) und das CycloneDX-SBOM werden unter $SHG_RELEASE_CACHE (Standard
+# $HOME/setwell-release/cache, Modus 0700, ausserhalb des Repos: im Repo Fehler) abgelegt, je Schritt hoechstens 5 Eintraege.
+# Schluessel (release_cache.py key): Commit, Diff, Inhalt unversionierter Dateien, jede Datei des Build-Kontexts auf der
+# Platte unter den COPY-Quellen des Dockerfiles (auch git-ignorierte, mit Dateimodus; ausser was Dockerfile.dockerignore
+# ausschliesst), Zeitstempel, Version von buildx und Docker-Server, Builder (Name, Treiber, BuildKit-Version), BUILDX_BUILDER,
+# DOCKER_HOST, DOCKER_CONTEXT samt aktivem Docker-Kontext (`docker context show`), SBOM-Generator, Plattform und bei --anker die Anker-Datei; beim SBOM Inhalt des Archivs und syft-Image. Nach
+# dem Bau wird der Schluessel neu berechnet: hat sich der Kontext waehrend des Baus geaendert, wird nichts abgelegt (WARNUNG).
+# Ein Treffer verlangt Schluessel, Groesse und SHA-256 des Eintrags (Abweichung: Eintrag geloescht, neu gebaut) und wird mit
+# "aus Cache: ..." gemeldet. Die Pruefsumme schuetzt vor Beschaedigung, nicht vor jemandem mit Schreibrecht auf den Cache:
+# der Cache-Ordner muss dem Benutzer gehoeren und fuer andere unbeschreibbar sein, sonst bleibt der Cache aus. Ein echter
+# Release (weder --probe noch --labor) bricht ab, wenn git-ignorierte Dateien unter den COPY-Quellen liegen, die die
+# Dockerfile.dockerignore (Whitelist) nicht ausschliesst; die Meldung nennt den Befehl `git clean -fdX`. Nie im Cache:
+# Manifest, Signatur, Bundle, System-Bundle, Werks-Image, Schluessel und Passphrase; Tag-, Roots- und Baum-Pruefung,
+# verify_bundle.py und die Signatur laufen bei einem Treffer unveraendert.
 # Umgebung: PYTHON (Standard python3, braucht cryptography und PyYAML: gateway/release/requirements.txt).
 set -euo pipefail
 umask 022
 
 usage() {
   echo "Aufruf: $0 VERSION --art sicherheit|funktion|treiberfix --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL" \
-       "[--roots DATEI] [--aus DIR] [--ohne-system] [--probe | --labor [--anker DATEI]]" >&2
+       "[--roots DATEI] [--aus DIR] [--ohne-system] [--ohne-cache] [--probe | --labor [--anker DATEI]]" >&2
   exit 2
 }
 fehler() { echo "FEHLER: $*" >&2; exit 1; }
@@ -97,7 +112,7 @@ fehler() { echo "FEHLER: $*" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 version="$1"; shift
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FEHLER: Version muss x.y.z sein: $version" >&2; exit 2; }
-schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""; anker=""
+schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""; anker=""; ohne_cache=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --art) [ $# -ge 2 ] || usage; art="$2"; shift 2 ;;
@@ -109,6 +124,7 @@ while [ $# -gt 0 ]; do
     --probe) probe=1; shift ;;
     --labor) labor=1; shift ;;
     --ohne-system) ohne_system=1; shift ;;
+    --ohne-cache) ohne_cache=1; shift ;;
     --device-api-url) [ $# -ge 2 ] || usage; api_url="$2"; shift 2 ;;
     --portal-base-url) [ $# -ge 2 ] || usage; portal_url="$2"; shift 2 ;;
     *) usage ;;
@@ -139,6 +155,31 @@ roots_gegeben="$roots"
 roots="${roots:-$repo/gateway/host/release-roots.pem}"
 py() { "${PYTHON:-python3}" "$@"; }
 tag="gateway-v$version"
+
+# Cache fuer OCI-Archiv und CycloneDX-SBOM (release_cache.py): ausserhalb des Repos, sonst wuerde er Teil des Schluessels und
+# des Build-Kontexts. Schluessel, Groesse und Pruefsumme eines Eintrags werden beim Holen geprueft; abgelegt wird nur, was
+# das Skript selbst gebaut und geprueft hat.
+cache_an=1; [ "$ohne_cache" = 0 ] || cache_an=0
+cache=""
+if [ "$cache_an" = 1 ]; then
+  cache="${SHG_RELEASE_CACHE:-${HOME:+$HOME/setwell-release/cache}}"
+  [ -n "$cache" ] || fehler "Cache-Ort unbekannt: HOME oder SHG_RELEASE_CACHE setzen (oder --ohne-cache)"
+  cache="$(realpath -m -- "$cache")"
+  repo_echt="$(cd "$repo" && pwd -P)"
+  if [ "$cache" = "$repo_echt" ] || [[ "$cache" == "$repo_echt"/* ]]; then
+    fehler "Cache-Ort $cache liegt im Repo: einen Ordner ausserhalb waehlen (SHG_RELEASE_CACHE) oder --ohne-cache"
+  fi
+fi
+# $1 = Schritt, $2 = Schluessel, $3 = Zieldatei: Treffer (Exit 0) nur bei passendem Schluessel und Pruefsumme.
+cache_hole() {
+  [ "$cache_an" = 1 ] || return 1
+  py "$here/release_cache.py" hole "$cache" "$1" "$2" "$3" >&2
+}
+# $1 = Schritt, $2 = Schluessel, $3 = Quelldatei; ein Fehler beim Ablegen bricht den Release nicht ab.
+cache_ablegen() {
+  [ "$cache_an" = 1 ] || return 0
+  py "$here/release_cache.py" ablegen "$cache" "$1" "$2" "$3" >&2 || echo "WARNUNG: $1 nicht im Cache abgelegt ($cache)" >&2
+}
 
 # Alles pruefen, bevor etwas gebaut oder angelegt wird.
 [[ "$schluessel" == pkcs11:* ]] || [ -f "$schluessel" ] || fehler "Schluesseldatei fehlt"
@@ -241,6 +282,9 @@ if [ "$probe" = 0 ] && [ "$labor" = 0 ]; then
   rm -f "$roots_liste"
   [ "$(git -C "$repo" rev-parse "$tag^{commit}")" = "$(git -C "$repo" rev-parse HEAD)" ] \
     || fehler "HEAD ist nicht der Commit von $tag (erst den Tag auschecken)"
+  # Git-ignorierte Dateien unter den COPY-Quellen landeten im signierten Image, ohne dass `git status` sie zeigt.
+  py "$here/release_cache.py" pruefen --repo "$repo" --dockerfile "$repo/gateway/Dockerfile" >&2 \
+    || fehler "Git-ignorierte Dateien im Build-Kontext (Liste und Aufraeumbefehl oben): erst aufraeumen, dann Release"
 fi
 # Bei einer PEM-Datei: die Passphrase gleich pruefen, nicht erst beim Signieren nach dem langen Bau, aber erst nach den
 # billigen Pruefungen (wer die Passphrase tippt, soll nicht danach an einer Vorbedingung scheitern) und vor Ausgabepfaden
@@ -314,13 +358,54 @@ if [ -n "$anker" ]; then
   cp --remove-destination -- "$anker" "$kontext/heizungsbruecke/src/smartheat_device/anker.pem" || fehler "Anker-Datei nicht in den Build-Kontext kopiert"
   bau_kontext="$kontext"
 fi
-docker buildx build --platform linux/arm64 --attest "type=sbom,generator=$SBOM_GENERATOR" -f "$bau_kontext/gateway/Dockerfile" \
-  --build-arg "SOURCE_DATE_EPOCH=$epoche" --output "type=oci,dest=$archiv,rewrite-timestamp=true" "$bau_kontext" >&2
+# Cache (release_cache.py): Schluessel des Archivs aus Commit, Diff, unversionierten Dateien, Zeitstempel, Werkzeug-Versionen,
+# SBOM-Generator, Plattform und Anker-Datei; ein Treffer ersetzt nur den Bau, alles danach laeuft neu.
+cache_schluessel_archiv=""
+if [ "$cache_an" = 1 ]; then
+  buildx_version="$(docker buildx version)" && [ -n "$buildx_version" ] || fehler "docker buildx version nicht lesbar (Cache-Schluessel)"
+  docker_version="$(docker version --format '{{.Server.Version}}')" && [ -n "$docker_version" ] \
+    || fehler "docker version nicht lesbar (Cache-Schluessel)"
+  # Builder und BuildKit (Name, Treiber, Version; ohne die wechselnden Zeilen wie "Last Activity"), Builder-Wahl und Docker-Host
+  # gehoeren zum Schluessel: derselbe Quelltext baut mit einem anderen Builder ein anderes Archiv.
+  buildx_auskunft="$(docker buildx inspect --bootstrap | grep -E '^(Name|Driver|BuildKit version):')" && [ -n "$buildx_auskunft" ] \
+    || fehler "docker buildx inspect nicht lesbar (Cache-Schluessel)"
+  docker_kontext="$(docker context show)" && [ -n "$docker_kontext" ] || fehler "docker context show nicht lesbar (Cache-Schluessel)"
+  schluessel_args=(--repo "$repo" --dockerfile "$repo/gateway/Dockerfile" --extra "epoche=$epoche" --extra "buildx=$buildx_version"
+                   --extra "docker=$docker_version" --extra "buildx-builder=${BUILDX_BUILDER-}" --extra "docker-host=${DOCKER_HOST-}"
+                   --extra "docker-context=${DOCKER_CONTEXT-}" --extra "docker-context-aktiv=$docker_kontext"
+                   --extra "builder=$buildx_auskunft" --extra "sbom-generator=$SBOM_GENERATOR" --extra "plattform=linux/arm64")
+  [ -z "$anker" ] || schluessel_args+=(--datei "$anker")
+  cache_schluessel_archiv="$(py "$here/release_cache.py" key "${schluessel_args[@]}")" || fehler "Cache-Schluessel des Archivs nicht berechnet"
+fi
+if ! cache_hole oci-archiv "$cache_schluessel_archiv" "$archiv"; then
+  docker buildx build --platform linux/arm64 --attest "type=sbom,generator=$SBOM_GENERATOR" -f "$bau_kontext/gateway/Dockerfile" \
+    --build-arg "SOURCE_DATE_EPOCH=$epoche" --output "type=oci,dest=$archiv,rewrite-timestamp=true" "$bau_kontext" >&2
+  # Der Schluessel gilt nur, wenn der Kontext nach dem Bau noch derselbe ist (ein Bau, der Dateien im Repo veraendert, haette
+  # sonst einen Eintrag unter dem Schluessel des Zustands davor).
+  if [ "$cache_an" = 1 ]; then
+    cache_schluessel_nach_bau="$(py "$here/release_cache.py" key "${schluessel_args[@]}")" || cache_schluessel_nach_bau=""
+    if [ "$cache_schluessel_nach_bau" = "$cache_schluessel_archiv" ]; then
+      cache_ablegen oci-archiv "$cache_schluessel_archiv" "$archiv"
+    else
+      echo "WARNUNG: oci-archiv nicht im Cache abgelegt: der Build-Kontext hat sich waehrend des Baus geaendert" >&2
+    fi
+  fi
+fi
 if [ -n "$anker" ]; then rm -rf "${kontext:?}"; fi
-# CycloneDX-SBOM des Image-Archivs (SG-16; --attest type=sbom oben liefert SPDX als Attestierung im Archiv).
-docker run --rm --network none --security-opt label=disable -e SYFT_CHECK_FOR_APP_UPDATE=false \
-  -v "$archiv:/image.oci.tar:ro" "$SYFT_IMAGE" scan oci-archive:/image.oci.tar -o cyclonedx-json >"$sbom" \
-  || fehler "syft: CycloneDX-SBOM nicht erzeugt"
+# CycloneDX-SBOM des Image-Archivs (SG-16; --attest type=sbom oben liefert SPDX als Attestierung im Archiv). Schluessel:
+# Inhalt des Archivs und syft-Image; die Form des Ergebnisses wird auch bei einem Treffer geprueft.
+cache_schluessel_sbom=""
+if [ "$cache_an" = 1 ]; then
+  cache_schluessel_sbom="$(py "$here/release_cache.py" key --extra "syft=$SYFT_IMAGE" --datei "$archiv")" \
+    || fehler "Cache-Schluessel des SBOM nicht berechnet"
+fi
+if ! cache_hole sbom "$cache_schluessel_sbom" "$sbom"; then
+  docker run --rm --network none --security-opt label=disable -e SYFT_CHECK_FOR_APP_UPDATE=false \
+    -v "$archiv:/image.oci.tar:ro" "$SYFT_IMAGE" scan oci-archive:/image.oci.tar -o cyclonedx-json >"$sbom" \
+    || fehler "syft: CycloneDX-SBOM nicht erzeugt"
+  grep -q '"bomFormat": *"CycloneDX"' "$sbom" || fehler "syft: $sbom ist kein CycloneDX-Dokument"
+  cache_ablegen sbom "$cache_schluessel_sbom" "$sbom"
+fi
 grep -q '"bomFormat": *"CycloneDX"' "$sbom" || fehler "syft: $sbom ist kein CycloneDX-Dokument"
 # Bundle bauen, gegen den Tag pruefen, signieren: $1 = Ordner, weitere Argumente fuer build_bundle.py (--system DATEI).
 bundle_bauen() {

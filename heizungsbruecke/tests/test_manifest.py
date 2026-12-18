@@ -162,3 +162,10 @@ def test_build_manifest_traegt_die_raumsensoren_je_raumnummer():
 
 def test_build_manifest_ohne_raumsensoren_hat_keine_raumrefs():
     assert build_manifest(BASE, ROOM_ACTUAL).raum_refs == {}
+
+
+def test_der_ha_weg_verlangt_auch_mit_nur_lese_rollen_alle_rollen_des_hebelsatzes():
+    """Die Erleichterung fuer Nur-Lese-Treiber gilt nur im Gateway (Treiber ohne Hebel), nie im HA-Weg."""
+    lesend = {"room_target": "sensor.t", "outdoor_temp": "sensor.o"}
+    with pytest.raises(ManifestError, match="shift_current.*mode_select.*setpoint_comfort.*setpoint_setback"):
+        build_manifest(lesend, ROOM_ACTUAL, "weishaupt_wwp_basis")

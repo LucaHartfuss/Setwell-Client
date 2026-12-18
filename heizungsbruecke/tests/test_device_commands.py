@@ -202,6 +202,54 @@ def test_no_foreign_name_reaches_the_details(tmp_path):
     assert "GEHEIMER-NAME" not in json.dumps(sent.results) and len(sent.results) == 2
 
 
+LOGIN_ERGEBNIS = {"state_hash": "a" * 64, "authorize_url": "https://iam.example/idp/v3/authorize?state=geheim-state-xyz"}
+
+
+def _login_register(tmp_path, sent, calls):
+    register = cmd.CommandRegister(tmp_path, sent)
+    register.register("driver_login", lambda payload: calls.append(1) or cmd.Done(dict(LOGIN_ERGEBNIS)))
+    return register
+
+
+def test_a_volatile_result_goes_up_in_full_but_the_store_keeps_only_the_failure(tmp_path):
+    sent, calls = Sent(), []
+    register = _login_register(tmp_path, sent, calls)
+    register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    assert sent.results == [_ok(result=LOGIN_ERGEBNIS)]
+    gespeichert = (tmp_path / "befehle.json").read_text()
+    assert "authorize_url" not in gespeichert and "geheim-state-xyz" not in gespeichert
+    assert "login_fehlgeschlagen" in gespeichert
+
+
+def test_a_duplicate_or_a_restart_repeats_the_failure_for_a_volatile_result_and_never_runs_again(tmp_path):
+    sent, calls = Sent(), []
+    register = _login_register(tmp_path, sent, calls)
+    register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    neu = _login_register(tmp_path, sent, calls)
+    neu.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    assert calls == [1]
+    assert sent.results[1:] == [_fail("login_fehlgeschlagen")] * 2
+
+
+def test_a_volatile_result_never_reaches_the_log(tmp_path, caplog):
+    sent, calls = Sent(), []
+    with caplog.at_level(logging.DEBUG):
+        register = _login_register(tmp_path, sent, calls)
+        register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+        register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    assert "geheim-state-xyz" not in caplog.text and "authorize_url" not in caplog.text
+
+
+def test_a_result_without_volatile_fields_is_stored_in_full(tmp_path):
+    sent = Sent()
+    register = cmd.CommandRegister(tmp_path, sent)
+    register.register("driver_login", lambda payload: cmd.Done({"state_hash": "a" * 64}))
+    register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    register.empfangen(_command("driver_login", payload={"phase": "begin"}))
+    assert sent.results == [_ok(result={"state_hash": "a" * 64})] * 2
+
+
 def test_a_malformed_duplicate_does_not_replace_the_stored_result(tmp_path):
     sent = Sent()
     register = cmd.CommandRegister(tmp_path, sent)

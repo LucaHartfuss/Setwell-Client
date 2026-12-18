@@ -474,6 +474,9 @@ def test_manifest_requires_the_roles_of_the_lever_set(data_dir, clock):
     class Partial:
         description = driver.description
 
+        def has(self, hebel):
+            return True
+
         def signals(self):
             return {"outdoor_temp": "treiber:outdoor_temp"}
 

@@ -19,7 +19,7 @@ _.userdata  # smartheat_gateway/bus.py: Parameter der paho-Callback-Signatur
 
 # --- http.server: BaseHTTPRequestHandler ruft die Methoden ueber ihren Namen ---
 _.do_GET  # smartheat_gateway/diagnose.py: Antwort auf GET
-_.do_POST  # smartheat_gateway/diagnose.py: Antwort auf POST (/anmelden, /code)
+_.do_POST  # smartheat_gateway/diagnose.py: Antwort auf POST (/wlan)
 _.log_message  # smartheat_gateway/diagnose.py: ueberschreibt das Zugriffslog (still)
 _.send_response  # smartheat_gateway/diagnose.py: ueberschreibt die Antwort ohne Server-Kopf (kein Banner, S-13)
 _.send_error  # smartheat_gateway/diagnose.py: ueberschreibt die Fehlerseite der Basisklasse (nennt Methode und Version)
@@ -31,9 +31,6 @@ _.request_queue_size  # smartheat_gateway/diagnose.py: Attribut von socketserver
 
 # --- Bespiel-Station (AP-05b) und Tests: erzeugt das Feld passwort von werk.json ---
 _.passwort_eintrag  # smartheat_gateway/anmeldung.py: Aufrufer sind die Station (AP-05b) und gateway/tests/test_anmeldung.py
-
-# --- Pfad der Frische-Meldung: der Host-Updater schreibt die Datei, die Laufzeit liest sie erst mit der Anzeige ---
-_.updates_veraltet  # smartheat_gateway/paths.py: Pfad von data/updates_veraltet.json, Leser (Laufzeit) folgt
 
 # --- Signalhandler: signal.signal ruft handler(signum, frame) ---
 _.signum  # smartheat_gateway/runtime_main.py _terminate

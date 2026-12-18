@@ -3,9 +3,13 @@ Description=SmartHeat-Gateway Ablage: Ordner, Besitzer und Modi unter @ROOT@ ang
 # Schnell und rein lokal (Sekunden): Updater und Hoststatus warten nur hierauf, nicht auf das Laden der Container-Archive
 # (smartheat-firstboot, dauert Minuten). Der Updater muss nach dem Probestart spaetestens etwa 7 min nach dem Boot laufen.
 RequiresMountsFor=@ROOT@
+# Nach einem Fehlschlag alle 10 s neu versuchen, ohne Startlimit (sonst bliebe die Ablage bis zum naechsten Boot aus).
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=10
 RemainAfterExit=yes
 Environment=PYTHONPATH=/opt/smartheat/host
 EnvironmentFile=/opt/smartheat/gateway.env

@@ -18,6 +18,17 @@ SERVER_PROTOCOL = SERVER_REPO / "src" / "heizungsserver" / "geraete" / "device_p
 MARKER = "# --- Server-Regeln (nicht im Vertrag) ---"
 
 
+def test_driver_login_begin_returns_state_hash_and_a_bounded_authorize_url():
+    assert wire.COMMANDS["driver_login"].result == ("state_hash", "authorize_url")
+    assert wire.AUTHORIZE_URL_MAX_ZEICHEN == 2048
+
+
+def test_the_volatile_result_fields_are_result_fields_with_a_reason_of_the_kind():
+    for kind, (felder, grund) in wire.FLUECHTIGE_ERGEBNISSE.items():
+        assert set(felder) <= set(wire.COMMANDS[kind].result)
+        assert grund in wire.command_errors(kind)
+
+
 def vertragsteil(text: str) -> str:
     """Quelltext ab der ersten Anweisung nach Modul-Docstring und Importen bis vor MARKER bzw. bis zum Ende, ohne
     Leerzeilen am Rand. Dieselbe Regel nutzt tools/contract_check.py."""
@@ -50,7 +61,8 @@ def test_the_update_fields_are_part_of_the_contract():
     assert wire.UPDATES_FUNKTIONEN == ("automatisch", "aufschub", "aus")
     assert wire.UPDATES_SICHERHEIT == ("automatisch", "aus")
     assert wire.SOFTWARE_FIELDS[-1] == "einmalig"
-    assert wire.HELLO_OPTIONAL == ("device_state", "auto_update", "integration_version", "seriennummer")
+    assert wire.HELLO_OPTIONAL == ("device_state", "auto_update", "integration_version", "seriennummer",
+                                    "startbericht")
     assert {"manifest_abgelaufen", "einstellung_aus"} <= set(wire.SOFTWARE_ERRORS)
     assert {"system_download", "system_installation", "system_fehlstart", "system_ungesund",
             "system_netzprobe"} <= set(wire.SOFTWARE_ERRORS)
