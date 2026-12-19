@@ -361,21 +361,13 @@ class FakeResponse:
 
     @property
     def content(self) -> bytes:
-        """Die rohen Bytes wie bei `requests`: Bytes oder Text unveraendert (auch kaputtes JSON, `NaN`, `1e999`), ein
-        Objekt als JSON, kein Koerper als leere Antwort."""
+        """Die rohen Bytes wie bei `requests`: Bytes unveraendert (auch kaputtes JSON, `NaN`, `1e999`), jedes andere
+        Objekt als JSON (ASCII-escaped, auch Surrogat-Texte), kein Koerper als leere Antwort."""
         if self._body is None:
             return b""
         if isinstance(self._body, bytes):
             return self._body
-        if isinstance(self._body, str):
-            return self._body.encode()
         return json.dumps(self._body).encode()
-
-    def json(self):
-        """Wie `requests`: liest `NaN` und `1e999` ohne Einspruch."""
-        if isinstance(self._body, (bytes, str)) or self._body is None:
-            return json.loads(self.content)
-        return self._body
 
 
 class FakeSession:

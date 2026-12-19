@@ -216,13 +216,30 @@ def test_a_non_json_answer_is_unavailable(ident):
         _client(ident, FakeSession(FakeResponse(200, None))).register(**ARGS)
 
 
-@pytest.mark.parametrize("zahl", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
-def test_an_answer_with_a_non_finite_number_is_unavailable(ident, ca, zahl):
-    """Wie kaputtes JSON: die ganze Antwort zaehlt nicht, auch wenn sie sonst gueltig und unterschrieben waere."""
-    roh = json.dumps(_body(ident, ca)).replace('"poll_after": 60', f'"poll_after": {zahl}').encode()
-    assert zahl.encode() in roh
+class _SignierteRohAntwort(FakeSession):
+    """Liefert die vom Testschluessel signierte Antwort, nur dass die Zahl im Text so steht, wie ein Server sie
+    sendet (`1e999` statt `Infinity`); die Unterschrift gilt dem Koerper mit dem nicht endlichen Wert."""
+
+    def __init__(self, wert, text, *answers) -> None:
+        super().__init__(*answers)
+        self.wert, self.text = wert, text
+
+    def request(self, method, url, data=None, headers=None, timeout=None):
+        antwort = super().request(method, url, data, headers, timeout)
+        roh = antwort.content.replace(json.dumps(self.wert).encode(), self.text.encode())
+        assert self.text.encode() in roh
+        return FakeResponse(200, roh, signieren=False)
+
+
+@pytest.mark.parametrize("zahl, wert", [
+    ("NaN", float("nan")), ("Infinity", float("inf")), ("-Infinity", float("-inf")),
+    ("1e999", float("inf")), ("-1e999", float("-inf")),
+])
+def test_an_answer_with_a_non_finite_number_is_unavailable(ident, ca, zahl, wert):
+    """Wie kaputtes JSON: die ganze Antwort zaehlt nicht, auch wenn sie sonst gueltig und unterschrieben ist."""
+    antwort = FakeResponse(200, {**_body(ident, ca), "poll_after": wert})
     with pytest.raises(bootstrap.Unavailable, match="keine gueltige Antwort"):
-        _client(ident, FakeSession(FakeResponse(200, roh, signieren=False))).register(**ARGS)
+        _client(ident, _SignierteRohAntwort(wert, zahl, antwort)).register(**ARGS)
 
 
 def test_storage_roundtrip(tmp_path, ident, ca):
