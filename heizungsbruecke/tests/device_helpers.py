@@ -359,10 +359,15 @@ class FakeResponse:
         self._body = body
         self.signieren = signieren
 
-    def json(self):
+    @property
+    def content(self) -> bytes:
+        """Die rohen Bytes wie bei `requests`: Bytes unveraendert (auch kaputtes JSON, `NaN`, `1e999`), jedes andere
+        Objekt als JSON (ASCII-escaped, auch Surrogat-Texte), kein Koerper als leere Antwort."""
         if self._body is None:
-            raise ValueError("kein JSON")
-        return self._body
+            return b""
+        if isinstance(self._body, bytes):
+            return self._body
+        return json.dumps(self._body).encode()
 
 
 class FakeSession:
