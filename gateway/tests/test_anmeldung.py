@@ -160,6 +160,17 @@ def test_werk_lesen_lehnt_einen_falschen_uebernahme_hash_und_das_alte_format_ab(
     assert werk_lesen(pfad) is None
 
 
+@pytest.mark.parametrize("zahl", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+def test_werk_lesen_lehnt_eine_nicht_endliche_zahl_schon_beim_json_ab(tmp_path, caplog, zahl):
+    """Auch ein Zahlenliteral, das als unendlich gelesen wuerde, ist kein JSON dieser Datei: abgelehnt als Ganzes,
+    nicht erst als falscher Feldtyp."""
+    pfad = tmp_path / "werk.json"
+    pfad.write_text(json.dumps(WERK).replace('"Raspberry Pi 5"', zahl))
+    with caplog.at_level("WARNING"):
+        assert werk_lesen(pfad) is None
+    assert "kein JSON-Objekt" in caplog.text and "Feld " not in caplog.text
+
+
 def test_werk_lesen_verlangt_den_uebernahme_hash(tmp_path):
     pfad = tmp_path / "werk.json"
     pfad.write_text(json.dumps({name: wert for name, wert in WERK.items() if name != "uebernahme_hash"}))

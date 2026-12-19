@@ -216,6 +216,15 @@ def test_a_non_json_answer_is_unavailable(ident):
         _client(ident, FakeSession(FakeResponse(200, None))).register(**ARGS)
 
 
+@pytest.mark.parametrize("zahl", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+def test_an_answer_with_a_non_finite_number_is_unavailable(ident, ca, zahl):
+    """Wie kaputtes JSON: die ganze Antwort zaehlt nicht, auch wenn sie sonst gueltig und unterschrieben waere."""
+    roh = json.dumps(_body(ident, ca)).replace('"poll_after": 60', f'"poll_after": {zahl}').encode()
+    assert zahl.encode() in roh
+    with pytest.raises(bootstrap.Unavailable, match="keine gueltige Antwort"):
+        _client(ident, FakeSession(FakeResponse(200, roh, signieren=False))).register(**ARGS)
+
+
 def test_storage_roundtrip(tmp_path, ident, ca):
     answer = bootstrap._antwort(_body(ident, ca, state="uebernommen", alpn="x-amzn-mqtt-ca"))
     assert bootstrap.laden(tmp_path) is None and bootstrap.device_state(tmp_path) is None
