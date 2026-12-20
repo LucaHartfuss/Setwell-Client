@@ -1049,13 +1049,16 @@ class LeverPipeline:
         """Fehlende Werte des Wiederherstellungspunkts (erster Boost vor der ersten Serverantwort) einmalig von der
         Anlage lesen und speichern. None, wenn das nicht geht oder der Punkt noch nicht gespeichert ist -- ausser
         (allow_saved_fallback) auf dem zuletzt gespeicherten Punkt (_POINT_SAVED). Laeuft schon ein Boost, steht die
-        Anlage auf Boost-Werten: dann wird nichts gelesen. Hebel, die der Ursprungs-Sperre unterliegen, werden nicht
-        gelesen (sie werden ohnehin nicht geschrieben): ihr Lesefehler soll den Punkt der freien Hebel nicht hindern."""
+        Anlage auf Boost-Werten: dann wird nichts gelesen. Die fehlenden Hebel werden einzeln gelesen: jeder lesbare
+        Wert kommt in den Punkt, auch der eines gesperrten Hebels (die Sperre kann im Boost fallen, dann schreibt das
+        Durchsetzen ihn und das Ende muss ihn zurueckstellen). Scheitert nur das Lesen eines Hebels, der der
+        Ursprungs-Sperre unterliegt (er wird ohnehin nicht geschrieben), gilt der Punkt ohne ihn; scheitert ein freier
+        Hebel, gibt es keinen Punkt."""
         state = self._store.state
         point = state.restore_point
         missing = [
             lever for lever in self._boost_levers()
-            if self._binding.has(lever) and point.get(lever) is None and not self._ursprung_gesperrt(lever)
+            if self._binding.has(lever) and point.get(lever) is None
         ]
         if state.boost_active or state.emergency_boost_active:
             if missing:
@@ -1073,14 +1076,24 @@ class LeverPipeline:
                 logger.warning("Wiederherstellungspunkt nicht gespeichert (backup.json): %s", lesbar(str(error)))
                 return self._saved_fallback() if allow_saved_fallback else None
             return _POINT_CURRENT
-        try:
-            live = {lever: self._binding.read(lever) for lever in missing}
-        except Exception as error:
-            logger.warning("Wiederherstellungspunkt nicht lesbar (%s): %s", ", ".join(missing), lesbar(str(error)))
+        live: dict[str, float] = {}
+        fehlt: list[str] = []
+        for lever in missing:
+            try:
+                value = self._binding.read(lever)
+            except Exception as error:
+                logger.warning("Wiederherstellungspunkt: %s nicht lesbar: %s", lever, lesbar(str(error)))
+                fehlt.append(lever)
+                continue
+            if value is None or not ist_endliche_zahl(value):
+                logger.warning("Wiederherstellungspunkt ungueltig: %s = %r", lever, value)
+                fehlt.append(lever)
+                continue
+            live[lever] = value
+        if any(not self._ursprung_gesperrt(lever) for lever in fehlt):
             return None
-        if not all(value is not None and ist_endliche_zahl(value) for value in live.values()):
-            logger.warning("Wiederherstellungspunkt ungueltig: %r", live)
-            return None
+        if fehlt:
+            logger.info("Wiederherstellungspunkt ohne die gesperrten, nicht lesbaren Hebel %s", ", ".join(fehlt))
         self._store.update(restore_point={**point, **live})
         logger.info("Wiederherstellungspunkt vor Boost gesichert: %s", live)
         return _POINT_CURRENT

@@ -1603,7 +1603,7 @@ def _punkt_nicht_speicherbar(make_store, monkeypatch):
 def _punkt_nicht_lesbar(make_store, monkeypatch):
     override, _, _ = _setup(make_store, states={"number.curve": RuntimeError(FREMDTEXT)})
     assert override.set_boosts(comfort=True, emergency=False) == (False, False)
-    return f"Wiederherstellungspunkt nicht lesbar (curve, room_setpoint): {FREMDTEXT_IM_LOG}"
+    return f"Wiederherstellungspunkt: curve nicht lesbar: {FREMDTEXT_IM_LOG}"
 
 
 def _ursprungswert_nicht_lesbar(make_store, monkeypatch):
