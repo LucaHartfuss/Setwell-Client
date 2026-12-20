@@ -303,7 +303,7 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
             "({werte}). Es wird weiter versucht, sonst bitte diese Werte von Hand einstellen.", lokal=("werte",)),
         "abmeldung_wert_gelernt": _vorlage(
             "rot", ("werte",),
-            "SmartHeat hat die Heizung auf die ursprünglichen Werte zurückgestellt. Dabei blieben diese "
+            "{produkt} hat die Heizung auf die ursprünglichen Werte zurückgestellt. Dabei blieben diese "
             "Einstellungen auf dem gelernten Wert, weil der ursprüngliche Wert noch nicht neu gemerkt war ({werte}). "
             "Bitte die Werte an der Heizung prüfen und von Hand auf den ursprünglichen Wert stellen.",
             lokal=("werte",)),
