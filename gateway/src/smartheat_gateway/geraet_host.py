@@ -33,10 +33,12 @@ from smartheat_device import bootstrap, fehler, nachrichten, programm, wire
 from smartheat_device.commands import CommandRegister
 from smartheat_device.geraet_host_basis import GeraetHostBasis
 from smartheat_device.host import Anzeige
-from smartheat_gateway import anmeldung, befehle, betriebsart
+from smartheat_gateway import anmeldung, befehle, betriebsart, ferndiagnose
 from smartheat_gateway import config as gateway_config
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.base import KIND_CLOUD
+from smartheat_gateway.ferndiagnose import Ferndiagnose
+from smartheat_gateway.laufzeitstart import LaufzeitStart
 from smartheat_gateway.paths import Paths
 from smartheat_gateway.texts import SHG_TEXTS
 from smartheat_gateway.version import GATEWAY_VERSION
@@ -48,7 +50,7 @@ from smartheat_runtime.status import ohne_kreise
 logger = logging.getLogger(__name__)
 
 #: Weg-ID des Server-Katalogs je Treiber-ID des Gateways; ein neuer Treiber ohne Eintrag faellt im Test auf.
-WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare"}
+WEG_JE_TREIBER = {"simulation": "simulation", "vicare_cloud": "viessmann_vicare", "weishaupt_modbus": "weishaupt_modbus"}
 
 UHR_MAX_ALTER_SECONDS = 300
 WECHSEL_DATEI = "wlan/wlan_wechsel.json"  # im Host-Ordner, vom WLAN-Dienst des Hosts geschrieben (Vertragstest im Host-Paket)
@@ -56,6 +58,8 @@ SOFTWARE_SECONDS = 10
 FRISCHE_KEY = "updates_veraltet"
 FRISCHE_GRUENDE = ("ablauf", "kein_angebot")
 HOST_FIELDS = ("netz", "dns", "zeit_synchron")
+FUNK_ARTEN = ("fuehler", "thermostat")  # Geraete, deren Funkstrecke die Diagnose zeigt (kein Zwischenstecker)
+FUNK_MAX = 32
 
 
 def _iso(wall: float) -> str:
@@ -147,6 +151,14 @@ def vergessen(paths: Paths) -> bool:
         gescheitert = True
         logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", paths.runtime_dir.name,
                        type(error).__name__)
+    # Die Sicherungen `*.pre-<Release>` der Migrationen in device/ gehoeren zur alten Anlage, die der Rastung bleiben
+    # mit ihr stehen; die im Laufzeit-Ordner sind oben schon erfasst.
+    try:
+        eintraege.extend(zustandspfade.migrationssicherungen(paths.device_dir))
+    except OSError as error:
+        gescheitert = True
+        logger.warning("%s nicht geloescht (%s), neuer Versuch beim naechsten Start", paths.device_dir.name,
+                       type(error).__name__)
     for path in eintraege:
         entfernen(path, eintrag_weg)
     entfernen(paths.schutz_offen, datei_weg)  # gehoert zur alten Anlage: keine Meldung an die naechste
@@ -187,9 +199,13 @@ class GatewayDeviceHost(GeraetHostBasis):
     def __init__(self, paths: Paths, mirror: ZigbeeMirror, *, host_dir: Path,
                  clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = fachliche_epoche,
                  echt: Callable[[], float] = echte_epoche,
-                 neustart: Callable[[], None] | None = None) -> None:
+                 neustart: Callable[[], None] | None = None,
+                 boot_id: Callable[[], str | None] = ferndiagnose.boot_id_lesen,
+                 laufzeit_start: LaufzeitStart | None = None) -> None:
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
+        self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id, merker=paths.startbericht_boot,
+                                          laufzeit_start=laufzeit_start)
         #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
         self._neustart_weg = neustart if neustart is not None else self.neustart_anfordern
         #: `wall` ist die fachliche Zeit (Zeitstempel der Nachrichten und des Zustands, kann im Test versetzt sein);
@@ -212,6 +228,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         # (die Warnung von `dateien.lesen_json` bei kaputtem JSON kommt dagegen je Lesen und ist nicht abstellbar)
         self._frische_ungueltig = False
         self._frische_fehler: str | None = None  # Typ der letzten unerwarteten Ausnahme beim Lesen, einmal geloggt
+        self._funk_fehler: str | None = None  # Typ der letzten Ausnahme beim Lesen der Funkqualitaet, einmal geloggt
         #: Client zur WLAN-Einrichtung am Host (Betrieb: `runtime_main`); die Geraeteseite erreicht ihn ueber den Geraete-Host
         self.wlan: WlanUebergabe | None = None
         self._wlan_gesehen: int | None = None  # gemeldeter Zaehler von host/wlan_wechsel.json; None = noch nicht gelesen
@@ -236,15 +253,49 @@ class GatewayDeviceHost(GeraetHostBasis):
             "geraet": self.device.identity.device_id if self.device is not None else None,
             "zustand": anzeige.zustand if anzeige is not None else "startet",
             "eingerichtet": anzeige.eingerichtet if anzeige is not None else False,
+            "nur_lesen": betriebsart.schreiben_gesperrt(),
             "versionen": {"gateway": GATEWAY_VERSION},
             "server_ok": anzeige.server_ok if anzeige is not None else False,
             "laufzeit": (self.zustand.status or {}).get("status"),
             "zigbee_stick": self.mirror.online is True,
+            "funk": self._funk(),
             "host": {key: host[key] for key in HOST_FIELDS if key in host} if isinstance(host, dict) else {},
             "hinweise": list(anzeige.hinweise) if anzeige is not None else [],
             "meldungen": list(anzeige.meldungen) if anzeige is not None else [],
             "konfiguration_abgelehnt": anzeige.konfiguration_abgelehnt if anzeige is not None else None,
         }
+
+    def _funk(self) -> list[dict]:
+        """Funkqualitaet je Fuehler und Thermostat aus dem Spiegel (nur lesend), fuer die Einbau-Beurteilung der Funkstrecke:
+        `linkquality` nur als ganze Zahl 0 bis 255 (sonst None), `alter_s` in ganzen Sekunden seit der letzten Meldung. Bei
+        offenem Spiegel leer; ein Lesefehler kostet nur diesen Abschnitt, im Log steht der Typ einmal, nie ein Wert."""
+        if self.mirror.online is not True:
+            return []
+        try:
+            jetzt = self._clock()
+            funk = []
+            for geraet in self.mirror.devices():
+                if geraet.art not in FUNK_ARTEN:
+                    continue
+                qualitaet = self.mirror.payload(geraet.ieee).get("linkquality")
+                gesehen = self.mirror.last_seen(geraet.ieee)
+                if gesehen is None:  # zurueckgespielte Meldung ohne frisches last_seen: der Wert kann Tage alt sein
+                    qualitaet = None
+                funk.append({
+                    "ieee": geraet.ieee, "art": geraet.art,
+                    "linkquality": qualitaet if type(qualitaet) is int and 0 <= qualitaet <= 255 else None,
+                    "alter_s": None if gesehen is None else max(0, int(jetzt - gesehen)),
+                })
+                if len(funk) >= FUNK_MAX:
+                    break
+            self._funk_fehler = None
+            return funk
+        except Exception as error:
+            art = type(error).__name__
+            if art != self._funk_fehler:
+                logger.warning("Funkqualitaet nicht lesbar (%s)", art)
+            self._funk_fehler = art
+            return []
 
     # --- DeviceHost ---
 
@@ -283,6 +334,22 @@ class GatewayDeviceHost(GeraetHostBasis):
         integration_version (nur der Host ha). Ohne gueltiges Werk fehlt sie: das Geraet baut dann kein hello."""
         werk = anmeldung.werk_lesen(self._host_dir / anmeldung.WERK_DATEI)
         return {"seriennummer": werk["seriennummer"]} if werk is not None else {}
+
+    def rechner(self) -> dict | None:
+        """Ferndiagnose status.rechner (nur `neustarts`, aus host/diag-start.json); Einzelheiten: ferndiagnose."""
+        return self._ferndiagnose.rechner()
+
+    def diagnose(self) -> dict | None:
+        """Ferndiagnose status.diagnose aus host/wlan/diag-wlan.json und host/diag-geraet.json."""
+        return self._ferndiagnose.diagnose()
+
+    def startbericht(self) -> dict | None:
+        """Ferndiagnose hello.startbericht, nur wenn host/diag-start.json von diesem Boot ist."""
+        return self._ferndiagnose.startbericht()
+
+    def startbericht_gesendet(self) -> None:
+        """Merkt die boot_id im Datenordner der Laufzeit (neustartfest); Einzelheiten: ferndiagnose."""
+        self._ferndiagnose.startbericht_gesendet()
 
     def register_felder(self) -> dict:
         """Das Gateway meldet im register die Seriennummer und den Hash des Uebernahme-Codes aus dem Werk
@@ -382,6 +449,13 @@ class GatewayDeviceHost(GeraetHostBasis):
         if anzeige.device_state is None:
             return (self.paths.device_dir / bootstrap.STATE_FILE).exists()
         return anzeige.device_state != "nicht_uebernommen"
+
+    def soll_quelle_aus(self, aus: bool, wirksam: float | None) -> None:
+        """Im Nur-Lese-Betrieb regelt das Geraet nichts weiter; "Thermostat ist aus, regelt weiter" waere falsch,
+        also geht die Meldung gar nicht erst an den Geraetekern."""
+        if betriebsart.schreiben_gesperrt():
+            return
+        super().soll_quelle_aus(aus, wirksam)
 
     def _nur_lesen_melden(self) -> None:
         """Bei Sperre geht die Info "nur lesen" einmal je Prozessstart als Ereignis an den Geraetekern (Server:

@@ -1,6 +1,8 @@
 """Dateien unter /data. Ein Schreiber je Datei: Geraetekern = device/ (Identitaet,
 Zertifikat, Dokumente, Befehle); Laufzeit = runtime/, agent_state.json (LED), inventur.json,
-aufraeumen.json, software_soll.json, updates_soll.json, software_quittung.json, secrets/drivers/ (Treiber-Anmeldungen); Host-Updater =
+aufraeumen.json, software_soll.json, updates_soll.json, software_quittung.json, startbericht_boot.json (Ferndiagnose: Boot-Kennung des gesendeten Startberichts), laufzeit_start.json (Ferndiagnose,
+laufzeitstart.erfassen: Boot-Kennung und Zaehler der Starts der Laufzeit; ein Schreibversuch je Start), secrets/drivers/
+(Treiber-Anmeldungen); Host-Updater =
 software_meldungen.json, updates_veraltet.json; quota/ unter einem Lock je Pfad im Prozess."""
 import os
 from dataclasses import dataclass
@@ -25,6 +27,8 @@ class Paths:
     rastung = property(lambda self: self.data / "device" / "sicherheitssatz.json")  # = device_dir / rastung.DATEI
     agent_state = property(lambda self: self.data / "agent_state.json")
     wlan_gesehen = property(lambda self: self.data / "wlan_gesehen.json")  # zuletzt gemeldeter Stand von host/wlan_wechsel.json
+    startbericht_boot = property(lambda self: self.data / "startbericht_boot.json")  # Kernel-boot_id des gesendeten Startberichts
+    laufzeit_start = property(lambda self: self.data / "laufzeit_start.json")  # boot_id und Zaehler der Starts der Laufzeit
     schutz_offen = property(lambda self: self.data / "schutz_offen.json")  # Kreise mit Ausloesung, die noch auf die Verbindung warten
     runtime_dir = property(lambda self: self.data / "runtime")
     inventur = property(lambda self: self.data / "inventur.json")

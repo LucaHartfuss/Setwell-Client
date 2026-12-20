@@ -6,15 +6,22 @@ from smartheat_core.binding import BindingDescription
 from smartheat_gateway.drivers.base import Driver
 from smartheat_gateway.drivers.simulation import SimulationDriver
 from smartheat_gateway.drivers.vicare_cloud.driver import ViCareCloudDriver
+from smartheat_gateway.drivers.weishaupt_modbus.driver import WeishauptModbusDriver
 from smartheat_gateway.paths import Paths
 
 DRIVERS: dict[str, type] = {
     SimulationDriver.driver_id: SimulationDriver, ViCareCloudDriver.driver_id: ViCareCloudDriver,
+    WeishauptModbusDriver.driver_id: WeishauptModbusDriver,
 }
 
 
 def driver_ids() -> tuple[str, ...]:
     return tuple(sorted(DRIVERS))
+
+
+def identity_parameters(driver_id: str) -> tuple[str, ...]:
+    """Identitaetsparameter des Treibers, ohne ihn zu bauen (nur die Klassenkonstante). KeyError bei unbekannter ID."""
+    return tuple(DRIVERS[driver_id].IDENTITY_PARAMETERS)
 
 
 def create(

@@ -1,5 +1,6 @@
 """Funk-Anbindung des WLAN-Dienstes: Hotspot (hostapd, DHCP und DNS ueber dnsmasq), Heim-WLAN (iwd mit gespeicherter
 Passphrase), Scan. Alle Prozessaufrufe laufen ueber einen Laeufer; hier eine Attrappe, alle Dateien in tmp_path."""
+import json
 import logging
 import os
 import stat
@@ -19,6 +20,7 @@ from smartheat_host.wlan_funk import (
     dhcp_ereignis,
     profil_dateiname,
 )
+from smartheat_host.wlan_uebergabe import Uebergabe
 
 SSID = "Heimnetz Mueller"
 PASSWORT = "geheimes-passwort-123"
@@ -707,6 +709,24 @@ def test_profile_loeschen_entfernt_alle_profile_und_die_sicherung(funk, pfade):
     assert sorted(p.name for p in ordner.iterdir()) == []
 
 
+def test_loeschen_am_geraet_laesst_im_iwd_ordner_nichts_zurueck(funk, pfade):
+    """Der Rueckgabe- und Ruecksetzweg am Geraet (Hotspot, Anfrage `loeschen`): keine Profilart, keine Sicherung und kein
+    Rest einer unterbrochenen Sicherung bleibt im iwd-Ordner, auch nicht als Punktdatei."""
+    ordner = pfade["iwd_ordner"]
+    (ordner / ".sicherung").mkdir(parents=True)
+    (ordner / ".sicherung" / "Altnetz.psk").write_text("[Security]\nPassphrase=altaltalt\n")
+    (ordner / ".sicherung.neu").mkdir()
+    (ordner / ".sicherung.neu" / "Alt2.psk").write_text("[Security]\nPassphrase=alt2alt2\n")
+    for name in ("Heim.psk", "Offen.open", "Firma.8021x"):
+        (ordner / name).write_text("[Security]\nPassphrase=heimheim\n")
+    uebergabe = Uebergabe(funk)
+    uebergabe.hotspot_ist_quelle(lambda: True)
+    uebergabe.entscheidung_melden(wlan.Entscheidung(wlan.FUNK_HOTSPOT, "Grund"))
+    antwort = json.loads(uebergabe.bearbeiten(json.dumps({"art": "loeschen", "absender": "10.213.47.20"}).encode()))
+    assert antwort["ok"] is True
+    assert list(ordner.rglob("*")) == []
+
+
 def test_profile_loeschen_ohne_ordner_ist_kein_fehler(funk, pfade):
     assert not pfade["iwd_ordner"].exists()
     funk.profile_loeschen()
@@ -1256,6 +1276,63 @@ def test_scan_im_station_zustand_nutzt_iwctl_und_entfernt_ansi(funk, laeufer):
     laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe=GET_NETWORKS)
     assert funk.scan() == ["HaLuMi", "Mein WLAN", "Cafe 5G"]
     assert ["iwctl", "station", "wlan0", "scan"] in laeufer.aufrufe
+
+
+IW_DUMP_ABFRAGE = ("iw", "dev", "wlan0", "scan", "dump")
+
+
+def test_scan_im_station_zustand_ignoriert_veraltete_namen_des_iw_cache(funk, laeufer):
+    # Nach einem Hotspot-Scan haelt der Kernel-Cache Netze, die iwd nicht kennt: die Menge bestimmt iwd allein.
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Eins        psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: Eins\n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID: Veraltet\n")
+    assert funk.scan() == ["Eins"]
+    assert ["iwctl", "station", "wlan0", "scan"] in laeufer.aufrufe
+
+
+@pytest.mark.parametrize("iw_name", ["X\\x20", "X "])
+def test_scan_im_station_zustand_stellt_randleerzeichen_aus_dem_iw_cache_wieder_her(funk, laeufer, iw_name):
+    # `iw` schreibt ein Leerzeichen am Rand des Namens als Escape `\x20`.
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks",
+                           ausgabe="    X           psk    ****\n    Y           psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe=f"BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: {iw_name}\n")
+    assert funk.scan() == ["X ", "Y"]  # Reihenfolge und Menge bleiben die von iwctl
+
+
+def test_scan_im_station_zustand_stellt_fuehrende_randleerzeichen_wieder_her(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Rand        psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: \\x20Rand\n")
+    assert funk.scan() == [" Rand"]
+
+
+def test_scan_im_station_zustand_laesst_einen_mehrdeutigen_namen_unveraendert(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    X           psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: X\n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID: X\\x20\n")
+    assert funk.scan() == ["X"]
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="BSS aa:bb:cc:dd:ee:01(on wlan0)\n\tSSID: X\\x20\n"
+                           "BSS aa:bb:cc:dd:ee:02(on wlan0)\n\tSSID: \\x20X\n")
+    assert funk.scan() == ["X"]
+
+
+def test_scan_im_station_zustand_belaesst_die_iwctl_liste_bei_iw_fehler(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, rc=240, ausgabe="command failed")
+    assert funk.scan() == ["Nur iwctl"]
+
+
+def test_scan_im_station_zustand_belaesst_die_iwctl_liste_bei_iw_ausnahme(funk, laeufer):
+    def kaputt(argv):
+        raise OSError("iw fehlt")
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antworten[IW_DUMP_ABFRAGE] = kaputt
+    assert funk.scan() == ["Nur iwctl"]
+
+
+def test_scan_im_station_zustand_belaesst_die_iwctl_liste_bei_leerem_iw_cache(funk, laeufer):
+    laeufer.antwort_setzen("iwctl", "station", "wlan0", "get-networks", ausgabe="    Nur iwctl   psk    ****\n")
+    laeufer.antwort_setzen(*IW_DUMP_ABFRAGE, ausgabe="")
+    assert funk.scan() == ["Nur iwctl"]
 
 
 def test_scan_im_station_zustand_ohne_antwort_wirft_oserror(funk, laeufer):

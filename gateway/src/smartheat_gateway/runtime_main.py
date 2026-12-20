@@ -34,7 +34,7 @@ from smartheat_core import wallclock
 from smartheat_device import prozess
 from smartheat_device.device import Device
 from smartheat_device.documents import KONFIGURATION, DocumentStore
-from smartheat_gateway import befehle, diagnose
+from smartheat_gateway import befehle, diagnose, laufzeitstart
 from smartheat_gateway import geraet_host as geraet_host_module
 from smartheat_gateway.anmeldung import WERK_DATEI
 from smartheat_gateway.bus import BUS_PORT, LocalBus, credentials_from_env
@@ -196,7 +196,8 @@ def _vorbereiten(paths: Paths, mirror: ZigbeeMirror,
     ausstehend = aufraeumen(paths)  # vor dem Geraetekern: kein Rennen mit driver_login oder inventory nach hello
     host_dir = Path(os.environ.get("SHG_HOST_DIR", "/host"))
     wlan = WlanUebergabe()  # Socket des Hosts fuer die WLAN-Wahl
-    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir)
+    # Einmal je Start der Laufzeit: zaehlt den Start (ein Schreibversuch, nie eine Ausnahme) fuer die Ferndiagnose
+    geraet = GatewayDeviceHost(paths, mirror, host_dir=host_dir, laufzeit_start=laufzeitstart.erfassen(paths.laufzeit_start))
     geraet.wlan = wlan
     geraet.start_markierung = ausstehend
     angelegt(geraet)

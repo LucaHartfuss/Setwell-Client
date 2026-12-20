@@ -24,6 +24,7 @@ MAX_PARAMS = 6
 #: Standardwerte der Rendering-Umgebung (Home Assistant); der Gateway-Host setzt seine über `HostTexts`.
 STANDARD_PRAEFIX = "Heizungsbrücke"
 STANDARD_TRAEGER = "des Home-Assistant-Systems"
+STANDARD_PRODUKT = "SmartHeat"
 _DATUM_PARAMS = frozenset({"ende"})
 _CODE_ART = re.compile(r"[a-z][a-z0-9_]{0,63}")
 ERZEUGER_PREFIX = "erzeuger."
@@ -56,6 +57,7 @@ class Umgebung:
     """Was der Host zum Rendern beisteuert: Absender der Hostmeldungen und Träger des Datenträgers."""
     praefix: str = STANDARD_PRAEFIX
     traeger: str = STANDARD_TRAEGER
+    produkt: str = STANDARD_PRODUKT
 
 
 @dataclass(frozen=True)
@@ -74,44 +76,44 @@ def _vorlage(stufe: str, params: tuple[str, ...], text: str, optional: tuple[str
     """Textvorlage mit {name}-Platzhaltern; Zahlen laufen durch `_zahl`, Text bleibt unverändert."""
     def render(p: Mapping[str, Param], u: Umgebung) -> str:
         werte = {name: (_zahl(wert) if isinstance(wert, (int, float)) else wert) for name, wert in p.items()}
-        return text.format(praefix=u.praefix, traeger=u.traeger, **werte)
+        return text.format(praefix=u.praefix, traeger=u.traeger, produkt=u.produkt, **werte)
     return Vorlage(stufe, params, render, optional, lokal)
 
 
 def _wunsch_begrenzt(p: Mapping[str, Param], u: Umgebung) -> str:
     quelle = _QUELLE.get(str(p.get("herkunft", "")), _QUELLE_STANDARD)
-    return f"{quelle} auf {_zahl(p['roh'])} °C gestellt, SmartHeat regelt auf {_zahl(p['begrenzt'])} °C"
+    return f"{quelle} auf {_zahl(p['roh'])} °C gestellt, {u.produkt} regelt auf {_zahl(p['begrenzt'])} °C"
 
 
 def _soll_quelle_aus(p: Mapping[str, Param], u: Umgebung) -> str:
-    return (f"Thermostat ist aus, SmartHeat regelt weiter auf {_zahl(p['wirksam'])} °C; "
+    return (f"Thermostat ist aus, {u.produkt} regelt weiter auf {_zahl(p['wirksam'])} °C; "
             "Heizung aus über die Sommersperre bzw. im Portal")
 
 
 def _restmittel(p: Mapping[str, Param], u: Umgebung) -> str:
     anzahl = p["anzahl"]
     einheit = "Fühler" if anzahl == 1 else "Fühlern"
-    return f"SmartHeat: Raumfühler {p['fuehler']} liefert keine Werte, Mittelwert aus {_zahl(anzahl)} {einheit}."
+    return f"{u.produkt}: Raumfühler {p['fuehler']} liefert keine Werte, Mittelwert aus {_zahl(anzahl)} {einheit}."
 
 
 def _batterie_prozent(p: Mapping[str, Param], u: Umgebung) -> str:
-    return f"SmartHeat: Batterie von {p['bezeichnung']} ist schwach ({_zahl(p['prozent'])} %). Bitte bald wechseln."
+    return f"{u.produkt}: Batterie von {p['bezeichnung']} ist schwach ({_zahl(p['prozent'])} %). Bitte bald wechseln."
 
 
 def _schreibzaehler(p: Mapping[str, Param], u: Umgebung) -> str:
-    return (f"SmartHeat: Bisher wurden {_tausender(p['anzahl'])} Werte in die Heizung geschrieben. Der Hersteller "
+    return (f"{u.produkt}: Bisher wurden {_tausender(p['anzahl'])} Werte in die Heizung geschrieben. Der Hersteller "
             "nennt eine Grenze von 100.000 Schreibvorgängen auf Lebensdauer des Reglers; bitte den Fachbetrieb "
             "informieren.")
 
 
 def _abo_inaktiv(p: Mapping[str, Param], u: Umgebung) -> str:
-    return (f"SmartHeat: Abo inaktiv. Die Heizung läuft noch bis {_datum(p['ende'])} im Notbetrieb weiter, danach "
+    return (f"{u.produkt}: Abo inaktiv. Die Heizung läuft noch bis {_datum(p['ende'])} im Notbetrieb weiter, danach "
             "stellt es die ursprünglichen Werte wieder ein und beendet die Steuerung.")
 
 
 def _update_noetig(p: Mapping[str, Param], u: Umgebung) -> str:
-    return ("Das Add-on ist zu alt für den SmartHeat-Dienst. Bitte das Add-on aktualisieren. Die Heizung läuft bis "
-            f"{_datum(p['ende'])} im Notbetrieb weiter, danach stellt SmartHeat die ursprünglichen Werte wieder ein "
+    return (f"Das Add-on ist zu alt für den {u.produkt}-Dienst. Bitte das Add-on aktualisieren. Die Heizung läuft bis "
+            f"{_datum(p['ende'])} im Notbetrieb weiter, danach stellt {u.produkt} die ursprünglichen Werte wieder ein "
             "und beendet die Steuerung.")
 
 
@@ -122,21 +124,21 @@ def _zusatz(p: Mapping[str, Param]) -> str:
 
 
 def _konfiguration_fehler_boost(p: Mapping[str, Param], u: Umgebung) -> str:
-    return (f"SmartHeat: Konfigurationsfehler – {p['grund']}. Die Heizungssteuerung ist gestoppt, die Anlage steht "
+    return (f"{u.produkt}: Konfigurationsfehler – {p['grund']}. Die Heizungssteuerung ist gestoppt, die Anlage steht "
             f"aber noch auf Boost-Werten. Bitte die ursprünglichen Werte von Hand einstellen ({p['werte']})."
             f"{_zusatz(p)}")
 
 
 def _abmeldung_boost_aktiv(p: Mapping[str, Param], u: Umgebung) -> str:
-    return ("SmartHeat wurde entfernt, die Heizung steht aber noch auf Boost-Werten (Konfiguration ungültig, kein "
+    return (f"{u.produkt} wurde entfernt, die Heizung steht aber noch auf Boost-Werten (Konfiguration ungültig, kein "
             f"Zurücksetzen möglich). Bitte die ursprünglichen Werte von Hand einstellen ({p['werte']}).{_zusatz(p)}")
 
 
 def _soll_quelle_aus_unbekannt(p: Mapping[str, Param], u: Umgebung) -> str:
-    return "Thermostat ist aus, SmartHeat regelt weiter; Heizung aus über die Sommersperre bzw. im Portal"
+    return f"Thermostat ist aus, {u.produkt} regelt weiter; Heizung aus über die Sommersperre bzw. im Portal"
 
 
-_BUDGET = ("SmartHeat: Das Tageslimit von {limit} Schreibvorgängen an der Heizung ist erreicht. Neue Werte werden "
+_BUDGET = ("{produkt}: Das Tageslimit von {limit} Schreibvorgängen an der Heizung ist erreicht. Neue Werte werden "
            "gespeichert und morgen geschrieben (Schonung des Gerätespeichers).")
 
 #: Störungen und Hinweise des Wärmeerzeugers: `roh_text` ist die normalisierte Herstellerkennung (nie ein Text des
@@ -145,11 +147,11 @@ _BUDGET = ("SmartHeat: Das Tageslimit von {limit} Schreibvorgängen an der Heizu
 _ERZEUGER = {
     "erzeuger.stoerung": _vorlage(
         "rot", ("roh_text", "quelle"),
-        "SmartHeat: Der Wärmeerzeuger meldet eine Störung (Kennung {roh_text}). Bitte die Anlage prüfen.",
+        "{produkt}: Der Wärmeerzeuger meldet eine Störung (Kennung {roh_text}). Bitte die Anlage prüfen.",
         lokal=("quelle",)),
     "erzeuger.hinweis": _vorlage(
         "gelb", ("roh_text", "quelle"),
-        "SmartHeat: Der Wärmeerzeuger meldet einen Hinweis (Kennung {roh_text}), zum Beispiel eine Wartung.",
+        "{produkt}: Der Wärmeerzeuger meldet einen Hinweis (Kennung {roh_text}), zum Beispiel eine Wartung.",
         lokal=("quelle",)),
 }
 
@@ -161,27 +163,27 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
         "geraet_doppelt": _vorlage(
             "rot", (),
             "Dieses Gerät läuft offenbar zweimal (zum Beispiel aus einem Backup oder einem kopierten Datenträger). "
-            "Bitte die Kopie stoppen; SmartHeat regelt weiter."),
+            "Bitte die Kopie stoppen; {produkt} regelt weiter."),
         "update_noetig": Vorlage("rot", ("ende",), _update_noetig),
         "nur_lesen": _vorlage(
             "gelb", (),
-            "SmartHeat liest nur mit und verändert nichts an der Anlage und an den Thermostaten."),
+            "{produkt} liest nur mit und verändert nichts an der Anlage und an den Thermostaten."),
         "wlan_geaendert": _vorlage(
             "gelb", (),
             "Das Gerät verbindet sich jetzt mit einem anderen WLAN. Wenn Sie das nicht waren, prüfen Sie bitte "
             "Ihr Netz."),
         "kaelteschutz_ohne_eingriff": _vorlage(
             "rot", (),
-            "SmartHeat: Raum sehr kalt erkannt. SmartHeat greift nicht ein – bitte die Heizung prüfen."),
+            "{produkt}: Raum sehr kalt erkannt. {produkt} greift nicht ein – bitte die Heizung prüfen."),
         "update_noetig_unbekannt": _vorlage(
-            "rot", (), "Das Add-on ist zu alt für den SmartHeat-Dienst. Bitte das Add-on aktualisieren."),
+            "rot", (), "Das Add-on ist zu alt für den {produkt}-Dienst. Bitte das Add-on aktualisieren."),
         "update_noetig_mindest": _vorlage(
             "orange", (),
-            "Das Add-on ist zu alt für den SmartHeat-Dienst. Bitte bei Gelegenheit aktualisieren; SmartHeat regelt "
+            "Das Add-on ist zu alt für den {produkt}-Dienst. Bitte bei Gelegenheit aktualisieren; {produkt} regelt "
             "weiter nach den lokalen Grenzen."),
         "integration_veraltet": _vorlage(
             "orange", (),
-            "Die Integration in Home Assistant ist veraltet. Bitte bei Gelegenheit aktualisieren; SmartHeat regelt "
+            "Die Integration in Home Assistant ist veraltet. Bitte bei Gelegenheit aktualisieren; {produkt} regelt "
             "weiter."),
         "updates_veraltet": _vorlage(
             "orange", ("grund",),
@@ -195,67 +197,67 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
             "orange", ("grund",),
             "Die Abwesenheit wurde nicht übernommen (Code {grund}). Bitte Zeitpunkt und Temperatur prüfen."),
         "gesperrt": _vorlage(
-            "rot", (), "Dieses Gerät ist beim SmartHeat-Dienst gesperrt. Bitte den Support kontaktieren."),
+            "rot", (), "Dieses Gerät ist beim {produkt}-Dienst gesperrt. Bitte den Support kontaktieren."),
         "konfiguration_abgelehnt": _vorlage(
             "rot", ("grund",),
             "Die Einrichtung wurde abgelehnt (Code {grund}). Die Begründung zeigt der Einrichtungsassistent."),
         "raumfuehler_restmittel": Vorlage("orange", ("fuehler", "anzahl"), _restmittel, (), ("fuehler",)),
         "raumfuehler_keiner": _vorlage(
             "orange", ("fuehler",),
-            "SmartHeat: Raumfühler {fuehler} liefert keine Werte. Kein Raumfühler liefert mehr gültige Werte, die "
+            "{produkt}: Raumfühler {fuehler} liefert keine Werte. Kein Raumfühler liefert mehr gültige Werte, die "
             "Heizkurve bleibt unverändert.", lokal=("fuehler",)),
         "raumfuehler_ok": _vorlage(
-            "orange", ("fuehler",), "SmartHeat: Raumfühler {fuehler} liefert wieder Werte.", lokal=("fuehler",)),
+            "orange", ("fuehler",), "{produkt}: Raumfühler {fuehler} liefert wieder Werte.", lokal=("fuehler",)),
         "batterie_schwach": _vorlage(
-            "orange", ("bezeichnung",), "SmartHeat: Batterie von {bezeichnung} ist schwach. Bitte bald wechseln.",
+            "orange", ("bezeichnung",), "{produkt}: Batterie von {bezeichnung} ist schwach. Bitte bald wechseln.",
             lokal=("bezeichnung",)),
         "batterie_schwach_prozent": Vorlage(
             "orange", ("bezeichnung", "prozent"), _batterie_prozent, (), ("bezeichnung",)),
         "batterie_ok": _vorlage(
-            "orange", ("bezeichnung",), "SmartHeat: Batterie von {bezeichnung} wieder in Ordnung.",
+            "orange", ("bezeichnung",), "{produkt}: Batterie von {bezeichnung} wieder in Ordnung.",
             lokal=("bezeichnung",)),
         "manueller_eingriff": _vorlage(
             "orange", ("was",),
-            "SmartHeat: Die Heizungseinstellung wurde in der App verstellt ({was}) und zurückgesetzt. "
+            "{produkt}: Die Heizungseinstellung wurde in der App verstellt ({was}) und zurückgesetzt. "
             "Einstellungen bitte nur über das Raumthermostat.", lokal=("was",)),
         "manueller_eingriff_limit": _vorlage(
             "orange", ("was",),
-            "SmartHeat: Die Heizungseinstellung wird immer wieder verstellt ({was}). SmartHeat setzt sie heute nicht "
+            "{produkt}: Die Heizungseinstellung wird immer wieder verstellt ({was}). {produkt} setzt sie heute nicht "
             "mehr zurück, um das Abrufkontingent der Hersteller-Cloud zu schonen, und versucht es morgen erneut.",
             lokal=("was",)),
         "manueller_eingriff_ok": _vorlage(
-            "orange", (), "SmartHeat: Die Heizungseinstellung steht wieder auf den gelernten Werten."),
-        "quellwechsel": _vorlage("orange", (), "SmartHeat: Die Quelle der Raumtemperatur hat sich geändert."),
+            "orange", (), "{produkt}: Die Heizungseinstellung steht wieder auf den gelernten Werten."),
+        "quellwechsel": _vorlage("orange", (), "{produkt}: Die Quelle der Raumtemperatur hat sich geändert."),
         "schreibbudget": _vorlage("orange", ("limit",), _BUDGET),
         "schreibbudget_boost": _vorlage("orange", ("limit",), _BUDGET + " Ein Boost startet erst morgen wieder."),
         "schreibzaehler": Vorlage("orange", ("anzahl",), _schreibzaehler),
         "aussentemperatur_ausgefallen": _vorlage(
             "orange", (),
-            "SmartHeat: Die Außentemperatur liefert keine gültigen Werte. Bitte die Quelle der Außentemperatur "
+            "{produkt}: Die Außentemperatur liefert keine gültigen Werte. Bitte die Quelle der Außentemperatur "
             "prüfen."),
-        "aussentemperatur_ok": _vorlage("orange", (), "SmartHeat: Die Außentemperatur liefert wieder Werte."),
+        "aussentemperatur_ok": _vorlage("orange", (), "{produkt}: Die Außentemperatur liefert wieder Werte."),
         "kontingent_erschoepft": _vorlage(
             "orange", (),
-            "SmartHeat: Das Abfragekontingent beim Hersteller ist erschöpft. Die Werte der Anlage sind vorerst "
+            "{produkt}: Das Abfragekontingent beim Hersteller ist erschöpft. Die Werte der Anlage sind vorerst "
             "nicht aktuell."),
-        "kontingent_frei": _vorlage("orange", (), "SmartHeat: Das Abfragekontingent beim Hersteller ist wieder frei."),
+        "kontingent_frei": _vorlage("orange", (), "{produkt}: Das Abfragekontingent beim Hersteller ist wieder frei."),
         "uhr_unklar": _vorlage(
             "gelb", (),
-            "SmartHeat: Die Uhr des Geräts ist nicht vertrauenswürdig. Die Zeitpläne ruhen, es gilt der Wunsch am "
+            "{produkt}: Die Uhr des Geräts ist nicht vertrauenswürdig. Die Zeitpläne ruhen, es gilt der Wunsch am "
             "Thermostat, bis die Uhr wieder stimmt."),
         "entity_fehlt": _vorlage(
             "orange", ("feld",),
-            "SmartHeat: {feld}: zugeordnete Entity fehlt in Home Assistant und wird bis zum nächsten Start nicht "
+            "{produkt}: {feld}: zugeordnete Entity fehlt in Home Assistant und wird bis zum nächsten Start nicht "
             "gelesen."),
         "entity_fehlt_ok": _vorlage(
             "orange", ("feld",),
-            "SmartHeat: {feld}: zugeordnete Entity ist in Home Assistant wieder vorhanden und wird gelesen."),
+            "{produkt}: {feld}: zugeordnete Entity ist in Home Assistant wieder vorhanden und wird gelesen."),
         "datentraeger_nicht_beschreibbar": _vorlage(
             "rot", (),
-            "SmartHeat: Der Datenträger {traeger} ist nicht beschreibbar (voll oder schreibgeschützt). Die "
+            "{produkt}: Der Datenträger {traeger} ist nicht beschreibbar (voll oder schreibgeschützt). Die "
             "Heizungsregelung pausiert, die Anlage behält ihre letzten Werte."),
         "datentraeger_ok": _vorlage(
-            "rot", (), "SmartHeat: Der Datenträger ist wieder beschreibbar, die Heizungsregelung läuft wieder."),
+            "rot", (), "{produkt}: Der Datenträger ist wieder beschreibbar, die Heizungsregelung läuft wieder."),
         "notbetrieb": _vorlage(
             "rot", (),
             "{praefix}: Server antwortet nicht, Notbetrieb aktiv. Die Heizung wird bei Bedarf lokal abgesichert."),
@@ -277,27 +279,27 @@ TABELLE: dict[str, Vorlage] = _ERZEUGER | {
             "rot", (), "{praefix}: Anlage wieder erreichbar, Heizkurve übertragen."),
         "konfiguration_fehler": _vorlage(
             "rot", ("grund",),
-            "SmartHeat: Konfigurationsfehler – {grund}. Die Heizungssteuerung ist gestoppt, die Anlage behält ihre "
+            "{produkt}: Konfigurationsfehler – {grund}. Die Heizungssteuerung ist gestoppt, die Anlage behält ihre "
             "letzten Werte."),
         "konfiguration_fehler_boost": Vorlage(
             "rot", ("grund", "werte"), _konfiguration_fehler_boost, ("zusatz",), ("werte", "zusatz")),
         "konfiguration_ok": _vorlage(
-            "rot", (), "SmartHeat: Einrichtung in Ordnung, die Heizungssteuerung läuft."),
+            "rot", (), "{produkt}: Einrichtung in Ordnung, die Heizungssteuerung läuft."),
         "abo_inaktiv": Vorlage("rot", ("ende",), _abo_inaktiv),
         "abo_beendet": _vorlage(
             "rot", (),
-            "SmartHeat: Abo seit 30 Tagen inaktiv. Die Heizungssteuerung ist beendet, die ursprünglichen Werte sind "
+            "{produkt}: Abo seit 30 Tagen inaktiv. Die Heizungssteuerung ist beendet, die ursprünglichen Werte sind "
             "wieder eingestellt."),
         "abo_aktiv": _vorlage(
-            "rot", (), "SmartHeat: Abo wieder aktiv, die Heizungssteuerung läuft wieder normal."),
+            "rot", (), "{produkt}: Abo wieder aktiv, die Heizungssteuerung läuft wieder normal."),
         "wiederherstellung_fehlgeschlagen": _vorlage(
             "rot", (),
-            "SmartHeat: Zurücksetzen auf die ursprünglichen Werte scheitert. Bitte die Anlage prüfen."),
+            "{produkt}: Zurücksetzen auf die ursprünglichen Werte scheitert. Bitte die Anlage prüfen."),
         "wiederherstellung_ok": _vorlage(
-            "rot", (), "SmartHeat: Die ursprünglichen Werte sind wieder eingestellt."),
+            "rot", (), "{produkt}: Die ursprünglichen Werte sind wieder eingestellt."),
         "abmeldung_zuruecksetzen_scheitert": _vorlage(
             "rot", ("werte",),
-            "SmartHeat wurde entfernt, konnte die Heizung aber nicht auf die ursprünglichen Werte zurücksetzen "
+            "{produkt} wurde entfernt, konnte die Heizung aber nicht auf die ursprünglichen Werte zurücksetzen "
             "({werte}). Es wird weiter versucht, sonst bitte diese Werte von Hand einstellen.", lokal=("werte",)),
         "abmeldung_wert_gelernt": _vorlage(
             "rot", ("werte",),
@@ -371,9 +373,10 @@ def update_noetig(*, kritisch: bool, ende: str | None) -> Meldung:
     return neu(PREFIX + "update_noetig", ende=ende)
 
 
-def text(meldung: Meldung, *, praefix: str = STANDARD_PRAEFIX, traeger: str = STANDARD_TRAEGER) -> str:
-    """Wortlaut der Meldung für den Draht und die Oberfläche; die Hosttexte steuern Absender und Träger bei."""
-    return TABELLE[meldung.code].render(meldung.params, Umgebung(praefix, traeger))
+def text(meldung: Meldung, *, praefix: str = STANDARD_PRAEFIX, traeger: str = STANDARD_TRAEGER,
+         produkt: str = STANDARD_PRODUKT) -> str:
+    """Wortlaut der Meldung für den Draht und die Oberfläche; die Hosttexte steuern Absender, Träger und Produktname bei."""
+    return TABELLE[meldung.code].render(meldung.params, Umgebung(praefix, traeger, produkt))
 
 
 def draht(meldung: Meldung) -> dict[str, Any]:

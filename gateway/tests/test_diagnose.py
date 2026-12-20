@@ -172,6 +172,68 @@ def test_the_page_extract_takes_only_known_host_fields(geraet):
     assert "test-wlan-secret" not in json.dumps(data)
 
 
+FUNK = [
+    {"ieee": "0x00124b0000001a2b", "art": "fuehler", "linkquality": 120, "alter_s": 3},
+    {"ieee": "0x00124b00000000c4", "art": "thermostat", "linkquality": 55, "alter_s": 3},
+    {"ieee": "0x00124b00000000d5", "art": "thermostat", "linkquality": 12, "alter_s": 9},
+    {"ieee": "0x00124b00000000e6", "art": "fuehler", "linkquality": None, "alter_s": None},
+]
+
+
+def test_the_page_shows_the_radio_section_with_the_rating_in_both_languages():
+    de = render_html({**SNAPSHOT, "funk": FUNK}, "de")
+    assert "<h2>Funkgeräte</h2>" in de
+    for erwartet in ("Fühler …1a2b", "120 (gut)", "Thermostat …00c4", "55 (mittel)", "12 (schwach)", "keine Angabe"):
+        assert erwartet in de
+    en = render_html({**SNAPSHOT, "funk": FUNK}, "en")
+    assert "<h2>Radio devices</h2>" in en
+    for erwartet in ("Sensor …1a2b", "120 (good)", "Thermostat …00c4", "55 (fair)", "12 (weak)", "no data"):
+        assert erwartet in en
+
+
+def test_the_rating_thresholds_are_30_and_80():
+    funk = [{"ieee": f"0x00124b00000{nummer:05x}", "art": "fuehler", "linkquality": wert, "alter_s": 0}
+            for nummer, wert in enumerate((0, 29, 30, 79, 80, 255))]
+    seite_de = render_html({**SNAPSHOT, "funk": funk}, "de")
+    for erwartet in ("0 (schwach)", "29 (schwach)", "30 (mittel)", "79 (mittel)", "80 (gut)", "255 (gut)"):
+        assert erwartet in seite_de
+
+
+def test_the_radio_section_escapes_the_device_id_and_ignores_bad_entries():
+    funk = [{"ieee": "x<script>", "art": "fuehler", "linkquality": 90, "alter_s": 1},
+            {"ieee": "0x00124b0000000001", "art": "fuehler", "linkquality": True, "alter_s": 1},
+            {"ieee": "0x00124b0000000002", "art": "unbekannt", "linkquality": 90, "alter_s": 1}, "kein-dict"]
+    html_text = render_html({**SNAPSHOT, "funk": funk}, "de")
+    assert "<script>" not in html_text and "…ipt&gt;" in html_text
+    assert html_text.count("<tr><th>Fühler") == 2 and "(gut)" in html_text and "True" not in html_text
+
+
+@pytest.mark.parametrize("funk", [None, [], "x", 5])
+def test_without_a_radio_list_there_is_no_radio_section(funk):
+    daten = dict(SNAPSHOT) if funk is None else {**SNAPSHOT, "funk": funk}
+    for sprache in ("de", "en"):
+        assert "Funkgeräte" not in render_html(daten, sprache) and "Radio devices" not in render_html(daten, sprache)
+
+
+def test_the_radio_section_has_at_most_32_rows():
+    funk = [{"ieee": f"0x00124b00000{nummer:05x}", "art": "fuehler", "linkquality": 100, "alter_s": 0} for nummer in range(40)]
+    assert render_html({**SNAPSHOT, "funk": funk}, "de").count("(gut)") == 32
+
+
+def test_a_value_older_than_an_hour_or_without_age_is_shown_as_no_data():
+    funk = [{"ieee": "0x00124b0000000001", "art": "fuehler", "linkquality": 120, "alter_s": 3600},
+            {"ieee": "0x00124b0000000002", "art": "fuehler", "linkquality": 120, "alter_s": 3601},
+            {"ieee": "0x00124b0000000003", "art": "fuehler", "linkquality": 120, "alter_s": None},
+            {"ieee": "0x00124b0000000004", "art": "fuehler", "linkquality": 120, "alter_s": True}]
+    text = render_html({**SNAPSHOT, "funk": funk}, "de")
+    assert text.count("120 (gut)") == 1 and text.count("keine Angabe") == 3
+
+
+def test_the_page_extract_carries_the_radio_list_of_the_snapshot(geraet):
+    geraet.letzte_anzeige = _anzeige()
+    assert seite(geraet)["funk"] == []
+
+
 def test_without_a_device_the_page_still_renders(geraet):
     geraet.device = None
     data = seite(geraet)
@@ -710,6 +772,19 @@ def test_schluessel_de_gleich_en_und_nur_einfache_platzhalter():
     for sprache in rohe.values():
         for text in sprache.values():
             assert set(re.findall(r"\{[^}]*\}", text)) <= {"{produkt}", "{sekunden}"}
+
+
+def test_im_nur_lese_betrieb_sagt_die_seite_liest_nur_statt_regelt():
+    for sprache in ("de", "en"):
+        regelt = lokale_texte.gruppe(sprache, "zustand")["regelt"]
+        liest = lokale_texte.alle(sprache)["zustand_nur_lesen"]
+        normal = render_html({**SNAPSHOT, "zustand": "regelt"}, sprache)
+        nur_lesen = render_html({**SNAPSHOT, "zustand": "regelt", "nur_lesen": True}, sprache)
+        assert regelt in normal and liest not in normal
+        assert liest in nur_lesen and regelt not in nur_lesen
+        andere = render_html({**SNAPSHOT, "zustand": "stoerung", "nur_lesen": True}, sprache)
+        assert liest not in andere
+    assert "schreibt nichts" in lokale_texte.alle("de")["zustand_nur_lesen"]
 
 
 def test_jeder_zustand_hat_einen_text_in_beiden_sprachen():

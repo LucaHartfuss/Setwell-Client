@@ -5,4 +5,5 @@ SHG_TEXTS = HostTexts(
     traeger="des Gateways",
     delivery_prefix="Setwell-Gateway",
     source_unavailable_log="Signalquelle nicht erreichbar",
+    produkt="Setwell",
 )
