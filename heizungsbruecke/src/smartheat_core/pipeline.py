@@ -173,6 +173,7 @@ class LeverPipeline:
         self._ursprung_gemeldet = False
         # Hebel, deren Ursprung nach einem Neustart im Boost unbekannt ist (siehe ursprung_neu_merken); nur Laufzeit.
         self._ursprung_unbekannt: frozenset[str] = frozenset()
+        self._ohne_punktwert: frozenset[str] = frozenset()  # beim Boost-Start nicht in den Punkt gekommene Hebel
 
     @property
     def safety(self) -> LocalSafety:
@@ -1067,6 +1068,7 @@ class LeverPipeline:
                     "nicht von der Anlage gelesen", ", ".join(missing),
                 )
             return _POINT_CURRENT
+        self._ohne_punktwert = frozenset()
         if not missing:
             if self._store.is_saved("restore_point"):
                 return _POINT_CURRENT
@@ -1078,6 +1080,7 @@ class LeverPipeline:
             return _POINT_CURRENT
         live: dict[str, float] = {}
         fehlt: list[str] = []
+        ausgelassen: list[str] = []
         for lever in missing:
             try:
                 value = self._binding.read(lever)
@@ -1089,11 +1092,18 @@ class LeverPipeline:
                 logger.warning("Wiederherstellungspunkt ungueltig: %s = %r", lever, value)
                 fehlt.append(lever)
                 continue
+            if self._ursprung_ohne_gemerkten_wert(lever):
+                logger.info("Wiederherstellungspunkt ohne %s: sein Ursprungswert ist noch nicht gemerkt", lever)
+                ausgelassen.append(lever)
+                continue
             live[lever] = value
-        if any(not self._ursprung_gesperrt(lever) for lever in fehlt):
+        optional = self._description.optional_restore
+        if any(lever not in optional and not self._ursprung_gesperrt(lever) for lever in fehlt):
             return None
         if fehlt:
-            logger.info("Wiederherstellungspunkt ohne die gesperrten, nicht lesbaren Hebel %s", ", ".join(fehlt))
+            logger.info("Wiederherstellungspunkt ohne die gesperrten oder optionalen, nicht lesbaren Hebel %s",
+                        ", ".join(fehlt))
+        self._ohne_punktwert = frozenset(lever for lever in (*fehlt, *ausgelassen) if lever not in optional)
         self._store.update(restore_point={**point, **live})
         logger.info("Wiederherstellungspunkt vor Boost gesichert: %s", live)
         return _POINT_CURRENT
@@ -1197,10 +1207,34 @@ class LeverPipeline:
             return False
         return abs(live - punkt) <= self._description.steps[lever] / 2
 
+    def _ursprung_ohne_gemerkten_wert(self, lever: str) -> bool:
+        """Bei offenem Marker: ein Hebel, dessen Ursprungswert noch fehlt (ausser optional_restore). Er kommt nicht in den
+        Wiederherstellungspunkt: nach einem Neustart im Boost galt er sonst als `Ursprung unbekannt`, die Sperre fiele und
+        sein Ursprung wuerde nie gemerkt."""
+        description = self._description
+        return (
+            self._ursprung_erledigt is not None and lever in description.restore_originals
+            and lever not in description.optional_restore and self._store.state.originals.get(lever) is None
+        )
+
+    def _boost_hebel_ohne_punktwert(self, lever: str) -> bool:
+        """Laeuft ein Boost, bleibt ein Hebel gesperrt, der beim Boost-Start nicht in den Wiederherstellungspunkt kam (nicht
+        lesbar, aber gesperrt oder ohne gemerkten Ursprung): das Boost-Ende koennte ihn nicht zurueckstellen. Das gilt auch
+        nach dem Ende des Markers (die Hilfswerte werden im Boost lesbar). Ein Boost, der schon vor diesem Lauf ohne
+        Punkt lief, ist davon nicht betroffen: seine Werte stehen schon an der Anlage."""
+        state = self._store.state
+        return (
+            lever in self._ohne_punktwert and (state.boost_active or state.emergency_boost_active)
+            and state.restore_point.get(lever) is None
+        )
+
     def _ursprung_gesperrt(self, lever: str) -> bool:
         """Solange die Ursprungswerte neu zu merken sind, ist nur gesperrt, was ohne sie nicht zurueckzustellen waere:
         ein Hebel ohne gemerkten Ursprungswert (ausser optional_restore) und der prepared_lever ohne gemerkte
-        Hilfswerte. Alle anderen Hebel, vor allem die des lokalen Kaelteschutzes, schreiben weiter."""
+        Hilfswerte. Alle anderen Hebel, vor allem die des lokalen Kaelteschutzes, schreiben weiter. Unabhaengig vom Marker
+        bleibt im Boost jeder Boost-Hebel ohne Punktwert gesperrt."""
+        if any(self._boost_hebel_ohne_punktwert(member) for member in self._group(lever)):
+            return True
         if self._ursprung_erledigt is None:
             return False
         description, state = self._description, self._store.state
