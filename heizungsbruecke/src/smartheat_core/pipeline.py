@@ -1049,12 +1049,13 @@ class LeverPipeline:
         """Fehlende Werte des Wiederherstellungspunkts (erster Boost vor der ersten Serverantwort) einmalig von der
         Anlage lesen und speichern. None, wenn das nicht geht oder der Punkt noch nicht gespeichert ist -- ausser
         (allow_saved_fallback) auf dem zuletzt gespeicherten Punkt (_POINT_SAVED). Laeuft schon ein Boost, steht die
-        Anlage auf Boost-Werten: dann wird nichts gelesen."""
+        Anlage auf Boost-Werten: dann wird nichts gelesen. Hebel, die der Ursprungs-Sperre unterliegen, werden nicht
+        gelesen (sie werden ohnehin nicht geschrieben): ihr Lesefehler soll den Punkt der freien Hebel nicht hindern."""
         state = self._store.state
         point = state.restore_point
         missing = [
             lever for lever in self._boost_levers()
-            if self._binding.has(lever) and point.get(lever) is None
+            if self._binding.has(lever) and point.get(lever) is None and not self._ursprung_gesperrt(lever)
         ]
         if state.boost_active or state.emergency_boost_active:
             if missing:
