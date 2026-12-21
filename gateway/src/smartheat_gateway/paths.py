@@ -15,6 +15,7 @@ _BACKUP = "backup.json"
 _FAILSAFE = "failsafe_state.json"
 _ENTITLEMENT = "entitlement_state.json"
 _ROOM_TARGET = "room_target.json"
+_URSPRUNG_MARKER = "ursprung_offen"
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,10 @@ class Paths:
 
     def room_target(self, kreis: int) -> Path:
         return self.kreis_dir(kreis) / _ROOM_TARGET
+
+    def ursprung_marker(self, kreis: int) -> Path:
+        """Marker: der Kreis lief unter der Schreibsperre, seine Ursprungswerte sind neu zu merken, sobald sie endet."""
+        return self.kreis_dir(kreis) / _URSPRUNG_MARKER
 
 
 def from_env() -> Paths:

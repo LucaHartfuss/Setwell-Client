@@ -16,7 +16,7 @@ from smartheat_core import enforce, meldungen, wallclock, write_budget
 from smartheat_core.binding import BindingDescription, PlantBinding
 from smartheat_core.logtext import lesbar
 from smartheat_core.meldungen import Meldung
-from smartheat_core.pipeline import LeverPipeline, WriteBudgetExhausted
+from smartheat_core.pipeline import UEBERSPRUNGEN_KEY, LeverPipeline, WriteBudgetExhausted
 from smartheat_core.safety import LocalSafety
 from smartheat_runtime import (
     abo,
@@ -191,6 +191,15 @@ class Host(Protocol):
         """Konfiguration pruefen, Signale und Anlage vorbereiten; wirft StartFailure."""
         ...
 
+    def ursprung_offen(self) -> bool:
+        """Sind die Ursprungswerte neu zu merken, weil der Kreis zuvor ohne eigenes Schreiben (Schreibsperre) lief? Ein Host
+        mit Sperre legt hier unter der Sperre den Marker an und antwortet False; ohne Sperre gilt der Marker. Wirft nie."""
+        ...
+
+    def ursprung_erledigt(self) -> None:
+        """Die Ursprungswerte sind vollstaendig neu gemerkt: den Marker entfernen. Wirft nie."""
+        ...
+
     def lesebetrieb_moeglich(self, binding: object) -> bool:
         """Darf der Kreis nach dem Ende des Abos lesen und melden, ohne je zu schreiben? Nur, wenn der Host die
         Schreibsperre kennt und `binding` (der Treiber des Kreises) nachweislich gehuellt ist; sonst Ruhezustand. Der Wert
@@ -342,12 +351,12 @@ def _sign_off(parts: RestoreParts | None, store, notifier, status, clock, retry_
         logger.error("Abmelden ohne Zuruecksetzen: %s", GRUND_ANDERE_ANLAGE)
     restorer = None if parts is None or andere_anlage else LeverPipeline(
         store, parts.binding, parts.safety, clock=clock, server_originals=server_originals,
-        schreibt_physisch=parts.schreibt_physisch)
+        schreibt_physisch=parts.schreibt_physisch, notify=functools.partial(_abmelde_hinweis, notifier))
     boosting = store.state.boost_active or store.state.emergency_boost_active
     restored = restorer is not None and restorer.restore_and_clear(always_restore=False)
     # Die Meldung zum Zuruecksetzen bleibt: nach dem Entfernen ist sie der einzige Hinweis, dass
-    # die Anlage noch auf Boost-Werten steht.
-    notifier.clear_all(keep=(abo.RESTORE_KEY,))
+    # die Anlage noch auf Boost-Werten steht; ebenso der Hinweis auf Hebel, die auf dem gelernten Wert blieben.
+    notifier.clear_all(keep=(abo.RESTORE_KEY, UEBERSPRUNGEN_KEY))
     if restorer is None:
         grund = laufzeitgrund("andere_anlage" if andere_anlage else "konfiguration_ungueltig")
         if boosting:
@@ -381,8 +390,16 @@ def _sign_off(parts: RestoreParts | None, store, notifier, status, clock, retry_
 
 
 def _hint(notifier, key: str, state: str, meldung: Meldung) -> None:
-    """Nicht kritischer Hinweis der Hebel-Pipeline (Tageslimit, Lebensdauerzaehler)."""
-    notifier.notify(key, state, meldung, critical=False)
+    """Hinweis der Hebel-Pipeline (Tageslimit, Lebensdauerzaehler): nicht kritisch. Ausnahme der Hinweis auf nicht
+    zurueckgestellte Hebel (Abo-Ende, ausser Betrieb): kritisch wie beim Abmelden, damit er als offene Meldung samt
+    Ablage bleibt; danach schreibt nichts mehr, und der Hebel steht auf dem gelernten Wert."""
+    notifier.notify(key, state, meldung, critical=key == UEBERSPRUNGEN_KEY)
+
+
+def _abmelde_hinweis(notifier, key: str, state: str, meldung: Meldung) -> None:
+    """Hinweis der Hebel-Pipeline beim Abmelden: kritisch, damit er als offene Meldung samt Ablage bleibt; nach dem
+    Entfernen ist er der einzige Hinweis, dass Hebel auf dem gelernten Wert stehen."""
+    notifier.notify(key, state, meldung, critical=True)
 
 
 def _report_sign_off_restore(notifier, code: str, state, description: BindingDescription | None,
@@ -978,6 +995,9 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
         uhr_vertrauen=uhr.UhrVertrauen(host.uhr_antwort, clock=clock),
         lesebetrieb_moeglich=host.lesebetrieb_moeglich(loaded.binding),
     )
+    # Lief der Kreis zuvor unter der Schreibsperre, sind seine Ursprungswerte veraltet: vor jedem Schreiben neu merken.
+    if host.ursprung_offen():
+        rt.override.ursprung_neu_merken(host.ursprung_erledigt)
     # Abo-Status erst hier: Abschluss-Start und lokaler Modus brauchen Manifest und Clamps.
     # "unknown" (accounts-api nicht erreichbar) startet normal -- fail-open.
     now = wallclock.now()

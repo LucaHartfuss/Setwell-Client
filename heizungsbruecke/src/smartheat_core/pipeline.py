@@ -69,6 +69,9 @@ _POINT_SAVED = "saved"
 # Meldeschluessel der nicht kritischen Hinweise (abschaltbar).
 BUDGET_KEY = "schreibbudget"
 LIFETIME_KEY = "schreibzaehler"
+URSPRUNG_KEY = "ursprung_offen"
+UEBERSPRUNGEN_KEY = "hebel_nicht_zurueckgestellt"
+_URSPRUNG_MELDUNG_NACH = 24 * 3600.0  # so lange darf der Marker der neu zu merkenden Ursprungswerte offen sein
 LIFETIME_STEP = 10000
 
 
@@ -163,6 +166,14 @@ class LeverPipeline:
         self.comfort_start_heute_gesperrt = False
         # Schon als INFO gemeldete Ablehnungen (Boost-Art, Grund, Tag), nur Laufzeit; weitere Meldungen gehen auf DEBUG.
         self._abgelehnt_gemeldet: set[tuple[str, str, str]] = set()
+        # Gesetzt, solange die Ursprungswerte nach einer Zeit ohne eigenes Schreiben neu zu merken sind (siehe
+        # ursprung_neu_merken); der Aufruf meldet dem Host, dass sie vollstaendig sind. Nur Laufzeit.
+        self._ursprung_erledigt: Callable[[], None] | None = None
+        self._ursprung_seit: float | None = None
+        self._ursprung_gemeldet = False
+        # Hebel, deren Ursprung nach einem Neustart im Boost unbekannt ist (siehe ursprung_neu_merken); nur Laufzeit.
+        self._ursprung_unbekannt: frozenset[str] = frozenset()
+        self._ohne_punktwert: frozenset[str] = frozenset()  # beim Boost-Start nicht in den Punkt gekommene Hebel
 
     @property
     def safety(self) -> LocalSafety:
@@ -296,10 +307,32 @@ class LeverPipeline:
     def _budgeted_write(
         self, key: str, rule: write_budget.Rule, values: dict, *,
         aux: Mapping[str, str | float] | None = None, require_aux: bool = True,
-    ) -> None:
+    ) -> dict:
         """Boost-Start/-Ende und Wiederherstellung: vom Tagesbudget ausgenommen (exempt; ob ein Start am Tageslimit
         beginnen darf, entscheidet vorher set_boosts), zaehlen aber nach `rule` im Schreibbudget mit. `aux`:
-        Hilfs-Ursprungswerte, die nach den Hebeln zurueckgestellt werden (nur Wiederherstellung)."""
+        Hilfs-Ursprungswerte, die nach den Hebeln zurueckgestellt werden (nur Wiederherstellung). Gibt die Werte
+        zurueck, die geschrieben wurden: durch die Ursprungs-Sperre gesperrte Hebel (samt Schreibgruppe) entfallen mit
+        Log, die uebrigen schreiben; ein gesperrter Hebel haelt den Kaelteschutz nicht auf. Die Rueckgabe enthaelt auch
+        den prepared_lever, den `_write` zurueckstellt (deferred_levers) und deshalb auslaesst."""
+        # Ein an der Ursprungs-Sperre scheiternder Versuch zaehlt nicht: sonst sperrte er den Kaelteschutz-Start auch
+        # nach dem Ende der Sperre (Wartezeit, Tageszahl). Bleibt nichts zu schreiben, scheitert er ohne Zaehlen.
+        gesperrt = [lever for lever in values if self._binding.has(lever) and self._ursprung_gesperrt(lever)]
+        if gesperrt:
+            frei = {
+                lever: value for lever, value in values.items()
+                if not any(lever in self._group(sperre) for sperre in gesperrt)
+            }
+            if not any(self._binding.has(lever) for lever in frei):
+                self._ursprung_sperre(gesperrt[0])
+            logger.warning(
+                "Hebel %s gesperrt (Ursprungswerte noch nicht neu gemerkt), die uebrigen schreiben",
+                ", ".join(lever for lever in values if lever not in frei),
+            )
+            values = frei
+        if aux:
+            # Die Hilfswert-Rueckstellung prueft dieselbe Sperre (_restore_aux); vorher, damit eine Ablehnung nicht zaehlt.
+            self._ursprung_sperre(next((lever for lever in values if self._binding.has(lever)),
+                                       self._description.lever_set.levers[0]))
         write_budget.before_attempt(self._store, key, rule, self._clock())
         try:
             self._write(values, exempt=True, require_aux=require_aux)
@@ -315,6 +348,7 @@ class LeverPipeline:
             write_budget.after_failure(self._store, key, rule, self._clock())
             raise
         write_budget.after_success(self._store, key, rule)
+        return values
 
     def apply_server_values(self, levers: Mapping[str, float]) -> None:
         """Speichert die (begrenzten) Serverwerte als Wiederherstellungspunkt, bevor geschrieben wird, und schreibt sie
@@ -437,7 +471,7 @@ class LeverPipeline:
         values = {**self._row_values(_ROW_RESTORE), **originals}
         try:
             # Rueckweg vor Vollstaendigkeit: ohne gemerkte Hilfswerte wird trotzdem zurueckgestellt (require_aux=False).
-            self._budgeted_write(
+            geschrieben = self._budgeted_write(
                 write_budget.RESTORE, write_budget.RETURN_STAIRCASE, values, aux=aux, require_aux=False,
             )
         except Exception:
@@ -450,16 +484,40 @@ class LeverPipeline:
         # abweichende Hebel (Quota-Check) und stellt ein Binding mit Hilfswerten nicht mehr um (_write); ein
         # neues Abo merkt sie neu. Eine Pause leert nichts: die Hilfswerte gelten fuer die naechste Pause weiter.
         geleert = {"aux_originals": {}} if leeren else {}
+        # Ein wegen der Ursprungs-Sperre nicht geschriebener Hebel behaelt seinen Eintrag fuer einen spaeteren Versuch.
+        zurueckgestellt = {lever: wert for lever, wert in originals.items() if lever in geschrieben}
+        if leeren:
+            self._uebersprungene_melden(
+                {lever: wert for lever, wert in originals.items() if lever not in geschrieben})
         try:
             self._store.update(
                 boost_active=False, emergency_boost_active=False, kaelteschutz_art=None, kaelteschutz_seit=None,
-                restore_point={**self._store.state.restore_point, **originals},
+                restore_point={**self._store.state.restore_point, **zurueckgestellt},
                 **geleert,
             )
         except Exception:
             logger.exception(
                 "Zuletzt gelernte Werte wiederhergestellt, Boost-Flags konnten aber nicht gespeichert werden")
         return True
+
+    def _uebersprungene_melden(self, uebersprungen: Mapping[str, float]) -> None:
+        """Abmelden/Abo-Ende: gesperrte Hebel mit Ursprungswert blieben auf dem gelernten Wert (die Rueckgabe bleibt True,
+        sonst haengt das Abmelden). Log mit Hebelnamen und Kundenmeldung mit den Werten zum Von-Hand-Einstellen."""
+        if not uebersprungen:
+            return
+        logger.warning(
+            "Hebel %s nicht zurueckgestellt (Ursprungswerte noch nicht neu gemerkt), bleiben auf dem gelernten Wert",
+            ", ".join(uebersprungen),
+        )
+        if self._notify is None:
+            return
+        labels = self._description.labels
+        werte = ", ".join(f"{labels.get(lever, lever)} {wert:g}".replace(".", ",") for lever, wert in uebersprungen.items())
+        try:
+            self._notify(
+                UEBERSPRUNGEN_KEY, "offen", meldungen.neu("meldung.abmeldung_wert_gelernt", werte=werte))
+        except Exception:
+            logger.exception("Hinweis zu den nicht zurueckgestellten Hebeln fehlgeschlagen")
 
     def _ursprungswert(self, lever: str, server: Mapping[str, object]) -> float | None:
         """Der Wert, auf den `restore_and_clear` den Hebel zuruecksetzt: Ursprungswert des Servers, sonst der lokale,
@@ -606,7 +664,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(lever)
-            self._vor_dem_schreiben()
+            self._vor_dem_schreiben(lever)
             before = self._binding.physical_writes
             try:
                 self._binding.write(lever, target)
@@ -631,7 +689,7 @@ class LeverPipeline:
         with self._tagesbudget():
             if not exempt:
                 self._check_daily_budget(members[0])
-            self._vor_dem_schreiben()
+            self._vor_dem_schreiben(members[0])
             before = self._binding.physical_writes
             group_write = getattr(self._binding, "write_group", None)
             try:
@@ -699,6 +757,7 @@ class LeverPipeline:
         force_prepared = switched and self._description.preparation_resets_setpoint
         written: list[str] = []
         done: set[str] = set()
+        gesperrt: list[str] = []
         for lever in self._description.lever_set.levers:
             if lever in done or lever not in values or not self._binding.has(lever):
                 continue
@@ -708,12 +767,17 @@ class LeverPipeline:
                 if name in group and name in values and self._binding.has(name)
             ]
             done.update(members)
+            if self._ursprung_gesperrt(lever):
+                gesperrt.append(lever)  # die uebrigen Hebel schreiben weiter, der Fehler folgt am Ende
+                continue
             if len(members) > 1:
                 self._write_group(members, values, exempt=exempt)
             else:
                 self._write_lever(lever, values[lever], force=force_prepared and lever == prepared_lever, exempt=exempt)
             written.extend(members)
         self._clear_deferred(written)
+        if gesperrt:
+            self._ursprung_sperre(gesperrt[0])
         return held
 
     def _ready_for_setpoint(self, lever: str) -> bool:
@@ -811,12 +875,14 @@ class LeverPipeline:
                 logger.exception("Hinweis zum Tageslimit fehlgeschlagen")
         raise WriteBudgetExhausted(lever, limit)
 
-    def _vor_dem_schreiben(self) -> None:
-        """Merkt `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
+    def _vor_dem_schreiben(self, lever: str) -> None:
+        """Wirft DeviceWriteError, solange die Ursprungswerte neu zu merken sind (`ursprung_neu_merken`). Merkt sonst
+        `hat_geschrieben` dauerhaft, bevor der erste physische Schreibvorgang hinausgeht: stirbt der Prozess
         mitten darin, fehlt der Merker nicht (ein Lesebetrieb gaebe die Werte sonst nicht zurueck; lieber spaeter unnoetig
         zurueckschreiben als einen Hebel stehen lassen). Best effort: ein Speicherfehler haelt den Stand im Speicher und
         warnt, der Schreibvorgang geht trotzdem hinaus. Verschluckt der Host die Aufrufe (`schreibt_physisch=False`),
         bleibt der Merker aus."""
+        self._ursprung_sperre(lever)
         if (self._store.state.hat_geschrieben or not self._schreibt_physisch
                 or isinstance(self._binding, NurLesenBinding)):
             return  # im Lesebetrieb oder bei verschluckten Schreibaufrufen geht nichts hinaus
@@ -899,7 +965,7 @@ class LeverPipeline:
                     raise DeviceWriteError(lever, self._binding.ref(lever), error) from error
                 if not prepared:
                     self._check_daily_budget(lever)
-            self._vor_dem_schreiben()
+            self._vor_dem_schreiben(lever)
             before = self._binding.physical_writes
             try:
                 switched = self._binding.prepare()
@@ -984,7 +1050,11 @@ class LeverPipeline:
         """Fehlende Werte des Wiederherstellungspunkts (erster Boost vor der ersten Serverantwort) einmalig von der
         Anlage lesen und speichern. None, wenn das nicht geht oder der Punkt noch nicht gespeichert ist -- ausser
         (allow_saved_fallback) auf dem zuletzt gespeicherten Punkt (_POINT_SAVED). Laeuft schon ein Boost, steht die
-        Anlage auf Boost-Werten: dann wird nichts gelesen."""
+        Anlage auf Boost-Werten: dann wird nichts gelesen. Die fehlenden Hebel werden einzeln gelesen: jeder lesbare
+        Wert kommt in den Punkt, auch der eines gesperrten Hebels (die Sperre kann im Boost fallen, dann schreibt das
+        Durchsetzen ihn und das Ende muss ihn zurueckstellen). Scheitert nur das Lesen eines Hebels, der der
+        Ursprungs-Sperre unterliegt (er wird ohnehin nicht geschrieben), gilt der Punkt ohne ihn; scheitert ein freier
+        Hebel, gibt es keinen Punkt."""
         state = self._store.state
         point = state.restore_point
         missing = [
@@ -998,6 +1068,7 @@ class LeverPipeline:
                     "nicht von der Anlage gelesen", ", ".join(missing),
                 )
             return _POINT_CURRENT
+        self._ohne_punktwert = frozenset()
         if not missing:
             if self._store.is_saved("restore_point"):
                 return _POINT_CURRENT
@@ -1007,14 +1078,32 @@ class LeverPipeline:
                 logger.warning("Wiederherstellungspunkt nicht gespeichert (backup.json): %s", lesbar(str(error)))
                 return self._saved_fallback() if allow_saved_fallback else None
             return _POINT_CURRENT
-        try:
-            live = {lever: self._binding.read(lever) for lever in missing}
-        except Exception as error:
-            logger.warning("Wiederherstellungspunkt nicht lesbar (%s): %s", ", ".join(missing), lesbar(str(error)))
+        live: dict[str, float] = {}
+        fehlt: list[str] = []
+        ausgelassen: list[str] = []
+        for lever in missing:
+            try:
+                value = self._binding.read(lever)
+            except Exception as error:
+                logger.warning("Wiederherstellungspunkt: %s nicht lesbar: %s", lever, lesbar(str(error)))
+                fehlt.append(lever)
+                continue
+            if value is None or not ist_endliche_zahl(value):
+                logger.warning("Wiederherstellungspunkt ungueltig: %s = %r", lever, value)
+                fehlt.append(lever)
+                continue
+            if self._ursprung_ohne_gemerkten_wert(lever):
+                logger.info("Wiederherstellungspunkt ohne %s: sein Ursprungswert ist noch nicht gemerkt", lever)
+                ausgelassen.append(lever)
+                continue
+            live[lever] = value
+        optional = self._description.optional_restore
+        if any(lever not in optional and not self._ursprung_gesperrt(lever) for lever in fehlt):
             return None
-        if not all(value is not None and ist_endliche_zahl(value) for value in live.values()):
-            logger.warning("Wiederherstellungspunkt ungueltig: %r", live)
-            return None
+        if fehlt:
+            logger.info("Wiederherstellungspunkt ohne die gesperrten oder optionalen, nicht lesbaren Hebel %s",
+                        ", ".join(fehlt))
+        self._ohne_punktwert = frozenset(lever for lever in (*fehlt, *ausgelassen) if lever not in optional)
         self._store.update(restore_point={**point, **live})
         logger.info("Wiederherstellungspunkt vor Boost gesichert: %s", live)
         return _POINT_CURRENT
@@ -1025,7 +1114,145 @@ class LeverPipeline:
         schon ein gelernter). Ein Lesefehler ist kein Fehler: der naechste Aufruf versucht es erneut. Danach
         die Hilfs-Ursprungswerte (_capture_aux)."""
         self._capture_lever_originals()
-        self._capture_aux()
+        aux_bekannt = self._capture_aux()
+        if self._ursprung_erledigt is not None and aux_bekannt and self._originals_vollstaendig():
+            erledigt, self._ursprung_erledigt = self._ursprung_erledigt, None
+            try:
+                erledigt()
+            except Exception:
+                logger.exception("Ursprungswerte neu gemerkt, der Host hat es nicht vermerkt")
+        elif self._ursprung_erledigt is not None:
+            self._ursprung_zu_lange_offen()
+
+    def _originals_vollstaendig(self) -> bool:
+        """Hebel aus optional_restore brauchen keinen Ursprungswert (sie duerfen im Wiederherstellungspunkt fehlen)."""
+        return all(
+            self._store.state.originals.get(lever) is not None
+            for lever in self._description.restore_originals
+            if (self._binding.has(lever) and lever not in self._description.optional_restore
+                and lever not in self._ursprung_unbekannt)
+        )
+
+    def _ursprung_zu_lange_offen(self) -> None:
+        """Ist der Marker laenger als `_URSPRUNG_MELDUNG_NACH` offen, einmal melden (nicht kritisch). Meldeweg und Code
+        wie ein Schreibfehler an der Anlage; die Regelung laeuft weiter, nur der betroffene Hebel bleibt gesperrt."""
+        if self._ursprung_gemeldet or self._ursprung_seit is None or self._notify is None:
+            return
+        if self._clock() - self._ursprung_seit < _URSPRUNG_MELDUNG_NACH:
+            return
+        self._ursprung_gemeldet = True
+        try:
+            self._notify(
+                URSPRUNG_KEY, "offen",
+                meldungen.neu("meldung.datenfehler_schreiben", detail="Ursprungswerte der Anlage nicht lesbar"),
+            )
+        except Exception:
+            logger.exception("Hinweis zu den offenen Ursprungswerten fehlgeschlagen")
+
+    def ursprung_neu_merken(self, erledigt: Callable[[], None]) -> None:
+        """Der Kreis lief ohne eigenes Schreiben (der Host verschluckte jeden Schreibaufruf), die gemerkten
+        Ursprungswerte stammen also aus der Vergangenheit und die Anlage kann seither von Hand veraendert worden sein.
+        Vor dem ersten Schreiben werden sie neu gemerkt: alles, was aus dem Lauf ohne Schreiben stammt (Ursprungs- und
+        Hilfs-Ursprungswerte, Wiederherstellungspunkt, zurueckgestellte Serverwerte, Boost- und Kaelteschutz-Flags,
+        die dort nichts geschrieben haben), wird verworfen, und die Anlage wird frisch gelesen. Bis alle Werte
+        gelesen sind, scheitert jedes Schreiben als normaler Schreibfehler (der Server wiederholt); `erledigt`
+        ruft die Pipeline einmal, sobald sie vollstaendig sind.
+
+        Hat der Kern schon geschrieben (`hat_geschrieben`, etwa der Kaelteschutz unter der Sperre), sind die gemerkten
+        Werte die richtigen und die Live-Werte gelernte: dann wird nichts verworfen. Fehlt noch ein Ursprungswert
+        (ein nicht lesbarer Hebel blieb gesperrt, also ungeschrieben), gilt die Sperre je Hebel weiter und `erledigt`
+        folgt erst, wenn er gemerkt ist; sind alle da, wird `erledigt` sofort gerufen.
+
+        Ein Hebel ohne Ursprungswert, aber mit Eintrag im Wiederherstellungspunkt, bei laufendem Boost: sein Live-Wert ist
+        ein Boost-Wert, kein Ursprung. Er gilt als `Ursprung unbekannt`: weder gesperrt (sonst bliebe er nach dem Boost-Ende
+        ungeschrieben auf dem Boost-Wert, und ein Ende ohne freien Hebel scheiterte immer) noch aus dem Live-Wert gemerkt;
+        er geht beim Zuruecksetzen auf den gelernten Wert (Log in `_restore`)."""
+        if self._store.state.hat_geschrieben:
+            state = self._store.state
+            laeuft = state.boost_active or state.emergency_boost_active
+            self._ursprung_unbekannt = frozenset(
+                lever for lever in self._description.restore_originals
+                if self._binding.has(lever) and lever not in self._description.optional_restore
+                and state.originals.get(lever) is None and state.restore_point.get(lever) is not None
+                and (laeuft or self._steht_auf_gelerntem_wert(lever))
+            )
+            self._ursprung_erledigt = erledigt
+            self._ursprung_seit = self._clock()
+            self._ursprung_gemeldet = False
+            self.capture_originals()
+            return
+        try:
+            self._store.update(
+                originals={}, aux_originals={}, restore_point={}, deferred_levers=(),
+                boost_active=False, emergency_boost_active=False, kaelteschutz_art=None, kaelteschutz_seit=None,
+                boost_since=None,
+            )
+        except Exception:
+            logger.exception("Verworfene Ursprungswerte nicht gespeichert, gelten bis zum naechsten Speichern nicht")
+        self._ursprung_unbekannt = frozenset()
+        self._ursprung_erledigt = erledigt
+        self._ursprung_seit = self._clock()
+        self._ursprung_gemeldet = False
+        self.capture_originals()
+
+    def _steht_auf_gelerntem_wert(self, lever: str) -> bool:
+        """Ob die Anlage auf dem Wert des Wiederherstellungspunkts steht (das Boost-Ende schrieb ihn, der Marker blieb
+        offen): der Live-Wert ist dann ein gelernter, kein Ursprung. Nicht lesbar zaehlt als nein."""
+        try:
+            live = self._binding.read(lever)
+        except Exception:
+            return False
+        punkt = self._store.state.restore_point.get(lever)
+        if live is None or punkt is None or not ist_endliche_zahl(live):
+            return False
+        return abs(live - punkt) <= self._description.steps[lever] / 2
+
+    def _ursprung_ohne_gemerkten_wert(self, lever: str) -> bool:
+        """Bei offenem Marker: ein Hebel, dessen Ursprungswert noch fehlt (ausser optional_restore). Er kommt nicht in den
+        Wiederherstellungspunkt: nach einem Neustart im Boost galt er sonst als `Ursprung unbekannt`, die Sperre fiele und
+        sein Ursprung wuerde nie gemerkt."""
+        description = self._description
+        return (
+            self._ursprung_erledigt is not None and lever in description.restore_originals
+            and lever not in description.optional_restore and self._store.state.originals.get(lever) is None
+        )
+
+    def _boost_hebel_ohne_punktwert(self, lever: str) -> bool:
+        """Laeuft ein Boost, bleibt ein Hebel gesperrt, der beim Boost-Start nicht in den Wiederherstellungspunkt kam (nicht
+        lesbar, aber gesperrt oder ohne gemerkten Ursprung): das Boost-Ende koennte ihn nicht zurueckstellen. Das gilt auch
+        nach dem Ende des Markers (die Hilfswerte werden im Boost lesbar). Ein Boost, der schon vor diesem Lauf ohne
+        Punkt lief, ist davon nicht betroffen: seine Werte stehen schon an der Anlage."""
+        state = self._store.state
+        return (
+            lever in self._ohne_punktwert and (state.boost_active or state.emergency_boost_active)
+            and state.restore_point.get(lever) is None
+        )
+
+    def _ursprung_gesperrt(self, lever: str) -> bool:
+        """Solange die Ursprungswerte neu zu merken sind, ist nur gesperrt, was ohne sie nicht zurueckzustellen waere:
+        ein Hebel ohne gemerkten Ursprungswert (ausser optional_restore) und der prepared_lever ohne gemerkte
+        Hilfswerte. Alle anderen Hebel, vor allem die des lokalen Kaelteschutzes, schreiben weiter. Unabhaengig vom Marker
+        bleibt im Boost jeder Boost-Hebel ohne Punktwert gesperrt."""
+        if any(self._boost_hebel_ohne_punktwert(member) for member in self._group(lever)):
+            return True
+        if self._ursprung_erledigt is None:
+            return False
+        description, state = self._description, self._store.state
+        for member in self._group(lever):
+            if (member == description.prepared_lever and description.aux_originals and not state.aux_originals):
+                return True
+            if (member in description.restore_originals and member not in description.optional_restore
+                    and member not in self._ursprung_unbekannt
+                    and self._binding.has(member) and state.originals.get(member) is None):
+                return True
+        return False
+
+    def _ursprung_sperre(self, lever: str) -> None:
+        """Wirft DeviceWriteError, wenn `lever` wegen noch nicht neu gemerkter Ursprungswerte gesperrt ist."""
+        if self._ursprung_gesperrt(lever):
+            raise DeviceWriteError(
+                lever, self._binding.ref(lever), RuntimeError("Ursprungswerte der Anlage noch nicht neu gemerkt"),
+            )
 
     def _capture_aux(self) -> bool:
         """Hilfs-Ursprungswerte (aux_originals) einmal und vollstaendig merken; True, wenn sie bekannt sind oder das
@@ -1055,7 +1282,7 @@ class LeverPipeline:
             )
 
     def _restore_aux(self, values: Mapping[str, str | float], levers: Mapping[str, float]) -> None:
-        self._vor_dem_schreiben()
+        self._vor_dem_schreiben(next(iter(levers), self._description.lever_set.levers[0]))
         before = self._binding.physical_writes
         try:
             self._binding.restore_aux(values, levers=levers)
@@ -1073,8 +1300,11 @@ class LeverPipeline:
             state = self._store.state
             if (
                 not self._binding.has(lever) or state.originals.get(lever) is not None
-                or state.restore_point.get(lever) is not None
+                or (state.restore_point.get(lever) is not None
+                    and (self._ursprung_erledigt is None or lever in self._ursprung_unbekannt))
             ):
+                # Beim Neu-Merken zaehlt der Punkt nicht: es gab kein eigenes Schreiben, jeder Lesewert ist Ursprung;
+                # ausser fuer einen Hebel, den der Kern im Boost selbst geschrieben hat (`_ursprung_unbekannt`).
                 continue
             if (
                 (state.boost_active or state.emergency_boost_active)

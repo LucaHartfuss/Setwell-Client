@@ -1226,12 +1226,15 @@ def test_boost_start_saves_the_live_heat_limit_as_restore_point_when_missing(mak
     assert (backup["restore_point"]["heat_limit"], backup["originals"]["heat_limit"]) == (15.5, 15.5)
 
 
-def test_boost_is_refused_when_the_heat_limit_restore_point_cannot_be_read(make_store):
+def test_boost_starts_without_the_optional_heat_limit_when_it_cannot_be_read(make_store):
+    """Die Heizgrenze darf im Wiederherstellungspunkt fehlen: unlesbar kommt sie nicht hinein, der Boost startet ohne
+    sie und schreibt sie nicht (auch das Ende laesst sie unberuehrt)."""
     override, store, ha = _setup_g(make_store, backup=RESTORE_POINT)
     ha.read_errors["number.heat_limit"] = RuntimeError("weg")
-    assert override.set_boosts(comfort=True, emergency=False) == (False, False)
-    assert ha.writes == []
+    assert override.set_boosts(comfort=True, emergency=False) == (True, False)
+    assert _heat_writes(ha) == []
     assert store.state.originals.get("heat_limit") is None
+    assert store.state.restore_point.get("heat_limit") is None
 
 
 def test_expected_values_and_write_levers_cover_the_heat_limit(make_store):
@@ -1603,7 +1606,7 @@ def _punkt_nicht_speicherbar(make_store, monkeypatch):
 def _punkt_nicht_lesbar(make_store, monkeypatch):
     override, _, _ = _setup(make_store, states={"number.curve": RuntimeError(FREMDTEXT)})
     assert override.set_boosts(comfort=True, emergency=False) == (False, False)
-    return f"Wiederherstellungspunkt nicht lesbar (curve, room_setpoint): {FREMDTEXT_IM_LOG}"
+    return f"Wiederherstellungspunkt: curve nicht lesbar: {FREMDTEXT_IM_LOG}"
 
 
 def _ursprungswert_nicht_lesbar(make_store, monkeypatch):
