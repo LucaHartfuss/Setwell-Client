@@ -14,6 +14,7 @@ from heizungsbruecke.ha_binding import HaPlantBinding
 from heizungsbruecke.ha_sinks import HaNotifySink
 from heizungsbruecke.version import ADDON_VERSION
 from smartheat_core.levers import LEVER_SETS
+from smartheat_core.meldungen import Meldung
 from smartheat_core.pipeline import BUDGET_KEY, LIFETIME_KEY, UEBERSPRUNGEN_KEY, LeverPipeline, NurLesenBinding
 from smartheat_core.safety import LocalSafety
 from smartheat_runtime import abo, app, entitlement
@@ -221,8 +222,8 @@ def test_finish_grace_reports_a_locked_lever_critically_and_keeps_it_after_repub
     (BUDGET_KEY, False), (LIFETIME_KEY, False),  # Tageslimit und Lebensdauerzaehler bleiben nicht kritisch
 ])
 def test_the_pipeline_hint_is_critical_only_for_a_lever_that_was_not_restored(key, kritisch):
-    notifier = MagicMock()
-    meldung = MagicMock()
+    notifier = MagicMock(spec=Notifier)
+    meldung = MagicMock(spec=Meldung)
 
     app._hint(notifier, key, "offen", meldung)
 
