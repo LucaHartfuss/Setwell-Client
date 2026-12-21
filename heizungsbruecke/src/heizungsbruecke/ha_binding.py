@@ -162,8 +162,10 @@ class HaPlantBinding:
 
 
 # weishaupt_modbus nutzt als Select-Optionen Uebersetzungsschluessel, nicht Texte: 1.x "hz_operationmode_<modus>"
-# (entities.py, MySelectEntity), 2.0 "heating_circuit_operation_mode_<modus>" (modbus/descriptions/myenums.py). Die
-# Modi heissen in beiden gleich (automatic, comfort, normal, lowering, standby); das Schema steht im aktuellen Zustand.
+# (hpconst.py HZ_BETRIEBSART, von MySelectEntity in entities.py uebernommen), 2.0 "heating_circuit_operation_mode_<modus>"
+# (modbus/descriptions/heating_circuit.py OPERATION_MODE_OPTIONS). Die Modi heissen in beiden gleich (automatic, comfort,
+# normal, lowering, standby; Registerwerte 0-4); das Schema steht im aktuellen Zustand. Upstream-Abgleich 2026-12-21
+# gegen 1.0.19, 1.0.20pre7 und 2.0.0_RC04: Liste statisch, keine weiteren Modi, keine Teilmenge je Geraet.
 # Die Praefixe und der statische Normal-Bereich je Schema (1.x PARAMS_ROOMTEMP_MID 16-28, 2.0 ROOM_TEMP_NORMAL 18-25)
 # kommen vom Server (description.schemata); die Pipeline schneidet ihn mit den lokalen Grenzen.
 WEISHAUPT_NORMAL = "normal"
