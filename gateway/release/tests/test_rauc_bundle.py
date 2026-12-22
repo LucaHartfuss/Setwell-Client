@@ -282,7 +282,14 @@ def test_main_falscher_aufruf_exit_2():
 
 # --- Hook fuer Bestandsgeraete: Manifest, Pflichtangabe, Nachpruefung des fertigen Bundles, Ausbau ---------------------------
 HOOK_ABSCHNITT = "[hooks]\nfilename=rauc_hook_bestand.sh\nhooks=install-check\n\n"
-INFO_KOPF = f"Compatible:  \t'{bundles.SYSTEM_COMPATIBLE}'\nVersion:     \t'{VERSION}'\n"
+
+
+def info_json(hooks=(), *, version=VERSION, compatible=bundles.SYSTEM_COMPATIBLE, images=None, ohne=()) -> str:
+    """`rauc info --output-format=json` wie in RAUC 1.13 (src/main.c); `ohne` nennt Schluessel, die fehlen."""
+    info = {"compatible": compatible, "version": version, "description": "", "build": "", "format": "verity",
+            "hooks": list(hooks), "hash": "0" * 64,
+            "images": [{"slot-class": "rootfs"}, {"slot-class": "boot"}] if images is None else images}
+    return json.dumps({k: v for k, v in info.items() if k not in ohne}) + "\n"
 
 
 def test_manifest_mit_hook_nennt_hook_datei_und_install_check():
@@ -318,24 +325,26 @@ def test_fertiges_bundle_wird_mit_rauc_info_ausgewertet_nach_dem_signieren(umgeb
     u = umgebung
     u.baue(hook=hook)
     programme = [a["programm"] for a in u.aufrufe("docker-run")]
-    assert programme[-1][:3] == ["rauc", "info", "--no-verify"]
+    assert programme[-1][:4] == ["rauc", "info", "--no-verify", "--output-format=json"]
     assert "replace-signature" in programme[-3] and "info" in programme[-2] and "--no-verify" not in programme[-2]
     buehne = str(u.arbeit.resolve())
-    assert programme[-1][3].startswith(f"{buehne}/") and programme[-1][3].endswith(bundles.SYSTEM_NAME)
+    assert programme[-1][4].startswith(f"{buehne}/") and programme[-1][4].endswith(bundles.SYSTEM_NAME)
+    assert len(programme[-1]) == 5
     assert u.ziel.read_bytes() == b"SYSTEM-BUNDLE"
 
 
 @pytest.mark.parametrize("hook, info, grund", [
-    (True, INFO_KOPF, "install-check"),                                                    # verlangt, aber nicht drin
-    (False, INFO_KOPF + "Hooks:       \t'install-check'\n", "install-check"),             # nicht verlangt, aber drin
-    (True, INFO_KOPF + "Hooks:       \t'install-check pre-install'\n", "pre-install"),    # mehr als install-check
-    (True, INFO_KOPF + "Hooks:       \t'install-check'\n  Hooks: 'post-install'\n", "post-install"),  # Hook an einem Image
-    (False, INFO_KOPF + "Hooks:       \t'pre-install'\n", "pre-install"),
+    (True, info_json(), "install-check"),                                                  # verlangt, aber nicht drin
+    (False, info_json(["install-check"]), "install-check"),                                # nicht verlangt, aber drin
+    (True, info_json(["install-check", "pre-install"]), "pre-install"),                    # mehr als install-check
+    (True, info_json(["install-check"], images=[{"slot-class": "rootfs", "hooks": ["post-install"]}]),
+     "post-install"),                                                                      # Hook an einem Image
+    (False, info_json(["pre-install"]), "pre-install"),
     (False, "", "verstanden"),                                                             # leere Ausgabe ist kein „kein Hook“
     (False, "irgendwas ganz anderes\n", "verstanden"),
-    (True, INFO_KOPF + "Hooks:\n", "verstanden"),                                          # Hooks-Zeile ohne Inhalt
-    (False, INFO_KOPF.replace(VERSION, "1.2.4"), "verstanden"),                           # falsche Version
-    (False, INFO_KOPF.replace(bundles.SYSTEM_COMPATIBLE, "fremd"), "verstanden"),
+    (True, info_json(ohne=("hooks",)), "verstanden"),                                      # Schluessel hooks fehlt
+    (False, info_json(version="1.2.4"), "verstanden"),                                     # falsche Version
+    (False, info_json(compatible="fremd"), "verstanden"),
 ])
 def test_nachpruefung_scheitert_ohne_liegengebliebenes_ergebnis(umgebung, monkeypatch, hook, info, grund):
     u = umgebung
@@ -347,18 +356,25 @@ def test_nachpruefung_scheitert_ohne_liegengebliebenes_ergebnis(umgebung, monkey
 
 
 @pytest.mark.parametrize("text, erwartet", [
-    (INFO_KOPF, frozenset()),
-    (INFO_KOPF + "Hooks:       \t'install-check'\n", frozenset({"install-check"})),
-    (INFO_KOPF + "Hooks: install-check\n", frozenset({"install-check"})),
-    (INFO_KOPF + "Hooks:  'install-check', 'post-install'\n", frozenset({"install-check", "post-install"})),
-    (INFO_KOPF + "  Hooks:  \t'pre-install'\nHooks: 'install-check'\n", frozenset({"install-check", "pre-install"})),
+    (info_json(), frozenset()),
+    (info_json(["install-check"]), frozenset({"install-check"})),
+    (info_json(["install-check"], images=[{"slot-class": "rootfs", "hooks": []}, {"hooks": {}}]),
+     frozenset({"install-check"})),                                                        # leere Slot-Hooks sind kein Hook
+    (info_json(["install-check", "post-install"]), frozenset({"install-check", "post-install"})),
+    (info_json(["pre-install", "install-check"]), frozenset({"install-check", "pre-install"})),
 ])
-def test_hooks_aus_info_liest_die_hook_zeilen(text, erwartet):
+def test_hooks_aus_info_liest_die_hooks_aus_dem_json(text, erwartet):
     assert rauc_bundle.hooks_aus_info(text, VERSION) == erwartet
 
 
-@pytest.mark.parametrize("text", ["", "x\n", INFO_KOPF + "Hooks:\n", INFO_KOPF + "Hooks: 'evil-hook'\n",
-                                  f"Version: '{VERSION}'\n", f"Compatible: '{bundles.SYSTEM_COMPATIBLE}'\n"])
+@pytest.mark.parametrize("text", [
+    "", "x\n", "[]", "null", info_json(ohne=("hooks",)), info_json(ohne=("version",)), info_json(ohne=("compatible",)),
+    info_json(version="1.2.4"), info_json(compatible="fremd"), json.dumps({"hooks": "install-check"}),
+    info_json(["evil-hook"]), info_json([1]), info_json(["install-check"]).replace('["install-check"]', '"install-check"'),
+    info_json(images=[{"slot-class": "rootfs", "hooks": ["post-install"]}]),
+    info_json(images=[{"slot-class": "rootfs", "tiefer": {"hooks": {"post-install": "x.sh"}}}]),
+    info_json(images={"rootfs": {"hooks": ["pre-install"]}}),
+])
 def test_hooks_aus_info_lehnt_unverstaendliches_ab(text):
     with pytest.raises(BundleFehler, match="rauc info"):
         rauc_bundle.hooks_aus_info(text, VERSION)
