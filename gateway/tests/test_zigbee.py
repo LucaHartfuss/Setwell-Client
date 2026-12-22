@@ -211,6 +211,67 @@ def test_a_live_message_after_a_fresh_retained_one_replaces_the_stamp(clock):
     assert seen == [SENSOR]
 
 
+
+def _live_mirror(clock):
+    """Laufender Spiegel mit der Wanduhr der Testwelt; Replays kommen wie nach einem MQTT-Reconnect per retain=True."""
+    bus = FakeBus()
+    mirror = ZigbeeMirror(bus, clock, wall=lambda: WALL0 + (clock() - 1000.0))
+    mirror.start()
+    return bus, mirror
+
+
+def _iso(clock, alter):
+    """last_seen von Zigbee2MQTT fuer eine Meldung, die `alter` Sekunden vor der Wanduhr der Testwelt entstand."""
+    return datetime.fromtimestamp(WALL0 + (clock() - 1000.0) - alter, UTC).isoformat()
+
+
+def test_a_reconnect_replay_older_than_the_live_value_does_not_replace_it(clock):
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 21.0, "last_seen": _iso(clock, 0)})
+    clock.advance(300)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.5, "last_seen": _iso(clock, 0)})
+    live = clock()
+    clock.advance(60)
+    # Reconnect: der Broker spielt eine aeltere retained Meldung (vor der letzten Live-Meldung entstanden) neu ein
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 21.0, "last_seen": _iso(clock, 360)}, retain=True)
+    assert mirror.value(SENSOR, "temperature") == 22.5
+    assert mirror.last_seen(SENSOR) == live
+
+
+def test_a_reconnect_replay_of_the_same_message_keeps_the_live_stamp(clock):
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.5, "last_seen": _iso(clock, 0)})
+    live = clock()
+    clock.advance(60)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.5, "last_seen": _iso(clock, 60)}, retain=True)
+    assert mirror.last_seen(SENSOR) == live  # gleicher Stempel ist nicht neuer
+
+
+def test_a_reconnect_replay_newer_than_the_live_value_replaces_it(clock):
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 21.0, "last_seen": _iso(clock, 0)})
+    clock.advance(600)
+    # die Verbindung war weg, Zigbee2MQTT hat inzwischen einen neueren Wert retained gemeldet
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.0, "last_seen": _iso(clock, 120)}, retain=True)
+    assert mirror.value(SENSOR, "temperature") == 22.0
+    assert mirror.last_seen(SENSOR) == clock() - 120
+
+
+@pytest.mark.parametrize("last_seen", [None, "kaputt", "alt"])
+def test_a_replay_without_a_fresh_last_seen_does_not_replace_a_live_value(clock, last_seen):
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.5})
+    live = clock()
+    clock.advance(60)
+    body = {"temperature": 19.0}
+    if last_seen == "kaputt":
+        body["last_seen"] = "gestern"
+    elif last_seen == "alt":
+        body["last_seen"] = _iso(clock, 3 * 3600)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", body, retain=True)
+    assert mirror.value(SENSOR, "temperature") == 22.5
+    assert mirror.last_seen(SENSOR) == live
+
 def test_the_default_wall_clock_is_the_system_time(clock):
     bus = FakeBus()
     jetzt = datetime.now(UTC)
