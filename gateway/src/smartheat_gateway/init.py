@@ -64,8 +64,11 @@ def _passwd_matches(path: Path, passwords: dict[str, str]) -> bool:
         lines = path.read_text().splitlines()
     except (OSError, ValueError):  # auch UnicodeDecodeError
         return False
-    entries = dict(line.split(":", 1) for line in lines if ":" in line)
-    return set(entries) == set(SERVICES) and all(mosquitto_verify(passwords[s], entries[s]) for s in SERVICES)
+    entries = [line.partition(":")[::2] for line in lines]
+    if sorted(name for name, _ in entries) != sorted(SERVICES):  # auch Dubletten, Leer- und Fremdzeilen
+        return False
+    hashes = dict(entries)
+    return all(mosquitto_verify(passwords[s], hashes[s]) for s in SERVICES)
 
 
 def acl_regeln() -> dict[str, tuple[tuple[str, str], ...]]:

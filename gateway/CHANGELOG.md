@@ -8,6 +8,8 @@
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
 - Ein Test belegt, dass das Löschen der WLAN-Profile am Gerät den iwd-Ordner samt Sicherungen vollständig leert.
+- Die Passwortdatei des lokalen Busses wird neu geschrieben, sobald sie doppelte, leere oder fremde Zeilen enthält; mit einem
+  doppelten Benutzer startet der Bus sonst nicht.
 - Im Nur-Lese-Betrieb sagt die Geräteseite „liest die Heizung und schreibt nichts“ statt „regelt die Heizung“, die Meldung
   „Thermostat ist aus, … regelt weiter“ entfällt, und die Meldungstexte des Geräts nennen den Produktnamen Setwell.
 - Die Diagnose (Befehl `diagnostics` und lokale Seite) zeigt die Funkqualität je Fühler und Thermostat (Feld `funk`:
