@@ -55,7 +55,7 @@ systemctl_wert() {
 # die $ZIEL enthaelt (laengster Einhaengepunkt, bei Gleichstand die spaetere Zeile); schreibbar nur, wenn die Einhaengung und
 # das Dateisystem darunter `rw` tragen.
 beschreibbar() {
-  [ "$PROC/$pid/ns/mnt" -ef /proc/self/fd/3 ] || return 2
+  { [ "$PROC/$pid/ns/mnt" -ef /proc/self/fd/3 ] && [ -r "$PROC/$pid/mountinfo" ]; } || return 2
   best=-1
   mo=''
   so=''
@@ -122,6 +122,7 @@ esac
 exec 3<"$PROC/$pid/ns/mnt"
 pid_neu=$(systemctl_wert MainPID) || ablehnen "MainPID der Unit nicht lesbar"
 [ "$pid_neu" = "$pid" ] || ablehnen "der Updater wurde waehrend der Pruefung ersetzt"
+[ -r "$PROC/$pid/cgroup" ] || ablehnen "cgroup des Updaters nicht lesbar"
 gruppe=0
 while IFS= read -r zeile; do
   case $zeile in

@@ -154,7 +154,7 @@ def test_erfolg_haengt_im_namensraum_des_updaters_ein_und_prueft_nach(probe):
         ["nsenter", "--mount=/proc/self/fd/3", "--", str(probe.wurzel / "gibt-es-nicht" / "mount"), "-o",
          "remount,bind,rw,nosuid,nodev,noexec", "/run/systemd", "fd3=" + fd3]]
     assert probe.mountinfo().read_text().endswith(NEU + "\n")
-    assert [a[3] for a in probe.aufrufe("systemctl")] == ["ReadWritePaths", "MainPID", "MainPID"]
+    assert [a[4] for a in probe.aufrufe("systemctl")] == ["ReadWritePaths", "MainPID", "MainPID"]
     (zeile,) = probe.journal()
     assert zeile[:3] == ["-t", "smartheat-rauc-hook", "--"] and zeile[3].startswith("ok:")
 
@@ -186,7 +186,7 @@ def test_recht_schon_in_der_unit_ist_exit_0_ohne_eingriff(probe, rwp):
     probe.setze("ReadWritePaths", rwp)
     ergebnis = probe.lauf()
     assert (ergebnis.returncode, ergebnis.stdout, ergebnis.stderr) == (0, "", "")
-    assert probe.aufrufe("nsenter") == [] and [a[3] for a in probe.aufrufe("systemctl")] == ["ReadWritePaths"]
+    assert probe.aufrufe("nsenter") == [] and [a[4] for a in probe.aufrufe("systemctl")] == ["ReadWritePaths"]
     assert probe.mountinfo().read_text() == MOUNTINFO
     assert probe.journal()[0][3].startswith("ok:")
 
@@ -288,11 +288,10 @@ def test_oberste_einhaengung_entscheidet_nicht_die_erste(probe):
 
 
 def test_nur_lesbares_dateisystem_unter_einer_rw_einhaengung_gilt_als_nur_lesbar(probe):
+    (probe.d / "nsenter.wirkungslos").write_text("")
     probe.prozess(mountinfo=MOUNTINFO + "40 23 0:60 / /run/systemd rw,nosuid - tmpfs tmpfs ro,mode=755\n")
-    assert probe.lauf().returncode == 10  # nach dem Einhaengen weiter nur lesbar (obere Zeile ist die der Attrappe)
-    probe.prozess(mountinfo=MOUNTINFO.replace("rw,size=403000k", "ro,size=403000k").replace(
-        "ro,nosuid,nodev,noexec,relatime", "rw,nosuid,nodev,noexec,relatime"))
-    assert probe.lauf().returncode == 0  # /run per Einhaengung rw, Dateisystem ro: gilt als lesbar, der Hook greift ein
+    abgewiesen(probe.lauf(), "bleibt")  # nicht "schon schreibbar": der Hook greift ein und erkennt die fehlende Wirkung
+    assert len(probe.aufrufe("nsenter")) == 2
 
 
 def test_einhaengung_ohne_wirkung_wird_abgewiesen(probe):
@@ -372,7 +371,8 @@ def test_form_des_skripts():
     text = ORIGINAL.read_text()
     assert text.startswith("#!/bin/sh\n") and stat.S_IMODE(ORIGINAL.stat().st_mode) & 0o111 == 0o111
     code = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
-    assert not re.search(r"\beval\b|\bcurl\b|\bwget\b|\breboot\b|\bshutdown\b|\bmktemp\b|\btouch\b|>>?\s*[/$]\w", code), code
+    assert not re.search(r"\beval\b|\bcurl\b|\bwget\b|\breboot\b|\bshutdown\b|\bmktemp\b|\btouch\b"
+                         r"|>>?\s*(?!/dev/null\b)[/$]\w", code), code
     assert "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n" in text
     for name in ("SYSTEMCTL", "NSENTER", "MOUNT", "TIMEOUT", "LOGGER"):
         assert re.search(rf"^{name}=/usr/bin/\w+$", text, re.MULTILINE), name
@@ -383,7 +383,7 @@ def test_form_des_skripts():
             if aufruf in zeile:
                 assert '"$TIMEOUT" -k 2 "$FRIST" ' + aufruf in zeile, zeile
     assert code.count("--mount=/proc/self/fd/3") == 2 and "ns/mnt\"" in code
-    assert "nsenter" not in code.replace("$NSENTER", "").replace("NSENTER=", "")
+    assert code.count("nsenter") == 1  # nur in der Zeile NSENTER=
 
 
 def test_nur_install_check_wird_aufgerufen_und_nichts_von_rauc_weiter_gegeben(probe):

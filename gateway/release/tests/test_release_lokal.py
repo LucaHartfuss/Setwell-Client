@@ -892,6 +892,28 @@ def test_ohne_gueltige_adressen_exit_2_vor_dem_bau(werk_system, kwargs):
     assert _log(werk, "docker.log") == [] and _log(werk, "scp.log") == [] and not werk.aus.exists()
 
 
+@pytest.mark.parametrize("version, optionen, grund", [
+    ("1.2.9", (), "genau eine der Angaben --hook-bestand oder --ohne-hook"),
+    ("1.2.9", ("--hook-bestand", "--ohne-hook"), "genau eine der Angaben --hook-bestand oder --ohne-hook"),
+    ("1.2.10", (), "genau eine der Angaben"),  # Zahlen, nicht Zeichenketten
+    ("1.3.0", ("--hook-bestand",), "ab Version 1.3.0"),
+    ("1.10.0", ("--hook-bestand",), "ab Version 1.3.0"),
+    ("2.0.0", ("--hook-bestand",), "ab Version 1.3.0"),
+])
+def test_hook_angabe_wird_vor_passphrase_und_bau_verlangt(werk_system, version, optionen, grund):
+    werk = werk_system
+    (werk.repo / "gateway" / "VERSION").write_text(f"{version}\n")
+    ergebnis = _lauf(werk, *_system_args(werk), "--labor", *optionen, version=version, ohne_system=False)
+    assert ergebnis.returncode == 2 and grund in ergebnis.stderr, ergebnis.stderr
+    assert not werk.aus.exists() or not any(werk.aus.iterdir())
+
+
+@pytest.mark.parametrize("option", ["--hook-bestand", "--ohne-hook"])
+def test_hook_angabe_ohne_system_bundle_ist_ein_falscher_aufruf(werk_system, option):
+    ergebnis = _lauf(werk_system, *_system_args(werk_system), option)
+    assert ergebnis.returncode == 2 and "nur mit System-Bundle" in ergebnis.stderr, ergebnis.stderr
+
+
 def test_release_version_muss_gateway_version_sein_vor_dem_bau(werk_system):
     werk = werk_system
     _git(werk.repo, "-c", f"user.signingkey={werk.erlaubt}", "tag", "-s", "-m", "Release", "gateway-v9.9.8")
