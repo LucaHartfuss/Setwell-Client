@@ -208,7 +208,7 @@ def test_wildcard_im_wert_wird_nicht_gegen_dateien_aufgeloest(probe, tmp_path):
 @pytest.mark.parametrize("pid", ["0", "1", "", "abc", "-5", "12x", "4242 1"])
 def test_mainpid_null_eins_oder_unbrauchbar_wird_abgewiesen(probe, pid):
     probe.setze("MainPID", pid + "\n", roh=True)
-    abgewiesen(probe.lauf(), "MainPID" if pid not in ("0", "1") else "Updater")
+    abgewiesen(probe.lauf(), "MainPID" if pid not in ("0", "1") else "laeuft nicht")
     assert probe.aufrufe("nsenter") == []
 
 
