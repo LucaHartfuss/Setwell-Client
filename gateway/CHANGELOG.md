@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Nach einer Neuverbindung zum lokalen Bus verdrängt eine gespeicherte, nachweislich ältere Funkmeldung den vorhandenen Wert
+  nicht mehr; eine neuere gilt weiter, auch wenn sie nicht mehr frisch ist (ein ausgeschaltetes Thermostat bleibt aus).
 - Die serielle Konsole des Images ist aus: kein Anmeldeprompt und keine Kernel-Ausgabe am Debug-UART des Pi 5 (die
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
