@@ -261,6 +261,22 @@ def test_a_newer_replay_that_is_not_fresh_still_brings_its_off(clock, alter):
     assert mirror.last_seen(SENSOR) is None
 
 
+def test_after_a_clock_jump_back_a_replay_still_brings_its_off(clock):
+    """Live "heat" bei vorgehender Uhr, die Uhr springt eine Stunde zurueck, der Kunde schaltet aus, Reconnect: das "aus"
+    traegt ein kleineres last_seen und gilt trotzdem."""
+    bus, wand = FakeBus(), [WALL0]
+    mirror = ZigbeeMirror(bus, clock, wall=lambda: wand[0])
+    mirror.start()
+
+    def iso(sekunden):
+        return datetime.fromtimestamp(WALL0 + sekunden, UTC).isoformat()
+
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": "heat", "last_seen": iso(0)})
+    wand[0] = WALL0 - 2400  # 1 h zurueck, 20 min spaeter
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": "off", "last_seen": iso(-3000)}, retain=True)
+    assert mirror.payload(SENSOR)["system_mode"] == "off"
+
+
 def test_of_two_replays_that_are_not_fresh_the_newer_one_stays(clock):
     bus, mirror = _live_mirror(clock)
     for modus, alter in (("heat", 5 * 3600), ("off", 3 * 3600), ("auto", 4 * 3600)):
