@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Der Updater kann nach der Installation eines System-Bundles in den neuen Slot starten: sein Dienst durfte das
+  Neustart-Argument (`tryboot`) nicht ablegen, ein Systemwechsel blieb deshalb bisher immer im alten System.
 - Die serielle Konsole des Images ist aus: kein Anmeldeprompt und keine Kernel-Ausgabe am Debug-UART des Pi 5 (die
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
