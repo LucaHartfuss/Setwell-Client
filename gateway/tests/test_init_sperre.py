@@ -47,18 +47,26 @@ def test_unlocking_restores_the_set_right_in_the_acl(tmp_path, monkeypatch):
     assert _SET_RECHT in _acl_text(tmp_path)
 
 
-@pytest.mark.parametrize("alt_zuerst", [
-    pytest.param(True, marks=pytest.mark.xfail(strict=True, reason=(
-        "echter Fehler: _passwd_matches baut ein dict, der spaetere Eintrag gewinnt; steht der alte Hash vor dem neuen, "
-        "gilt die Datei als passend und das alte Passwort bleibt als zweite Zeile in der Passwortdatei"))),
-    False,
+_DRIFT_UNERKANNT = pytest.mark.xfail(strict=True, reason=(
+    "echter Fehler: _passwd_matches baut ein dict aus den Zeilen mit ':'; doppelte Dienste (der spaetere Eintrag gewinnt) "
+    "und Zeilen ohne ':' fallen weg, die Datei gilt als passend und wird nicht neu geschrieben"))
+
+
+@pytest.mark.parametrize("stoeren", [
+    pytest.param(lambda zeilen, alt: [alt, *zeilen], id="alter-hash-zuerst", marks=_DRIFT_UNERKANNT),
+    pytest.param(lambda zeilen, alt: [*zeilen, alt], id="alter-hash-zuletzt"),
+    pytest.param(lambda zeilen, alt: [zeilen[0], *zeilen], id="gleiche-zeile-doppelt", marks=_DRIFT_UNERKANNT),
+    pytest.param(lambda zeilen, alt: [*zeilen, "ohne-doppelpunkt"], id="zeile-ohne-doppelpunkt", marks=_DRIFT_UNERKANNT),
+    pytest.param(lambda zeilen, alt: ["# von Hand", *zeilen], id="kommentar", marks=_DRIFT_UNERKANNT),
 ])
-def test_a_duplicate_user_with_old_and_new_hash_is_rewritten(tmp_path, alt_zuerst):
+def test_a_password_file_with_more_than_one_line_per_service_is_rewritten(tmp_path, stoeren):
+    """Genau ein passender Eintrag je Dienst, sonst schreibt der Init-Schritt neu: mit einem doppelten Benutzer startet
+    Mosquitto 2.1.2 nicht ("Duplicate user"), der lokale Bus bliebe aus."""
     _run(tmp_path)
     passwd = tmp_path / "bus" / "mosquitto" / "passwd"
-    dienst = init.SERVICES[0]
     zeilen = passwd.read_text().splitlines()
-    alt = f"{dienst}:{init.mosquitto_hash('altes-passwort')}"
-    passwd.write_text("\n".join([alt, *zeilen] if alt_zuerst else [*zeilen, alt]) + "\n")
+    alt = f"{init.SERVICES[0]}:{init.mosquitto_hash('altes-passwort')}"
+    passwd.write_text("\n".join(stoeren(zeilen, alt)) + "\n")
     assert _run(tmp_path) == ["bus/mosquitto/passwd"]
-    assert passwd.read_text().count(f"{dienst}:") == 1
+    assert sorted(z.split(":", 1)[0] for z in passwd.read_text().splitlines()) == sorted(init.SERVICES)
+    assert _run(tmp_path) == []  # die neuen Eintraege passen zu den gespeicherten Passwoertern beider Dienste
