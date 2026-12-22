@@ -2,7 +2,7 @@
 (systemctl, nsenter, logger) auf Attrappen, /proc auf einen Wegwerf-Baum; `mount` zeigt auf einen Pfad, den es nicht gibt, damit
 nichts Echtes laeuft. Die Attrappe von nsenter fuehrt den Befehl nicht aus: sie prueft, dass der Namensraum ueber den vererbten
 Deskriptor 3 betreten wird, und haengt die Einhaengung nur in den Wegwerf-Baum ein. Mutationsproben setzen $HOOK_QUELLE auf
-eine veraenderte Kopie des Skripts.
+eine veraenderte Kopie des Skripts, $HOOK_SHELL waehlt die Shell.
 """
 import json
 import os
@@ -19,6 +19,7 @@ import pytest
 SKRIPT = Path(os.environ.get("HOOK_QUELLE") or Path(__file__).resolve().parents[1] / "rauc_hook_bestand.sh")
 ORIGINAL = Path(__file__).resolve().parents[1] / "rauc_hook_bestand.sh"
 COMPATIBLE = "smartheat-gateway-pi5"
+SHELL = os.environ.get("HOOK_SHELL", "sh")  # am Geraet dash: vor einem Labor-Bau einmal mit HOOK_SHELL=dash
 UNIT = "smartheat-updater.service"
 PID = "4242"
 NEU = "99 23 0:50 / /run/systemd rw,nosuid,nodev,noexec - tmpfs tmpfs rw,mode=755"
@@ -66,6 +67,7 @@ MOUNTINFO = """22 1 8:2 / / rw,relatime - ext4 /dev/root rw
 32 23 0:51 / /run/systemd2 rw,nosuid,nodev - tmpfs tmpfs rw
 33 23 0:52 / /run/systemd/incoming rw,nosuid,nodev - tmpfs tmpfs rw
 """
+SCHREIBBAR = MOUNTINFO + "40 23 0:60 / /run/systemd rw,nosuid,nodev,noexec - tmpfs tmpfs rw,mode=755\n"
 
 
 class Probe:
@@ -83,7 +85,8 @@ class Probe:
         quelle = SKRIPT.read_text()
         for name, wert in (("SYSTEMCTL", bin_dir / "systemctl"), ("NSENTER", bin_dir / "nsenter"),
                            ("LOGGER", bin_dir / "logger"), ("MOUNT", wurzel / "gibt-es-nicht" / "mount"),
-                           ("TIMEOUT", shutil.which("timeout")), ("PROC", self.proc), ("FRIST", "2")):
+                           ("TIMEOUT", shutil.which("timeout")), ("PROC", self.proc), ("FRIST", "2"),
+                           ("REBOOT_PARAM", wurzel / "reboot-param")):
             quelle, treffer = re.subn(rf"^{name}=.*$", f"{name}={wert}", quelle, flags=re.MULTILINE)
             assert treffer == 1, name
         assert "=/usr/bin/" not in quelle.replace("TIMEOUT=/usr/bin/timeout", "")  # jeder Befehlspfad ist ersetzt: nichts Echtes laeuft
@@ -119,7 +122,7 @@ class Probe:
         args = args if args else ("install-check",)
         umgebung = {"PATH": os.environ["PATH"], "HOOK_ATTRAPPE": str(self.d), "HOOK_MOUNTINFO": str(self.mountinfo()),
                     "HOOK_NEU": NEU, **(self.env if env is None else env)}
-        return subprocess.run(["sh", str(self.skript), *args], env=umgebung, capture_output=True, text=True, timeout=60)
+        return subprocess.run([SHELL, str(self.skript), *args], env=umgebung, capture_output=True, text=True, timeout=60)
 
     def aufrufe(self, prog: str | None = None) -> list[list[str]]:
         pfad = self.d / "aufrufe.log"
@@ -184,10 +187,12 @@ def test_fehlende_compatible_variable_wird_abgewiesen(probe, fehlt):
                                  "+/run/systemd", "-+/run/systemd", "/run/docker.sock\t/run/systemd"])
 def test_recht_schon_in_der_unit_ist_exit_0_ohne_eingriff(probe, rwp):
     probe.setze("ReadWritePaths", rwp)
+    probe.prozess(mountinfo=SCHREIBBAR)
+    (probe.wurzel / "reboot-param").write_text("0 tryboot")  # wer das Recht hat, ist davon nicht betroffen
     ergebnis = probe.lauf()
     assert (ergebnis.returncode, ergebnis.stdout, ergebnis.stderr) == (0, "", "")
-    assert probe.aufrufe("nsenter") == [] and [a[4] for a in probe.aufrufe("systemctl")] == ["ReadWritePaths"]
-    assert probe.mountinfo().read_text() == MOUNTINFO
+    assert probe.aufrufe("nsenter") == []
+    assert probe.mountinfo().read_text() == SCHREIBBAR
     assert probe.journal()[0][3].startswith("ok:")
 
 
@@ -281,6 +286,34 @@ def test_schon_schreibbar_ohne_recht_der_unit_wird_abgewiesen(probe, zeile):
     assert probe.aufrufe("nsenter") == []  # die Schleife endet nach einer Vollinstallation
 
 
+def test_recht_der_unit_ohne_wirkung_im_laufenden_prozess_wird_abgewiesen(probe):
+    probe.setze("ReadWritePaths", "/run/docker.sock /run/systemd")  # Drop-in nach dem Start des Updaters
+    abgewiesen(probe.lauf(), "aelter")
+    assert probe.aufrufe("nsenter") == []
+
+
+def test_zweiter_lauf_im_selben_prozess_wird_abgewiesen(probe):
+    assert probe.lauf().returncode == 0
+    abgewiesen(probe.lauf(), "schon schreibbar")
+    assert len(probe.aufrufe("nsenter")) == 2  # nur die des ersten Laufs
+
+
+def test_liegendes_neustart_argument_wird_auch_im_neuen_prozess_abgewiesen(probe):
+    assert probe.lauf().returncode == 0
+    (probe.wurzel / "reboot-param").write_text("0 tryboot")  # der Neustart scheiterte, dann startete der Updater neu
+    probe.prozess()
+    abgewiesen(probe.lauf(), "gescheitert")
+    assert len(probe.aufrufe("nsenter")) == 2
+
+
+@pytest.mark.parametrize("zeile", ["40 23 0:60 / /run/systemd rw,nosuid tmpfs tmpfs rw", "40 23 0:60 / /run/systemd rw - tmpfs  rw"],
+                         ids=["ohne-trenner", "leere-quelle"])
+def test_unverstandene_einhaengung_des_ziels_ist_ein_zweifel(probe, zeile):
+    probe.prozess(mountinfo=MOUNTINFO + zeile + "\n")
+    abgewiesen(probe.lauf(), "nicht lesbar")
+    assert probe.aufrufe("nsenter") == []
+
+
 def test_oberste_einhaengung_entscheidet_nicht_die_erste(probe):
     probe.prozess(mountinfo=MOUNTINFO + "40 23 0:60 / /run/systemd rw,nosuid - tmpfs tmpfs rw\n"
                   "41 40 0:61 / /run/systemd ro,nosuid - tmpfs tmpfs rw\n")
@@ -371,12 +404,13 @@ def test_form_des_skripts():
     text = ORIGINAL.read_text()
     assert text.startswith("#!/bin/sh\n") and stat.S_IMODE(ORIGINAL.stat().st_mode) & 0o111 == 0o111
     code = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
+    code = code.replace("REBOOT_PARAM=/run/systemd/reboot-param\n", "")  # nur der Dateiname, kein Neustart
     assert not re.search(r"\beval\b|\bcurl\b|\bwget\b|\breboot\b|\bshutdown\b|\bmktemp\b|\btouch\b"
                          r"|>>?\s*(?!/dev/null\b)[/$]\w", code), code
     assert "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n" in text
     for name in ("SYSTEMCTL", "NSENTER", "MOUNT", "TIMEOUT", "LOGGER"):
         assert re.search(rf"^{name}=/usr/bin/\w+$", text, re.MULTILINE), name
-    assert re.search(r"^FRIST=[1-9]\d?$", text, re.MULTILINE)
+    assert re.search(r"^FRIST=[1-9]\d?$", text, re.MULTILINE) and "\nREBOOT_PARAM=/run/systemd/reboot-param\n" in text
     # jeder Befehl mit Frist (timeout): systemctl, nsenter und logger laufen nur ueber ihre Variable unter $TIMEOUT
     for aufruf in ('"$SYSTEMCTL" show', '"$NSENTER" --mount=/proc/self/fd/3', '"$LOGGER" -t'):
         for zeile in code.splitlines():

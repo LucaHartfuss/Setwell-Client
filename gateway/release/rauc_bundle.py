@@ -179,7 +179,10 @@ def hooks_aus_info(text: str, version: str) -> frozenset[str]:
         if info.get(schluessel) != soll:
             raise BundleFehler(f"rauc info: Ausgabe nicht verstanden ({schluessel} {info.get(schluessel)!r} statt {soll!r})")
     hooks = _hook_namen(info.get("hooks"), "hooks")
-    slot = _slot_hooks(info.get("images"))
+    images = info.get("images")
+    if not isinstance(images, list) or len(images) != 2:  # rootfs und boot (manifest_text)
+        raise BundleFehler("rauc info: Ausgabe nicht verstanden (images ist keine Liste von zwei Images)")
+    slot = _slot_hooks(images)
     if slot:
         raise BundleFehler(f"rauc info: Hook an einem Image im Bundle ({slot!r}), Slot-Hooks sind nie erlaubt")
     return hooks
@@ -218,9 +221,11 @@ def baue(version: str, system: Path, boot: Path, ziel: Path, *, zertifikat: Path
         _verknuepfen(system, inhalt / system_name(version))
         _verknuepfen(boot, inhalt / boot_name(version))
         (inhalt / "manifest.raucm").write_text(manifest_text(version, hook))
+        summe = None
         if hook:
             shutil.copyfile(HOOK_DATEI, inhalt / HOOK_DATEI.name)
             (inhalt / HOOK_DATEI.name).chmod(0o755)
+            summe = hashlib.sha256((inhalt / HOOK_DATEI.name).read_bytes()).hexdigest()  # genau die verpackte Kopie
         shutil.copyfile(roots, buehne / "roots.pem")
         ca.test_kette_anlegen(kette)
         abbild_bauen(schluessel)
@@ -235,7 +240,7 @@ def baue(version: str, system: Path, boot: Path, ziel: Path, *, zertifikat: Path
         pruefe_hooks(befehl, fertig, version, hook, schluessel)
         shutil.copyfile(fertig, ziel)
         ziel.chmod(0o644)
-        return hashlib.sha256(HOOK_DATEI.read_bytes()).hexdigest() if hook else None
+        return summe
     except BaseException:
         ziel.unlink(missing_ok=True)
         raise

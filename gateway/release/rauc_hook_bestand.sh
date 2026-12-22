@@ -8,15 +8,17 @@
 # und bevor ein Slot beschrieben wird. Befristet: der Bau (rauc_bundle.py) nimmt ihn nur mit --hook-bestand auf, ab Version
 # 1.3.0 gar nicht mehr; ein Test verlangt, die Datei dann zu loeschen.
 #
-# Ausgang: Exit 0 laesst die Installation zu, Exit 10 mit einer Zeile Grund auf stderr weist sie ab. Jeder Zweifel endet mit 10.
+# Ausgang: Exit 0 laesst die Installation zu, Exit 10 mit einer Zeile Grund auf stderr weist sie ab. Jeder Zweifel endet mit 10
+# (verschwindet der Prozess genau beim Oeffnen, bricht die Shell selbst ab: auch das ist fuer RAUC ein Fehler).
 # Ablauf:
 #   1. einziges Argument `install-check`; compatible des Bundles gleich dem des Systems, nicht leer (der Hook ersetzt die
 #      eingebaute Pruefung von RAUC);
-#   2. nennt ReadWritePaths der Unit schon /run/systemd: Exit 0 ohne Eingriff;
+#   2. nennt ReadWritePaths der Unit schon /run/systemd? (zaehlt erst mit dem Stand im Prozess, Schritt 4);
 #   3. Updater-Prozess: MainPID groesser 1, sein Mount-Namensraum einmal geoeffnet (Deskriptor 3), danach MainPID unveraendert,
 #      cgroup gehoert zur Unit, Namensraum ein anderer als der von PID 1; betreten wird nur ueber den Deskriptor;
-#   4. ist /run/systemd dort schon schreibbar, obwohl die Unit es nicht erlaubt, war der Hook schon da und der Neustart
-#      scheiterte trotzdem: 10;
+#   4. dort schon schreibbar und von der Unit erlaubt: Exit 0 ohne Eingriff. Schreibbar ohne Recht der Unit: der Hook war schon
+#      da und der Neustart scheiterte trotzdem, 10. Recht der Unit, aber nicht im laufenden Prozess: 10. Liegt das Argument
+#      eines Neustarts noch da (reboot-param), ist einer gescheitert, auch vor einem Neustart des Dienstes: 10;
 #   5. nur /run/systemd, nicht rekursiv, nosuid,nodev,noexec bleiben; danach erneut pruefen, sonst 10. Gelesen werden die
 #      Einhaengeoptionen (mountinfo), es entsteht keine Probedatei.
 # Kein Netz, keine Datei auf Datenpartition oder Slot, kein Neustart, kein eval. Das Journal erhaelt Ergebnis und Grund, nie
@@ -32,6 +34,7 @@ PROC=/proc
 FRIST=10
 UNIT=smartheat-updater.service
 ZIEL=/run/systemd
+REBOOT_PARAM=/run/systemd/reboot-param
 umask 077
 set -f
 
@@ -70,12 +73,12 @@ beschreibbar() {
     r=" $rest"
     case $r in
       *" - "*) ;;
-      *) continue ;;
+      *) return 2 ;;
     esac
     r=${r#* - }
     # shellcheck disable=SC2086
     set -- $r
-    [ "$#" -ge 3 ] || continue
+    [ "$#" -ge 3 ] || return 2
     best=${#mp}
     mo=$opt
     so=$3
@@ -96,7 +99,8 @@ beschreibbar() {
 { [ -n "${RAUC_MF_COMPATIBLE:-}" ] && [ "${RAUC_MF_COMPATIBLE:-}" = "${RAUC_SYSTEM_COMPATIBLE:-}" ]; } \
   || ablehnen "compatible des Bundles passt nicht zum System"
 
-# 2. Recht schon in der Unit (ganze Woerter, Vorsilben - und + ohne Bedeutung hier)
+# 2. Nennt die Unit das Recht? (ganze Woerter, Vorsilben - und + ohne Bedeutung hier)
+unit_recht=0
 rwp=$(systemctl_wert ReadWritePaths) || ablehnen "ReadWritePaths der Unit nicht lesbar"
 # shellcheck disable=SC2086
 for wort in $rwp; do
@@ -106,10 +110,7 @@ for wort in $rwp; do
       *) break ;;
     esac
   done
-  if [ "$wort" = "$ZIEL" ]; then
-    journal "ok: die Unit darf $ZIEL schon schreiben, kein Eingriff"
-    exit 0
-  fi
+  [ "$wort" != "$ZIEL" ] || unit_recht=1
 done
 
 # 3. richtiger Prozess
@@ -135,14 +136,20 @@ if [ "$PROC/1/ns/mnt" -ef /proc/self/fd/3 ]; then
   ablehnen "der Updater teilt den Mount-Namensraum des Systems"
 fi
 
-# 4. nur einmal je Prozess
+# 4. Stand im laufenden Prozess; eingegriffen wird nur einmal je Prozess und nie nach einem gescheiterten Neustart
 beschreibbar
 stand=$?
-case $stand in
-  0) ablehnen "$ZIEL im Updater schon schreibbar, obwohl die Unit es nicht erlaubt" ;;
-  1) ;;
+case $stand$unit_recht in
+  01)
+    journal "ok: der Updater darf $ZIEL schon schreiben, kein Eingriff"
+    exit 0
+    ;;
+  00) ablehnen "$ZIEL im Updater schon schreibbar, obwohl die Unit es nicht erlaubt" ;;
+  10) ;;
+  11) ablehnen "die Unit erlaubt $ZIEL, der laufende Updater ist aelter" ;;
   *) ablehnen "Einhaengungen des Updaters nicht lesbar" ;;
 esac
+[ ! -e "$REBOOT_PARAM" ] || ablehnen "ein frueherer Neustart mit Argument ist gescheitert ($REBOOT_PARAM)"
 
 # 5. einhaengen und nachpruefen
 "$TIMEOUT" -k 2 "$FRIST" "$NSENTER" --mount=/proc/self/fd/3 -- "$MOUNT" --bind "$ZIEL" "$ZIEL" >/dev/null 2>&1 \

@@ -292,6 +292,13 @@ def info_json(hooks=(), *, version=VERSION, compatible=bundles.SYSTEM_COMPATIBLE
     return json.dumps({k: v for k, v in info.items() if k not in ohne}) + "\n"
 
 
+@pytest.mark.parametrize("info", [info_json(ohne=("images",)), info_json(images=[]), info_json(images={}),
+                                  info_json(images=[{"slot-class": "rootfs"}])], ids=["fehlt", "leer", "keine-liste", "eines"])
+def test_images_unvollstaendig_ist_nicht_verstanden(info):
+    with pytest.raises(rauc_bundle.BundleFehler, match="images"):
+        rauc_bundle.hooks_aus_info(info, VERSION)
+
+
 def test_manifest_mit_hook_nennt_hook_datei_und_install_check():
     ohne = rauc_bundle.manifest_text(VERSION)
     mit = rauc_bundle.manifest_text(VERSION, hook=True)
@@ -337,7 +344,7 @@ def test_fertiges_bundle_wird_mit_rauc_info_ausgewertet_nach_dem_signieren(umgeb
     (True, info_json(), "install-check"),                                                  # verlangt, aber nicht drin
     (False, info_json(["install-check"]), "install-check"),                                # nicht verlangt, aber drin
     (True, info_json(["install-check", "pre-install"]), "pre-install"),                    # mehr als install-check
-    (True, info_json(["install-check"], images=[{"slot-class": "rootfs", "hooks": ["post-install"]}]),
+    (True, info_json(["install-check"], images=[{"slot-class": "rootfs", "hooks": ["post-install"]}, {"slot-class": "boot"}]),
      "post-install"),                                                                      # Hook an einem Image
     (False, info_json(["pre-install"]), "pre-install"),
     (False, "", "verstanden"),                                                             # leere Ausgabe ist kein „kein Hook“
@@ -371,9 +378,9 @@ def test_hooks_aus_info_liest_die_hooks_aus_dem_json(text, erwartet):
     "", "x\n", "[]", "null", info_json(ohne=("hooks",)), info_json(ohne=("version",)), info_json(ohne=("compatible",)),
     info_json(version="1.2.4"), info_json(compatible="fremd"), json.dumps({"hooks": "install-check"}),
     info_json(["evil-hook"]), info_json([1]), info_json(["install-check"]).replace('["install-check"]', '"install-check"'),
-    info_json(images=[{"slot-class": "rootfs", "hooks": ["post-install"]}]),
-    info_json(images=[{"slot-class": "rootfs", "tiefer": {"hooks": {"post-install": "x.sh"}}}]),
-    info_json(images={"rootfs": {"hooks": ["pre-install"]}}),
+    info_json(images=[{"slot-class": "rootfs", "hooks": ["post-install"]}, {"slot-class": "boot"}]),
+    info_json(images=[{"slot-class": "rootfs", "tiefer": {"hooks": {"post-install": "x.sh"}}}, {"slot-class": "boot"}]),
+    info_json(images=[{"slot-class": "rootfs"}, {"boot": {"hooks": ["pre-install"]}}]),
 ])
 def test_hooks_aus_info_lehnt_unverstaendliches_ab(text):
     with pytest.raises(BundleFehler, match="rauc info"):

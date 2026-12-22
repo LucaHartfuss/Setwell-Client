@@ -831,7 +831,7 @@ def test_ablauf_der_docker_aufrufe_mit_system(werk_system):
     container = [a for a in aufrufe[3:]]
     assert all(a[0] == "run" for a in container)
     programme = [next(x for x in a[a.index(rauc_bundle.RAUC_IMAGE) + 1:])[:] for a in container]
-    assert programme == ["debugfs", "debugfs", "rauc", "rauc", "rauc", "rauc"]
+    assert programme == ["debugfs", "debugfs", "rauc", "rauc", "rauc", "rauc", "rauc"]  # der letzte liest die Hooks nach
     # jeder rauc-Lauf sieht seine Pfade (Pruefung der Attrappe: nichts ausserhalb der gemounteten Buehne)
     assert [a["ausserhalb"] for a in _log(werk, "rauc.log") if a["prog"] == "docker-run"] == [[]] * 6
 
@@ -906,6 +906,20 @@ def test_hook_angabe_wird_vor_passphrase_und_bau_verlangt(werk_system, version, 
     ergebnis = _lauf(werk, *_system_args(werk), "--labor", *optionen, version=version, ohne_system=False)
     assert ergebnis.returncode == 2 and grund in ergebnis.stderr, ergebnis.stderr
     assert not werk.aus.exists() or not any(werk.aus.iterdir())
+
+
+@pytest.mark.parametrize("option, hinweis", [("--hook-bestand", "(install-check, sha256 "), ("--ohne-hook", "(ohne Hook)")])
+def test_hook_angabe_erreicht_das_fertige_system_bundle(werk_system, option, hinweis):
+    werk, version = werk_system, "1.2.9"
+    (werk.repo / "gateway" / "VERSION").write_text(f"{version}\n")
+    _git(werk.repo, "commit", "-q", "-a", "-m", version)
+    _git(werk.repo, "-c", f"user.signingkey={werk.erlaubt}", "tag", "-s", "-m", "Release", f"gateway-v{version}")
+    image = json.dumps({rauc_bundle.IMAGE_VERSION_PY: f'GATEWAY_VERSION = "{version}"\n',
+                        rauc_bundle.IMAGE_VERSION_DATEI: f"{version}\n"})
+    ergebnis = _lauf(werk, *_system_args(werk), option, version=version, ohne_system=False,
+                     umgebung={"SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS, "ATTRAPPE_IMAGE": image})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert "system.raucb signiert und geprueft " + hinweis in ergebnis.stderr, ergebnis.stderr
 
 
 @pytest.mark.parametrize("option", ["--hook-bestand", "--ohne-hook"])
