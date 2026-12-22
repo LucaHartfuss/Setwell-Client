@@ -238,13 +238,21 @@ def test_a_reconnect_replay_older_than_the_live_value_does_not_replace_it(clock)
     assert mirror.last_seen(SENSOR) == live
 
 
-def test_a_reconnect_replay_of_the_same_message_keeps_the_live_stamp(clock):
+def test_a_reconnect_replay_with_the_same_stamp_does_not_replace_the_live_value(clock):
     bus, mirror = _live_mirror(clock)
     bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.5, "last_seen": _iso(clock, 0)})
     live = clock()
     clock.advance(60)
-    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.5, "last_seen": _iso(clock, 60)}, retain=True)
-    assert mirror.last_seen(SENSOR) == live  # gleicher Stempel ist nicht neuer
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 19.0, "last_seen": _iso(clock, 60)}, retain=True)
+    assert mirror.last_seen(SENSOR) == live and mirror.value(SENSOR, "temperature") == 22.5  # gleich ist nicht neuer
+
+
+def test_a_fresh_replay_replaces_an_entry_that_never_was_fresh(clock):
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 19.0, "last_seen": _iso(clock, 3 * 3600)}, retain=True)
+    assert mirror.last_seen(SENSOR) is None
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"temperature": 22.0, "last_seen": _iso(clock, 60)}, retain=True)
+    assert mirror.value(SENSOR, "temperature") == 22.0 and mirror.last_seen(SENSOR) == clock() - 60
 
 
 def test_a_reconnect_replay_newer_than_the_live_value_replaces_it(clock):
