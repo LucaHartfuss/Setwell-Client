@@ -2,8 +2,6 @@
 
 ## Unveröffentlicht
 
-- Nach einer Neuverbindung zum lokalen Bus verdrängt eine gespeicherte, nachweislich ältere Funkmeldung den vorhandenen Wert
-  nicht mehr; eine neuere gilt weiter, auch wenn sie nicht mehr frisch ist (ein ausgeschaltetes Thermostat bleibt aus).
 - Die serielle Konsole des Images ist aus: kein Anmeldeprompt und keine Kernel-Ausgabe am Debug-UART des Pi 5 (die
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
@@ -15,6 +13,8 @@
 - Die Laufzeit zählt ihre Neustarts seit dem Start des Geräts (aus der Start-Kennung des Kernels, ein Schreibversuch je Start,
   Fehler machen den Wert nur unbekannt) und meldet sie für die Diagnose; nach einem Neustart nur der Laufzeit sendet sie
   einen Startbericht mit Grund „laufzeit“, nach einem Gerätestart mit den Startphasen des Geräts.
+- Nach einer Neuverbindung zum lokalen Bus verdrängt eine gespeicherte, nachweislich ältere Funkmeldung den vorhandenen Wert
+  nicht mehr; eine neuere gilt weiter, auch wenn sie nicht mehr frisch ist (ein ausgeschaltetes Thermostat bleibt aus).
 - Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
   Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund
