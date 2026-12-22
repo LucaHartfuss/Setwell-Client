@@ -4099,6 +4099,8 @@ def test_normal_neustarten_scheitert_nach_zurueckschalten_im_probestart_stuerzt_
     assert "Normaler Neustart gescheitert" in caplog.text and "Frist-Timer" in caplog.text
     assert world.state().system["phase"] == "zurueck" and world.state().in_progress is not None
     assert world.api.results == []  # gemeldet wird erst im alten Slot
+    _im_alten_slot(world)  # der Frist-Timer hat neu gestartet
+    assert _berichte(world) == [("system_ungesund", "rollback")]
 
 
 def test_zurueckschalten_mit_unlesbarer_startauswahl_startet_nicht_normal_neu(tmp_path):
