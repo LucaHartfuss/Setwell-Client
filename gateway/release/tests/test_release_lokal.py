@@ -833,7 +833,7 @@ def test_ablauf_der_docker_aufrufe_mit_system(werk_system):
     programme = [next(x for x in a[a.index(rauc_bundle.RAUC_IMAGE) + 1:])[:] for a in container]
     assert programme == ["debugfs", "debugfs", "rauc", "rauc", "rauc", "rauc", "rauc"]  # der letzte liest die Hooks nach
     # jeder rauc-Lauf sieht seine Pfade (Pruefung der Attrappe: nichts ausserhalb der gemounteten Buehne)
-    assert [a["ausserhalb"] for a in _log(werk, "rauc.log") if a["prog"] == "docker-run"] == [[]] * 6
+    assert [a["ausserhalb"] for a in _log(werk, "rauc.log") if a["prog"] == "docker-run"] == [[]] * 7
 
 
 def test_ohne_system_ruft_weder_make_image_noch_rauc(werk_system):
