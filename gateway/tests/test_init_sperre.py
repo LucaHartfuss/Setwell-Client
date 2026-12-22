@@ -58,6 +58,7 @@ _DRIFT_UNERKANNT = pytest.mark.xfail(strict=True, reason=(
     pytest.param(lambda zeilen, alt: [zeilen[0], *zeilen], id="gleiche-zeile-doppelt", marks=_DRIFT_UNERKANNT),
     pytest.param(lambda zeilen, alt: [*zeilen, "ohne-doppelpunkt"], id="zeile-ohne-doppelpunkt", marks=_DRIFT_UNERKANNT),
     pytest.param(lambda zeilen, alt: ["# von Hand", *zeilen], id="kommentar", marks=_DRIFT_UNERKANNT),
+    pytest.param(lambda zeilen, alt: [*zeilen, " "], id="leerzeile", marks=_DRIFT_UNERKANNT),
 ])
 def test_a_password_file_with_more_than_one_line_per_service_is_rewritten(tmp_path, stoeren):
     """Genau ein passender Eintrag je Dienst, sonst schreibt der Init-Schritt neu: mit einem doppelten Benutzer startet
