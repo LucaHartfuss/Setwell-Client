@@ -1,6 +1,10 @@
 """Gleichlauf: FakeStartauswahl (Updater-Tests) und RaucTryboot mit rauc_backend und echter autoboot.txt nehmen in jeder
 Folge dieselbe Lage ein. Nachgestellt sind nur RAUC (welche Backend-Aufrufe ein Befehl ausloest, siehe rauc_backend.py),
-systemctl reboot und die Firmware, die je nach tryboot [all] oder [tryboot] startet."""
+systemctl reboot und die Firmware, die je nach tryboot [all] oder [tryboot] startet.
+
+Nicht verglichen werden echtes RAUC und das Geraet. Angenommen, hier nicht belegt: RAUC haelt den Slot der DT-Partition
+fuer gestartet und installiert in den anderen; rauc install scheitert, wenn das Backend set-state bad ablehnt; ein
+spaeterer systemctl reboot ersetzt ein vorgemerktes tryboot; tryboot geht vor dem Neustart nicht verloren (Strom weg)."""
 import itertools
 import subprocess
 from pathlib import Path
@@ -14,7 +18,7 @@ from smartheat_host.startauswahl import RaucTryboot, StartauswahlFehler, autoboo
 PARTITION = {"A": 2, "B": 3}
 BUNDLE = Path("/data/update/system.raucb")
 SCHRITTE = ("installieren", "probestart", "bestaetigen", "zurueckschalten", "normal_neustarten", "neustart")
-LAENGE = 3  # jede Lage ist nach hoechstens zwei Schritten erreicht, der dritte prueft jeden Uebergang daraus
+LAENGE = 3  # Schritt 1 erreicht jede Lage, 2 geht jeden Uebergang, 3 (neustart) zeigt das tryboot-Merkmal
 
 
 class Geraet:

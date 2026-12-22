@@ -1,7 +1,7 @@
 """FakeStartauswahl: die Startauswahl des Gateways im Speicher, fuer die Tests des Updaters (Task 3). Lage wie beim
 echten Geraet: [all] = primaer, tryboot nur fuer einen Start; neustart() spielt die Firmware nach. Das Fake kennt weder
-Dateien noch Prozesse; die echte Folge (Backend, autoboot.txt) prueft test_rauc_backend.py, dass beide sich gleich
-verhalten, test_startauswahl_gleichlauf.py."""
+Dateien noch Prozesse. Die echte Folge (Backend, autoboot.txt) prueft test_rauc_backend.py; den Gleichlauf von Fake und
+echter Startauswahl prueft test_startauswahl_gleichlauf.py."""
 from pathlib import Path
 
 from smartheat_host.startauswahl import StartauswahlFehler
