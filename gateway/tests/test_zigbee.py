@@ -391,3 +391,18 @@ def test_an_unfinished_interview_with_a_definition_is_not_defined(world):
     gefunden = {device.ieee[-2:]: device.definiert for device in mirror.devices()}
     assert gefunden == {"b1": False, "b2": True, "b3": True, "b4": False, "b5": False}
     assert mirror.device("0x00124b00000000b1").art == "fuehler"  # die Faehigkeiten gelten wie bisher
+
+
+def _interview(ieee):
+    return {"type": "device_interview",
+            "data": {"ieee_address": ieee, "status": "successful", "definition": {"model": "TS0601_thermostat"}}}
+
+
+def test_a_retained_interview_event_from_a_reconnect_sets_nothing_up(clock):
+    bus, mirror = _live_mirror(clock)
+    seen = []
+    mirror.on_interview(lambda ieee, model: seen.append((ieee, model)))
+    bus.deliver("zigbee2mqtt/bridge/event", _interview(THERMOSTAT), retain=True)
+    assert seen == []  # ein Broker-Replay ist kein neues Koppeln: kein Einrichten, kein Schreiben an Zigbee
+    bus.deliver("zigbee2mqtt/bridge/event", _interview(THERMOSTAT))
+    assert seen == [(THERMOSTAT, "TS0601_thermostat")]  # Gegenprobe: das Live-Ereignis kommt an
