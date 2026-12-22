@@ -313,7 +313,7 @@ COMMANDS: dict[str, Command] = {
     "new_claim_code": Command((), (), 300, ("bereits_uebernommen",)),
     "zertifikat_erneuern": Command((), ("fingerprint",), 900),
     # Nur an Geraete vom Host ha nach der Freigabe: das Geraet verwirft Schluessel und Zertifikat und registriert sich neu.
-    "neue_identitaet": Command((), (), 24 * 3600),
+    "neue_identitaet": Command((), (), 300),
     # konto_hinweis: Maske der Adresse des uebernehmenden Kontos (`a***@e***.com`), nur an Gateways; fehlt = kein Hinweis.
     "claim_state": Command(("device_state",), (), 24 * 3600, payload_optional=("konto_hinweis",)),
     "diagnostics": Command((), (), 300),
