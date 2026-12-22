@@ -277,6 +277,25 @@ def test_after_a_clock_jump_back_a_replay_still_brings_its_off(clock):
     assert mirror.payload(SENSOR)["system_mode"] == "off"
 
 
+def test_known_gap_after_the_clock_passed_the_entry_again_the_off_is_lost_until_the_next_live_message(clock):
+    """BEKANNTE GRENZE (GW-Zigbee-Uhrsprung), kein Wunschverhalten: Uhr zurueck, der Kunde schaltet aus, die Uhr ueberholt den
+    Stempel des Eintrags noch vor dem Reconnect. Das "aus" gilt dann als aelter, erst die naechste Live-Meldung bringt es."""
+    bus, wand = FakeBus(), [WALL0]
+    mirror = ZigbeeMirror(bus, clock, wall=lambda: wand[0])
+    mirror.start()
+
+    def melde(sekunden, modus, retain):
+        gesehen = datetime.fromtimestamp(WALL0 + sekunden, UTC).isoformat()
+        bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": modus, "last_seen": gesehen}, retain=retain)
+
+    melde(0, "heat", False)
+    wand[0] = WALL0 + 60  # dazwischen stand die Uhr eine Stunde zurueck, dabei entstand das "aus" mit Stempel -3000
+    melde(-3000, "off", True)
+    assert mirror.payload(SENSOR)["system_mode"] == "heat"
+    melde(90, "off", False)
+    assert mirror.payload(SENSOR)["system_mode"] == "off"
+
+
 def test_of_two_replays_that_are_not_fresh_the_newer_one_stays(clock):
     bus, mirror = _live_mirror(clock)
     for modus, alter in (("heat", 5 * 3600), ("off", 3 * 3600), ("auto", 4 * 3600)):
