@@ -1850,3 +1850,133 @@ def test_abbruch_nach_dem_bau_haelt_das_archiv_im_cache(werk):
     assert zweiter.returncode == 0, zweiter.stderr
     assert _aufrufe(werk, "buildx") == 1
     assert "aus Cache: oci-archiv" in zweiter.stderr
+
+
+# --- Labor-Bau mit SSH-Zugang im System-Slot (--labor-ssh): das Werkzeug des Kern-Repos arbeitet die ext4-Datei nach -----
+LABOR_SSH_WERKZEUG = f'''#!{sys.executable}
+import hashlib, json, os, sys
+logs = os.environ["ATTRAPPE_LOGS"]
+argv = sys.argv[1:]
+datei = argv[argv.index("--slot-datei") + 1]
+with open(os.path.join(logs, "labor_ssh.log"), "a") as protokoll:
+    protokoll.write(json.dumps({{"argv": argv, "sha": hashlib.sha256(open(datei, "rb").read()).hexdigest(),
+                                "make_image_davor": os.path.exists(os.path.join(logs, "make_image.log")),
+                                "rauc_davor": os.path.exists(os.path.join(logs, "rauc.log"))}}) + "\\n")
+if os.environ.get("ATTRAPPE_LABOR_SSH_FEHLER"):
+    print("FEHLER: Werkzeug gescheitert", file=sys.stderr)
+    sys.exit(3)
+with open(datei, "ab") as ziel:
+    ziel.write(b"+SSH")
+'''
+SLOT_INHALT = f"Inhalt von system-{SYSTEM_VERSION_DATEI}.ext4\n".encode()
+
+
+@pytest.fixture
+def werk_labor_ssh(werk_system):
+    werk = werk_system
+    werk.werkzeug = werk.bin.parent / "labor_ssh_attrappe.py"
+    werk.werkzeug.write_text(LABOR_SSH_WERKZEUG)
+    werk.werkzeug.chmod(0o755)
+    werk.pub = werk.bin.parent / "labor.pub"
+    werk.pub.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest labor@test\n")
+    werk.ext4 = werk.aus / "image" / f"system-{SYSTEM_VERSION_DATEI}.ext4"
+    return werk
+
+
+def _ssh_umgebung(werk, **zusatz):
+    return {"SHG_LABOR_SSH_PY": str(werk.werkzeug), **zusatz}
+
+
+def _rauc_slot_groessen(werk) -> list:
+    """Groesse der Slot-Datei, wie rauc_bundle.py sie in die Buehne des `rauc bundle` legt."""
+    (bundle_aufruf,) = [e for e in _log(werk, "rauc.log") if "inhalt" in e]
+    return [groesse for name, (_, groesse) in bundle_aufruf["inhalt"].items() if name.endswith(".img") or name.endswith(".ext4")]
+
+
+@pytest.mark.parametrize("modus", ["release", "probe"])
+def test_labor_ssh_ohne_labor_exit_2_vor_jedem_aufruf(werk_labor_ssh, modus):
+    werk = werk_labor_ssh
+    if modus == "probe":
+        args = ["--probe", "--schluessel", str(werk.test_kette / "release.key"),
+                "--zertifikat", str(werk.test_kette / "release.crt"), "--roots", str(werk.test_kette / "root.crt")]
+    else:
+        args = ["--schluessel", str(werk.kette / "release.key"), "--zertifikat", str(werk.kette / "release.crt"),
+                "--roots", str(werk.kette / "root.crt")]
+    ergebnis = _lauf(werk, *args, "--aus", str(werk.aus), "--labor-ssh", str(werk.pub), umgebung=_ssh_umgebung(werk))
+    assert ergebnis.returncode == 2 and "--labor-ssh" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and _log(werk, "labor_ssh.log") == [] and not werk.aus.exists()
+
+
+def test_labor_ssh_mit_ohne_system_exit_2_vor_jedem_aufruf(werk_labor_ssh):
+    werk = werk_labor_ssh
+    ergebnis = _labor_lauf(werk, "--labor-ssh", str(werk.pub), ohne_system=True, api=None, portal=None,
+                           umgebung=_ssh_umgebung(werk))
+    assert ergebnis.returncode == 2 and "--labor-ssh" in ergebnis.stderr
+    assert _log(werk, "docker.log") == [] and _log(werk, "labor_ssh.log") == [] and not werk.aus.exists()
+
+
+def test_labor_ssh_ohne_wert_ist_ein_aufruffehler(werk_labor_ssh):
+    werk = werk_labor_ssh
+    ergebnis = _labor_lauf(werk, "--labor-ssh", "", umgebung=_ssh_umgebung(werk))
+    assert ergebnis.returncode == 2 and _log(werk, "docker.log") == []
+
+
+@pytest.mark.parametrize("fall", ["werkzeug_fehlt", "schluessel_fehlt"])
+def test_labor_ssh_ohne_werkzeug_oder_schluessel_bricht_vor_dem_bau_ab(werk_labor_ssh, fall):
+    werk = werk_labor_ssh
+    umgebung = _ssh_umgebung(werk)
+    pub = werk.pub
+    if fall == "werkzeug_fehlt":
+        umgebung["SHG_LABOR_SSH_PY"] = str(werk.bin.parent / "gibt-es-nicht.py")
+    else:
+        pub = werk.bin.parent / "fehlt.pub"
+    ergebnis = _labor_lauf(werk, "--labor-ssh", str(pub), umgebung=umgebung)
+    _labor_abgelehnt(werk, ergebnis)
+    assert _log(werk, "labor_ssh.log") == []
+    assert ("Werkzeug" if fall == "werkzeug_fehlt" else "Schluesseldatei") in ergebnis.stderr
+
+
+def test_labor_ssh_laeuft_zwischen_make_image_und_rauc_bundle_auf_der_ext4(werk_labor_ssh):
+    werk = werk_labor_ssh
+    ergebnis = _labor_lauf(werk, "--labor-ssh", str(werk.pub), umgebung=_ssh_umgebung(werk))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    (aufruf,) = _log(werk, "labor_ssh.log")
+    assert aufruf["argv"] == ["--slot-datei", str(werk.ext4.resolve()), "--schluessel", str(werk.pub)]
+    # vor dem Werkzeug lief make_image.sh, rauc_bundle.py noch nicht; das Werkzeug sah die Datei, wie make_image sie schrieb
+    assert aufruf["make_image_davor"] is True and aufruf["rauc_davor"] is False
+    assert aufruf["sha"] == _sha(SLOT_INHALT)
+    # rauc_bundle.py bekam die nachgearbeitete Datei
+    assert werk.ext4.read_bytes() == SLOT_INHALT + b"+SSH"
+    assert _rauc_slot_groessen(werk) == [len(SLOT_INHALT) + 4]
+    assert (werk.aus / VERSION / "system.raucb").is_file() and _log(werk, "scp.log") == []
+
+
+def test_labor_ssh_werkzeugfehler_gibt_kein_bundle_und_keinen_upload(werk_labor_ssh):
+    werk = werk_labor_ssh
+    ergebnis = _labor_lauf(werk, "--labor-ssh", str(werk.pub), umgebung=_ssh_umgebung(werk, ATTRAPPE_LABOR_SSH_FEHLER="1"))
+    assert ergebnis.returncode == 1, ergebnis.stderr
+    assert "FEHLER:" in ergebnis.stderr and ergebnis.stdout == ""
+    assert len(_log(werk, "labor_ssh.log")) == 1 and len(_log(werk, "make_image.log")) == 1
+    assert _log(werk, "rauc.log") == [] and _log(werk, "scp.log") == []
+    assert not list(werk.aus.iterdir())  # ein vorgegebener Arbeitsordner bleibt, aber leer: weder Bundle noch System-Bundle
+
+
+def test_bau_ohne_labor_ssh_ruft_das_werkzeug_nie_auf_und_reicht_die_ext4_unveraendert_an_rauc_bundle(werk_labor_ssh):
+    """Produktionsbau ohne SSH: weder Werkzeug noch Attrappe im Weg, die ext4 geht byte-gleich in das System-Bundle."""
+    werk = werk_labor_ssh
+    _signierter_tag(werk)
+    # Echter Release-Lauf: die Umgebung kennt das Werkzeug, die Option fehlt
+    ergebnis = _system_lauf(werk, umgebung=_ssh_umgebung(werk))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _log(werk, "labor_ssh.log") == []
+    assert werk.ext4.read_bytes() == SLOT_INHALT
+    assert _rauc_slot_groessen(werk) == [len(SLOT_INHALT)]
+    assert len(_log(werk, "scp.log")) == 1
+
+
+def test_labor_bau_ohne_labor_ssh_ruft_das_werkzeug_nie_auf(werk_labor_ssh):
+    werk = werk_labor_ssh
+    ergebnis = _labor_lauf(werk, umgebung=_ssh_umgebung(werk))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert _log(werk, "labor_ssh.log") == []
+    assert werk.ext4.read_bytes() == SLOT_INHALT and _rauc_slot_groessen(werk) == [len(SLOT_INHALT)]
