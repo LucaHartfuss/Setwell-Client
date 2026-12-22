@@ -205,7 +205,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         super().__init__()
         self.paths, self.mirror, self._host_dir = paths, mirror, host_dir
         self._ferndiagnose = Ferndiagnose(host_dir, boot_id=boot_id, merker=paths.startbericht_boot,
-                                          laufzeit_start=laufzeit_start)
+                                          laufzeit_start=laufzeit_start, jetzt=echt)
         #: Neustart der Laufzeit nach dem Markieren (sign_off); Standard: EV_RELOAD an den Worker
         self._neustart_weg = neustart if neustart is not None else self.neustart_anfordern
         #: `wall` ist die fachliche Zeit (Zeitstempel der Nachrichten und des Zustands, kann im Test versetzt sein);
@@ -396,8 +396,8 @@ class GatewayDeviceHost(GeraetHostBasis):
     def befehle_eintragen(self, register: CommandRegister) -> None:
         befehle.eintragen(register, befehle.Kontext(
             self.paths, self.mirror, konfiguration=self.konfiguration, runtime_status=lambda: self.zustand.status,
-            neustart=self._neustart_weg, diagnostics=self.snapshot, clock=self._clock, wall=self._wall,
-            hintergrund=self.hintergrund))
+            neustart=self._neustart_weg, diagnostics=self.snapshot, stick=self._ferndiagnose.stick,
+            clock=self._clock, wall=self._wall, hintergrund=self.hintergrund))
 
     def software_soll(self, software: dict | None) -> None:
         if dateien.lesen_json(self.paths.software_soll) != software or not self.paths.software_soll.exists():

@@ -65,6 +65,41 @@ def test_fremde_codes_werden_unbekannt(tmp_path, datei, feld, fremd):
     assert fern.diagnose() == {feld: "unbekannt"}
 
 
+def _stick_fern(tmp_path, jetzt: float) -> tuple[Ferndiagnose, Path]:
+    return Ferndiagnose(tmp_path, boot_id=lambda: BOOT, jetzt=lambda: jetzt), tmp_path
+
+
+def _mit_alter(host: Path, inhalt, alter_s: float, jetzt: float) -> None:
+    _schreiben(host, "diag-geraet.json", inhalt)
+    os.utime(host / "diag-geraet.json", (jetzt - alter_s, jetzt - alter_s))
+
+
+@pytest.mark.parametrize("stick", ["ok", "fehlt", "unbekannt"])
+def test_stick_gibt_den_frischen_code_der_geraetedatei(tmp_path, stick):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, {**GERAET, "stick": stick}, 30, 1_700_000_000.0)
+    assert fern.stick() == stick
+
+
+@pytest.mark.parametrize("alter_s", [ferndiagnose.STICK_MAX_ALTER_S + 1, 3600, -600])
+def test_stick_nicht_frisch_gibt_keine_angabe(tmp_path, alter_s):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, {**GERAET, "stick": "fehlt"}, alter_s, 1_700_000_000.0)
+    assert fern.stick() is None
+
+
+@pytest.mark.parametrize("inhalt", ["kein json", "[1]", {"led": "regelt"}, {"stick": "antwortet_nicht"}, {"stick": 3}])
+def test_stick_unlesbar_oder_fremd_gibt_keine_angabe_oder_unbekannt(tmp_path, inhalt):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, inhalt, 5, 1_700_000_000.0)
+    assert fern.stick() in (None, "unbekannt")
+
+
+def test_stick_ohne_datei_gibt_keine_angabe(tmp_path):
+    fern, _ = _stick_fern(tmp_path, 1_700_000_000.0)
+    assert fern.stick() is None
+
+
 def test_zaehler_saettigen_und_unbrauchbare_zaehler_fehlen(tmp_path):
     fern, host = _lauf(tmp_path)
     _schreiben(host, "wlan/diag-wlan.json", {"wlan_versuche": 10 ** 9, "wlan_fehlschlaege": -1, "wlan_anstoesse": True,

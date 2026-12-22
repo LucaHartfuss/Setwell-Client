@@ -299,8 +299,8 @@ class Command:
 
 
 COMMANDS: dict[str, Command] = {
-    "zigbee_permit_join": Command(("seconds",), (), 60, ("zigbee_nicht_bereit",)),
-    "zigbee_devices": Command((), ("devices",), 60, ("zigbee_nicht_bereit",)),
+    "zigbee_permit_join": Command(("seconds",), (), 60, ("zigbee_nicht_bereit", "funk_stick_fehlt")),
+    "zigbee_devices": Command((), ("devices",), 60, ("zigbee_nicht_bereit", "funk_stick_fehlt")),
     "driver_login": Command(
         ("phase", "driver_id", "client_id", "redirect_uri", "scope", "code"),
         ("state_hash", "authorize_url"), 120,
