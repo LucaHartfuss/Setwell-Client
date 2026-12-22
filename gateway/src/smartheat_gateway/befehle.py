@@ -163,7 +163,8 @@ def _zigbee_not_ready(ctx: Kontext) -> Failed | None:
         return None
     try:
         stick = ctx.stick()
-    except Exception:
+    except Exception as error:
+        logger.warning("Stick-Diagnose nicht lesbar (%s)", type(error).__name__)
         stick = None
     return Failed("funk_stick_fehlt" if stick == "fehlt" else "zigbee_nicht_bereit")
 

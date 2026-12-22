@@ -81,6 +81,13 @@ def test_stick_gibt_den_frischen_code_der_geraetedatei(tmp_path, stick):
     assert fern.stick() == stick
 
 
+@pytest.mark.parametrize("alter_s", [0, ferndiagnose.STICK_MAX_ALTER_S])
+def test_stick_an_den_grenzen_des_alters_gilt_noch(tmp_path, alter_s):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, {**GERAET, "stick": "fehlt"}, alter_s, 1_700_000_000.0)
+    assert fern.stick() == "fehlt"
+
+
 @pytest.mark.parametrize("alter_s", [ferndiagnose.STICK_MAX_ALTER_S + 1, 3600, -600])
 def test_stick_nicht_frisch_gibt_keine_angabe(tmp_path, alter_s):
     fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
@@ -88,11 +95,13 @@ def test_stick_nicht_frisch_gibt_keine_angabe(tmp_path, alter_s):
     assert fern.stick() is None
 
 
-@pytest.mark.parametrize("inhalt", ["kein json", "[1]", {"led": "regelt"}, {"stick": "antwortet_nicht"}, {"stick": 3}])
-def test_stick_unlesbar_oder_fremd_gibt_keine_angabe_oder_unbekannt(tmp_path, inhalt):
+@pytest.mark.parametrize("inhalt, erwartet", [
+    ("kein json", None), ("[1]", None), ({"led": "regelt"}, None),
+    ({"stick": "antwortet_nicht"}, "unbekannt"), ({"stick": 3}, "unbekannt")])
+def test_stick_unlesbar_ohne_feld_oder_fremd(tmp_path, inhalt, erwartet):
     fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
     _mit_alter(host, inhalt, 5, 1_700_000_000.0)
-    assert fern.stick() in (None, "unbekannt")
+    assert fern.stick() == erwartet
 
 
 def test_stick_ohne_datei_gibt_keine_angabe(tmp_path):

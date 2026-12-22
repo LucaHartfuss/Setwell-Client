@@ -302,12 +302,14 @@ def test_ohne_frisches_fehlt_bleibt_es_bei_zigbee_nicht_bereit(ctx, register, ki
     assert _run(register, kind, payload)["error"]["grund"] == "zigbee_nicht_bereit"
 
 
-def test_eine_kaputte_stickabfrage_bleibt_bei_zigbee_nicht_bereit(ctx, register):
+def test_eine_kaputte_stickabfrage_bleibt_bei_zigbee_nicht_bereit_und_wird_geloggt(ctx, register, caplog):
     def kaputt():
         raise OSError("weg")
     ctx.z2m.bridge(online=False)
     ctx.stick = kaputt
-    assert _run(register, "zigbee_devices", {})["error"]["grund"] == "zigbee_nicht_bereit"
+    with caplog.at_level(logging.WARNING, logger="smartheat_gateway.befehle"):
+        assert _run(register, "zigbee_devices", {})["error"]["grund"] == "zigbee_nicht_bereit"
+    assert "Stick-Diagnose nicht lesbar (OSError)" in caplog.text and "weg" not in caplog.text
 
 
 def test_laeuft_die_bridge_zaehlt_die_stickdiagnose_nicht(ctx, register):
