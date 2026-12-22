@@ -47,20 +47,17 @@ def test_unlocking_restores_the_set_right_in_the_acl(tmp_path, monkeypatch):
     assert _SET_RECHT in _acl_text(tmp_path)
 
 
-_DRIFT_UNERKANNT = pytest.mark.xfail(strict=True, reason=(
-    "echter Fehler: _passwd_matches baut ein dict aus den Zeilen mit ':'; doppelte Dienste (der spaetere Eintrag gewinnt) "
-    "und Zeilen ohne ':' fallen weg, die Datei gilt als passend und wird nicht neu geschrieben"))
-
-
 @pytest.mark.parametrize("stoeren", [
-    pytest.param(lambda zeilen, alt: [alt, *zeilen], id="alter-hash-zuerst", marks=_DRIFT_UNERKANNT),
+    pytest.param(lambda zeilen, alt: [alt, *zeilen], id="alter-hash-zuerst"),
     pytest.param(lambda zeilen, alt: [*zeilen, alt], id="alter-hash-zuletzt"),
-    pytest.param(lambda zeilen, alt: [zeilen[0], *zeilen], id="gleiche-zeile-doppelt", marks=_DRIFT_UNERKANNT),
-    pytest.param(lambda zeilen, alt: [*zeilen, "ohne-doppelpunkt"], id="zeile-ohne-doppelpunkt", marks=_DRIFT_UNERKANNT),
-    pytest.param(lambda zeilen, alt: ["# von Hand", *zeilen], id="kommentar", marks=_DRIFT_UNERKANNT),
-    pytest.param(lambda zeilen, alt: [*zeilen, " "], id="leerzeile", marks=_DRIFT_UNERKANNT),
+    pytest.param(lambda zeilen, alt: [zeilen[0], *zeilen], id="gleiche-zeile-doppelt"),
+    pytest.param(lambda zeilen, alt: [*zeilen, "ohne-doppelpunkt"], id="zeile-ohne-doppelpunkt"),
+    pytest.param(lambda zeilen, alt: ["# von Hand", *zeilen], id="kommentar"),
+    pytest.param(lambda zeilen, alt: [*zeilen, " "], id="leerzeile"),
+    pytest.param(lambda zeilen, alt: [alt if z.startswith(f"{init.SERVICES[0]}:") else z for z in zeilen],
+                 id="nur-ein-dienst-mit-altem-hash"),
 ])
-def test_a_password_file_with_more_than_one_line_per_service_is_rewritten(tmp_path, stoeren):
+def test_a_password_file_without_exactly_one_matching_line_per_service_is_rewritten(tmp_path, stoeren):
     """Genau ein passender Eintrag je Dienst, sonst schreibt der Init-Schritt neu: mit einem doppelten Benutzer startet
     Mosquitto 2.1.2 nicht ("Duplicate user"), der lokale Bus bliebe aus."""
     _run(tmp_path)
