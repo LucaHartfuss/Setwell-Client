@@ -319,6 +319,20 @@ def test_bau_mit_hook_legt_die_datei_ausfuehrbar_ins_bundle_und_gibt_die_pruefsu
     assert bundle["modi"]["rauc_hook_bestand.sh"] == 0o755
 
 
+def test_die_pruefsumme_gehoert_der_verpackten_kopie_nicht_der_quelle_danach(umgebung, monkeypatch, tmp_path):
+    quelle = tmp_path / rauc_bundle.HOOK_DATEI.name
+    quelle.write_bytes(b"#!/bin/sh\nexit 10\n")
+    monkeypatch.setattr(rauc_bundle, "HOOK_DATEI", quelle)
+    echt = rauc_bundle.pruefe_hooks
+
+    def aendern(*args):
+        quelle.write_bytes(b"geaendert waehrend des Baus")
+        echt(*args)
+
+    monkeypatch.setattr(rauc_bundle, "pruefe_hooks", aendern)
+    assert umgebung.baue(hook=True) == hashlib.sha256(b"#!/bin/sh\nexit 10\n").hexdigest()
+
+
 def test_bau_ohne_hook_hat_keine_hook_datei_und_keine_pruefsumme(umgebung):
     u = umgebung
     assert u.baue() is None

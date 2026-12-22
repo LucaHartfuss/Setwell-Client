@@ -164,7 +164,7 @@ def test_erfolg_haengt_im_namensraum_des_updaters_ein_und_prueft_nach(probe):
 
 @pytest.mark.parametrize("args", [(), ("post-install",), ("install-check", "x"), ("",), ("install-check ",)])
 def test_falsches_argument_wird_abgewiesen(probe, args):
-    abgewiesen(probe.lauf(*args) if args else subprocess.run(["sh", str(probe.skript)], capture_output=True, text=True,
+    abgewiesen(probe.lauf(*args) if args else subprocess.run([SHELL, str(probe.skript)], capture_output=True, text=True,
                                                            env={"PATH": os.environ["PATH"], **probe.env}), "Argument")
     assert probe.aufrufe() == []
 
@@ -308,10 +308,23 @@ def test_liegendes_neustart_argument_wird_auch_im_neuen_prozess_abgewiesen(probe
 
 @pytest.mark.parametrize("zeile", ["40 23 0:60 / /run/systemd rw,nosuid tmpfs tmpfs rw", "40 23 0:60 / /run/systemd rw - tmpfs  rw"],
                          ids=["ohne-trenner", "leere-quelle"])
-def test_unverstandene_einhaengung_des_ziels_ist_ein_zweifel(probe, zeile):
+@pytest.mark.parametrize("rwp", ["/run/docker.sock", "/run/docker.sock /run/systemd"], ids=["ohne-recht", "mit-recht"])
+def test_unverstandene_einhaengung_des_ziels_ist_ein_zweifel(probe, zeile, rwp):
+    probe.setze("ReadWritePaths", rwp)
     probe.prozess(mountinfo=MOUNTINFO + zeile + "\n")
     abgewiesen(probe.lauf(), "nicht lesbar")
     assert probe.aufrufe("nsenter") == []
+
+
+def test_echte_einhaengungen_des_updaters_am_geraet(probe):
+    """Zeilen aus /proc/<MainPID>/mountinfo am Labor-Pi 5 (1.1.3, 2026-12-22): nur lesbar, der Hook greift ein."""
+    probe.prozess(mountinfo="""419 192 259:5 / / ro,nosuid,relatime shared:300 master:1 - ext4 /dev/disk/by-slot/active/system ro,commit=30
+484 419 0:22 / /run ro,nosuid,nodev,noexec,relatime shared:351 master:5 - tmpfs tmpfs rw,size=411648k,mode=755
+485 484 0:28 / /run/lock ro,nosuid,nodev,noexec,relatime shared:352 master:15 - tmpfs tmpfs rw,size=5120k
+503 502 0:27 / /proc/sys/fs/binfmt_misc rw,nosuid,relatime shared:370 master:12 - autofs systemd-1 rw,fd=37,pgrp=1,timeout=0
+489 484 0:22 /systemd/propagate/smartheat-updater.service /run/systemd/incoming ro,nosuid,nodev,noexec,relatime master:5 - tmpfs tmpfs rw
+""")
+    assert probe.lauf().returncode == 0 and len(probe.aufrufe("nsenter")) == 2
 
 
 def test_oberste_einhaengung_entscheidet_nicht_die_erste(probe):
