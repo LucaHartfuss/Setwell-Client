@@ -53,10 +53,10 @@ def umgebung(tmp_path, monkeypatch):
             return [a for a in alle if prog is None or a["prog"] == prog]
 
         @classmethod
-        def baue(cls, schluessel: str | None = None, version: str = VERSION) -> None:
+        def baue(cls, schluessel: str | None = None, version: str = VERSION, hook: bool = False) -> str | None:
             cls.ziel.parent.mkdir(exist_ok=True)
-            rauc_bundle.baue(version, cls.system, cls.boot, cls.ziel, zertifikat=cls.zertifikat,
-                             schluessel=schluessel or cls.schluessel, roots=cls.roots, arbeit=cls.arbeit)
+            return rauc_bundle.baue(version, cls.system, cls.boot, cls.ziel, zertifikat=cls.zertifikat,
+                                    schluessel=schluessel or cls.schluessel, roots=cls.roots, arbeit=cls.arbeit, hook=hook)
 
     return Umgebung
 
@@ -91,7 +91,7 @@ def test_ablauf_und_dateien_im_bundle(umgebung):
     u.baue()
     assert u.ziel.read_bytes() == b"SYSTEM-BUNDLE" and stat.S_IMODE(u.ziel.stat().st_mode) == 0o644
     (bundle,) = (a for a in u.aufrufe("docker-run") if a["programm"][:2] == ["rauc", "bundle"])
-    assert [a["programm"][0] for a in u.aufrufe("docker-run")] == ["debugfs", "debugfs", "rauc", "rauc", "rauc", "rauc"]
+    assert [a["programm"][0] for a in u.aufrufe("docker-run")] == ["debugfs", "debugfs"] + ["rauc"] * 5
     assert bundle["raucm"] == rauc_bundle.manifest_text(VERSION)
     assert sorted(bundle["inhalt"]) == ["boot-1.2.3.vfat", "manifest.raucm", "system-1.2.3.ext4"]
     # harte Verknuepfung: dieselben Bytes ohne Kopie von mehreren GB
@@ -108,7 +108,7 @@ def test_container_sieht_genau_die_buehne_unter_demselben_pfad(umgebung):
     u.baue()
     buehne = str(u.arbeit.resolve())
     laeufe = u.aufrufe("docker-run")
-    assert len(laeufe) == 6
+    assert len(laeufe) == 7
     for lauf in laeufe:
         o = lauf["optionen"]
         assert o[:5] == ["--rm", "--network", "none", "--security-opt", "label=disable"], o
@@ -159,7 +159,7 @@ def test_openssl_laeuft_auf_dem_rechner_der_schluessel_kommt_nie_in_den_containe
     assert len(signiert) == 1 and signiert[0][signiert[0].index("-inkey") + 1] == URI
     assert signiert[0][:6] == ["cms", "-sign", "-provider", "pkcs11", "-provider", "default"]
     container = u.aufrufe("docker-run") + u.aufrufe("docker")
-    assert len(container) == 7  # Gegenprobe: es gibt Aufrufe, die hier geprueft werden
+    assert len(container) == 8  # Gegenprobe: es gibt Aufrufe, die hier geprueft werden
     for aufruf in container:
         assert "GEHEIME-PIN" not in json.dumps(aufruf) and "pkcs11" not in json.dumps(aufruf)
 
@@ -195,7 +195,7 @@ def test_version_wird_in_der_datei_des_images_gelesen_nicht_im_namen(umgebung):
 
 
 @pytest.mark.parametrize("schritt", ["build", "debugfs", "bundle", "extract-signature", "verify", "sign",
-                                     "replace-signature", "info"])
+                                     "replace-signature", "info", "info-hooks"])
 def test_fehler_in_jedem_schritt_laesst_weder_ergebnis_noch_buehne_zurueck(umgebung, monkeypatch, capfd, schritt):
     u = umgebung
     monkeypatch.setenv("ATTRAPPE_FEHLER", schritt)
@@ -253,11 +253,15 @@ def test_kopie_wenn_verknuepfen_nicht_geht(umgebung, monkeypatch):
     assert bundle["inhalt"]["system-1.2.3.ext4"][1] == 4096 and bundle["inhalt"]["boot-1.2.3.vfat"][1] == 2048
 
 
+def _main_args(u, *zusatz, version=VERSION):
+    return ["--version", version, "--system", str(u.system), "--boot", str(u.boot), "--zertifikat", str(u.zertifikat),
+            "--schluessel", u.schluessel, "--roots", str(u.roots), "--arbeit", str(u.arbeit), "--out", str(u.ziel), *zusatz]
+
+
 def test_main_exit_0_und_1(umgebung, capfd, monkeypatch):
     u = umgebung
     u.ziel.parent.mkdir()
-    args = ["--version", VERSION, "--system", str(u.system), "--boot", str(u.boot), "--zertifikat", str(u.zertifikat),
-            "--schluessel", u.schluessel, "--roots", str(u.roots), "--arbeit", str(u.arbeit), "--out", str(u.ziel)]
+    args = _main_args(u, "--ohne-hook")
     assert rauc_bundle.main(args) == 0
     assert u.ziel.read_bytes() == b"SYSTEM-BUNDLE"
     assert "OK" in capfd.readouterr().err
@@ -274,3 +278,179 @@ def test_main_falscher_aufruf_exit_2():
     with pytest.raises(SystemExit) as ende:
         rauc_bundle.main(["--version", VERSION])
     assert ende.value.code == 2
+
+
+# --- Hook fuer Bestandsgeraete: Manifest, Pflichtangabe, Nachpruefung des fertigen Bundles, Ausbau ---------------------------
+HOOK_ABSCHNITT = "[hooks]\nfilename=rauc_hook_bestand.sh\nhooks=install-check\n\n"
+INFO_KOPF = f"Compatible:  \t'{bundles.SYSTEM_COMPATIBLE}'\nVersion:     \t'{VERSION}'\n"
+
+
+def test_manifest_mit_hook_nennt_hook_datei_und_install_check():
+    ohne = rauc_bundle.manifest_text(VERSION)
+    mit = rauc_bundle.manifest_text(VERSION, hook=True)
+    assert HOOK_ABSCHNITT not in ohne and "hooks" not in ohne  # ohne Wunsch bytegleich wie zuvor
+    assert mit == ohne.replace("[image.rootfs]", HOOK_ABSCHNITT + "[image.rootfs]")
+    parser = configparser.ConfigParser(interpolation=None, strict=True)
+    parser.read_string(mit)
+    assert dict(parser["hooks"]) == {"filename": "rauc_hook_bestand.sh", "hooks": "install-check"}
+
+
+def test_bau_mit_hook_legt_die_datei_ausfuehrbar_ins_bundle_und_gibt_die_pruefsumme(umgebung):
+    u = umgebung
+    summe = u.baue(hook=True)
+    assert summe == hashlib.sha256(rauc_bundle.HOOK_DATEI.read_bytes()).hexdigest()
+    (bundle,) = (a for a in u.aufrufe("docker-run") if a["programm"][:2] == ["rauc", "bundle"])
+    assert sorted(bundle["inhalt"]) == ["boot-1.2.3.vfat", "manifest.raucm", "rauc_hook_bestand.sh", "system-1.2.3.ext4"]
+    assert bundle["raucm"] == rauc_bundle.manifest_text(VERSION, hook=True)
+    assert bundle["modi"]["rauc_hook_bestand.sh"] == 0o755
+
+
+def test_bau_ohne_hook_hat_keine_hook_datei_und_keine_pruefsumme(umgebung):
+    u = umgebung
+    assert u.baue() is None
+    (bundle,) = (a for a in u.aufrufe("docker-run") if a["programm"][:2] == ["rauc", "bundle"])
+    assert sorted(bundle["inhalt"]) == ["boot-1.2.3.vfat", "manifest.raucm", "system-1.2.3.ext4"]
+    assert bundle["raucm"] == rauc_bundle.manifest_text(VERSION)
+
+
+@pytest.mark.parametrize("hook", [False, True])
+def test_fertiges_bundle_wird_mit_rauc_info_ausgewertet_nach_dem_signieren(umgebung, hook):
+    u = umgebung
+    u.baue(hook=hook)
+    programme = [a["programm"] for a in u.aufrufe("docker-run")]
+    assert programme[-1][:3] == ["rauc", "info", "--no-verify"]
+    assert "replace-signature" in programme[-3] and "info" in programme[-2] and "--no-verify" not in programme[-2]
+    buehne = str(u.arbeit.resolve())
+    assert programme[-1][3].startswith(f"{buehne}/") and programme[-1][3].endswith(bundles.SYSTEM_NAME)
+    assert u.ziel.read_bytes() == b"SYSTEM-BUNDLE"
+
+
+@pytest.mark.parametrize("hook, info, grund", [
+    (True, INFO_KOPF, "install-check"),                                                    # verlangt, aber nicht drin
+    (False, INFO_KOPF + "Hooks:       \t'install-check'\n", "install-check"),             # nicht verlangt, aber drin
+    (True, INFO_KOPF + "Hooks:       \t'install-check pre-install'\n", "pre-install"),    # mehr als install-check
+    (True, INFO_KOPF + "Hooks:       \t'install-check'\n  Hooks: 'post-install'\n", "post-install"),  # Hook an einem Image
+    (False, INFO_KOPF + "Hooks:       \t'pre-install'\n", "pre-install"),
+    (False, "", "verstanden"),                                                             # leere Ausgabe ist kein „kein Hook“
+    (False, "irgendwas ganz anderes\n", "verstanden"),
+    (True, INFO_KOPF + "Hooks:\n", "verstanden"),                                          # Hooks-Zeile ohne Inhalt
+    (False, INFO_KOPF.replace(VERSION, "1.2.4"), "verstanden"),                           # falsche Version
+    (False, INFO_KOPF.replace(bundles.SYSTEM_COMPATIBLE, "fremd"), "verstanden"),
+])
+def test_nachpruefung_scheitert_ohne_liegengebliebenes_ergebnis(umgebung, monkeypatch, hook, info, grund):
+    u = umgebung
+    monkeypatch.setenv("ATTRAPPE_INFO", info)
+    with pytest.raises(BundleFehler, match=grund):
+        u.baue(hook=hook)
+    assert not u.ziel.exists() and not u.arbeit.exists()
+    assert sorted(p.name for p in u.ziel.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("text, erwartet", [
+    (INFO_KOPF, frozenset()),
+    (INFO_KOPF + "Hooks:       \t'install-check'\n", frozenset({"install-check"})),
+    (INFO_KOPF + "Hooks: install-check\n", frozenset({"install-check"})),
+    (INFO_KOPF + "Hooks:  'install-check', 'post-install'\n", frozenset({"install-check", "post-install"})),
+    (INFO_KOPF + "  Hooks:  \t'pre-install'\nHooks: 'install-check'\n", frozenset({"install-check", "pre-install"})),
+])
+def test_hooks_aus_info_liest_die_hook_zeilen(text, erwartet):
+    assert rauc_bundle.hooks_aus_info(text, VERSION) == erwartet
+
+
+@pytest.mark.parametrize("text", ["", "x\n", INFO_KOPF + "Hooks:\n", INFO_KOPF + "Hooks: 'evil-hook'\n",
+                                  f"Version: '{VERSION}'\n", f"Compatible: '{bundles.SYSTEM_COMPATIBLE}'\n"])
+def test_hooks_aus_info_lehnt_unverstaendliches_ab(text):
+    with pytest.raises(BundleFehler, match="rauc info"):
+        rauc_bundle.hooks_aus_info(text, VERSION)
+
+
+@pytest.mark.parametrize("version", ["1.3.0", "1.3.1", "2.0.0"])
+def test_hook_ab_1_3_0_wird_im_bau_abgelehnt_ohne_aufruf(umgebung, version):
+    u = umgebung
+    with pytest.raises(BundleFehler, match="1.3.0"):
+        u.baue(version=version, hook=True)
+    assert u.aufrufe() == [] and not u.arbeit.exists()
+
+
+def test_fehlt_die_hook_datei_scheitert_der_bau_ohne_aufruf(umgebung, monkeypatch, tmp_path):
+    u = umgebung
+    monkeypatch.setattr(rauc_bundle, "HOOK_DATEI", tmp_path / "fehlt.sh")
+    with pytest.raises(BundleFehler, match="fehlt"):
+        u.baue(hook=True)
+    assert u.aufrufe() == [] and not u.arbeit.exists()
+
+
+@pytest.mark.parametrize("version, hook, ohne, ergebnis", [
+    ("1.2.9", True, False, True), ("1.2.9", False, True, False), ("1.3.0", False, False, False),
+    ("1.3.0", False, True, False), ("2.0.0", False, False, False),
+])
+def test_hook_wahl_gueltige_angaben(version, hook, ohne, ergebnis):
+    assert rauc_bundle.hook_wahl(version, hook, ohne) is ergebnis
+
+
+@pytest.mark.parametrize("version, hook, ohne", [
+    ("1.2.9", False, False), ("1.2.9", True, True), ("1.1.4", False, False), ("1.3.0", True, False),
+    ("1.3.0", True, True), ("1.4.0", True, False), ("2.0.0", True, False),
+])
+def test_hook_wahl_ungueltige_angaben(version, hook, ohne):
+    with pytest.raises(rauc_bundle.AufrufFehler):
+        rauc_bundle.hook_wahl(version, hook, ohne)
+
+
+@pytest.mark.parametrize("zusatz, version", [
+    ((), "1.2.3"), (("--hook-bestand", "--ohne-hook"), "1.2.3"), (("--hook-bestand",), "1.3.0"),
+    (("--hook-bestand",), "1.3.1"), (("--hook-bestand", "--ohne-hook"), "1.3.0"),
+])
+def test_main_falsche_hook_angabe_exit_2_ohne_aufruf(umgebung, zusatz, version):
+    u = umgebung
+    u.ziel.parent.mkdir()
+    with pytest.raises(SystemExit) as ende:
+        rauc_bundle.main(_main_args(u, *zusatz, version=version))
+    assert ende.value.code == 2
+    assert u.aufrufe() == [] and not u.ziel.exists() and not u.arbeit.exists()
+
+
+def test_main_mit_hook_bestand_gibt_die_pruefsumme_aus(umgebung, capfd):
+    u = umgebung
+    u.ziel.parent.mkdir()
+    assert rauc_bundle.main(_main_args(u, "--hook-bestand")) == 0
+    fehlerausgabe = capfd.readouterr().err
+    summe = hashlib.sha256(rauc_bundle.HOOK_DATEI.read_bytes()).hexdigest()
+    assert f"sha256 {summe}" in fehlerausgabe and "install-check" in fehlerausgabe
+
+
+def test_main_ohne_hook_sagt_es_in_der_ausgabe(umgebung, capfd):
+    u = umgebung
+    u.ziel.parent.mkdir()
+    assert rauc_bundle.main(_main_args(u, "--ohne-hook")) == 0
+    assert "ohne Hook" in capfd.readouterr().err
+
+
+def test_main_ab_1_3_0_geht_ohne_angabe(umgebung, capfd, monkeypatch):
+    u = umgebung
+    monkeypatch.setenv("ATTRAPPE_IMAGE", json.dumps({rauc_bundle.IMAGE_VERSION_PY: 'GATEWAY_VERSION = "1.3.0"\n',
+                                                     rauc_bundle.IMAGE_VERSION_DATEI: "1.3.0\n"}))
+    u.ziel.parent.mkdir()
+    assert rauc_bundle.main(_main_args(u, version="1.3.0")) == 0
+
+
+# --- Ausbau-Waechter: ab 1.3.0 darf die Hook-Datei nicht mehr existieren ---------------------------------------------------
+def ausbau_faellig(version: str, hook_datei_existiert: bool) -> bool:
+    """Wahr, wenn die Frist des Hooks abgelaufen ist (Version mindestens 1.3.0) und die Datei noch da ist."""
+    return hook_datei_existiert and bundles.parse_version(version) >= rauc_bundle.HOOK_ENDE
+
+
+@pytest.mark.parametrize("version, existiert, faellig", [
+    ("1.2.9", True, False), ("1.3.0", True, True), ("1.3.0", False, False), ("1.10.0", True, True), ("2.0.0", True, True),
+    ("1.1.2", True, False),
+])
+def test_ausbau_waechter_logik(version, existiert, faellig):
+    assert ausbau_faellig(version, existiert) is faellig
+
+
+def test_hook_datei_ist_nach_der_frist_geloescht():
+    """Rot, sobald gateway/VERSION mindestens 1.3.0 ist und rauc_hook_bestand.sh noch existiert: dann die Datei samt
+    Pflichtangabe in rauc_bundle.py und release_lokal.sh entfernen (kein Gateway mit 1.1.x darf mehr im Feld sein)."""
+    version = (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()
+    assert not ausbau_faellig(version, rauc_bundle.HOOK_DATEI.exists()), (
+        f"gateway/VERSION {version}: rauc_hook_bestand.sh, --hook-bestand und --ohne-hook ausbauen")
