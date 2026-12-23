@@ -1,4 +1,6 @@
 """Grenzfaelle der Sicherheitswarnungen gegen die lokalen Sicherheitswerte (abgeleitet, nicht hart kodiert)."""
+import pytest
+
 from smartheat_core.safety import LOCAL_SAFETY
 from smartheat_gateway.safety_warnings import compute
 
@@ -40,6 +42,35 @@ def test_a_lever_missing_in_the_candidate_gives_no_entry_and_no_error():
     erwartet = {"Heizkoerper": [], "Fussbodenheizung": []}
     assert compute({"lever_set": "viessmann_vicare", "hebel": {}}) == erwartet
     assert compute({"lever_set": "viessmann_vicare"}) == erwartet
+
+
+def test_a_curve_value_allowed_for_radiators_but_not_for_underfloor_heating_is_warned_only_there():
+    """Anlagenbereich weit genug, damit nur der Wert die Warnung ausloest."""
+    heizkoerper = LOCAL_SAFETY[("viessmann_vicare", "Heizkoerper")].ranges["curve"]
+    fussboden = LOCAL_SAFETY[("viessmann_vicare", "Fussbodenheizung")].ranges["curve"]
+    breit = {"low": 0.0, "high": 2.0}
+    assert heizkoerper[0] <= 1.0 <= heizkoerper[1] and not fussboden[0] <= 1.0 <= fussboden[1]
+    assert compute(_curve(1.0, **breit)) == {"Heizkoerper": [], "Fussbodenheizung": ["curve"]}
+    assert heizkoerper[0] > 0.3 >= fussboden[0] and fussboden[1] >= 0.3
+    assert compute(_curve(0.3, **breit)) == {"Heizkoerper": ["curve"], "Fussbodenheizung": []}
+
+
+def test_a_nan_value_is_warned_in_every_distribution_system():
+    assert compute(_curve(float("nan")))[_SYSTEM] == ["curve"]
+    assert all(hebel == ["curve"] for hebel in compute(_curve(float("nan"), low=0.0, high=2.0)).values())
+
+
+@pytest.mark.parametrize("hebel", [
+    {"min": _LOW, "max": _HIGH, "schritt": 0.1},
+    {"wert": None, "min": _LOW, "max": _HIGH, "schritt": 0.1},
+], ids=["fehlt", "none"])
+def test_a_candidate_without_a_readable_value_never_passes_as_safe(hebel):
+    """Abbruch (heute, die Aufrufer liefern immer eine Zahl) oder Warnung ist recht, nur nicht "keine Warnung"."""
+    try:
+        warnungen = compute({"lever_set": "viessmann_vicare", "hebel": {"curve": hebel}})
+    except (KeyError, TypeError):
+        return
+    assert warnungen and all(liste == ["curve"] for liste in warnungen.values())
 
 
 def test_an_unknown_lever_set_has_no_warnings():

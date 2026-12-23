@@ -238,6 +238,22 @@ def test_a_reconnect_replay_older_than_the_live_value_does_not_replace_it(clock)
     assert mirror.last_seen(SENSOR) == live
 
 
+def test_a_replay_older_than_an_entry_exactly_at_the_wall_clock_is_dropped(clock):
+    """Rand: der Eintrag liegt genau auf der Wanduhr, also nicht in der Zukunft; das aeltere Replay wird verworfen."""
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": "heat", "last_seen": _iso(clock, 0)})
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": "off", "last_seen": _iso(clock, 360)}, retain=True)
+    assert mirror.payload(SENSOR)["system_mode"] == "heat"
+
+
+def test_a_replay_older_than_an_entry_one_second_ahead_of_the_wall_clock_is_taken(clock):
+    """Gegenseite des Rands: liegt der Eintrag auch nur eine Sekunde in der Zukunft, gilt die Uhr als zurueckgesprungen."""
+    bus, mirror = _live_mirror(clock)
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": "heat", "last_seen": _iso(clock, -1)})
+    bus.deliver(f"zigbee2mqtt/{SENSOR}", {"system_mode": "off", "last_seen": _iso(clock, 360)}, retain=True)
+    assert mirror.payload(SENSOR)["system_mode"] == "off"
+
+
 def test_a_reconnect_replay_with_the_same_last_seen_is_taken(clock):
     """Gleiches last_seen ist nicht aelter: der Broker haelt die letzte Meldung, ihr Zustand gilt, ihr Alter zaehlt."""
     bus, mirror = _live_mirror(clock)

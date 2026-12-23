@@ -1232,8 +1232,15 @@ def test_boost_starts_without_the_optional_heat_limit_when_it_cannot_be_read(mak
     override, store, ha = _setup_g(make_store, backup=RESTORE_POINT)
     ha.read_errors["number.heat_limit"] = RuntimeError("weg")
     assert override.set_boosts(comfort=True, emergency=False) == (True, False)
+    assert ha.writes == _written("comfort"), "der Boost schreibt Kurve und Raum-Soll auf die Boost-Werte"
+    assert store.state.restore_point == POINT, "der Punkt traegt die gelernten Werte, ohne Heizgrenze"
     assert _heat_writes(ha) == []
     assert store.state.originals.get("heat_limit") is None
+
+    ha.events.clear()
+    assert override.set_boosts(comfort=False, emergency=False) == (False, False)
+    assert ha.writes == _written("restore"), "das Ende stellt Kurve und Raum-Soll auf den Punkt zurueck"
+    assert _heat_writes(ha) == [], "die unlesbare Heizgrenze wird nie geschrieben"
     assert store.state.restore_point.get("heat_limit") is None
 
 
