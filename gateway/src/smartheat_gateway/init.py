@@ -64,7 +64,7 @@ def _passwd_matches(path: Path, passwords: dict[str, str]) -> bool:
         lines = path.read_text().splitlines()
     except (OSError, ValueError):  # auch UnicodeDecodeError
         return False
-    entries = [line.partition(":")[::2] for line in lines]
+    entries = [(name, wert) for name, _, wert in (line.partition(":") for line in lines)]
     if sorted(name for name, _ in entries) != sorted(SERVICES):  # auch Dubletten, Leer- und Fremdzeilen
         return False
     hashes = dict(entries)
