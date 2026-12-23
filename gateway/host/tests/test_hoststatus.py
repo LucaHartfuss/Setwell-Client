@@ -266,7 +266,7 @@ def test_rechner_temperatur_in_milligrad_gerundet(tmp_path, text, soll):
     assert _diag(tmp_path)["rechner"]["temperatur_c"] == soll
 
 
-@pytest.mark.parametrize("text", ["", "heiss", "46.3", "\x00\xff"])
+@pytest.mark.parametrize("text", ["", "heiss", "46.3", "\x00\xff", "9" * 400])
 def test_rechner_kaputte_temperatur_laesst_nur_dieses_feld_weg(tmp_path, text):
     (tmp_path / "temp").write_text(text)
     _hwmon(tmp_path)

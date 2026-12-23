@@ -151,7 +151,7 @@ def _temperatur_c(datei: Path) -> int | None:
         return None
     try:
         return round(int(text) / 1000)  # die Zone liefert Milligrad
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
