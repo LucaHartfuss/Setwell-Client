@@ -22,7 +22,7 @@ import os
 import stat
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 from smartheat_core import dateien
 from smartheat_device import wire
@@ -53,7 +53,7 @@ def boot_id_lesen(datei: Path = BOOT_ID_DATEI) -> str | None:
     return text or None
 
 
-def _ganzzahl(wert: object) -> bool:
+def _ganzzahl(wert: object) -> TypeGuard[int]:
     return isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0
 
 
