@@ -831,9 +831,9 @@ def test_ablauf_der_docker_aufrufe_mit_system(werk_system):
     container = [a for a in aufrufe[3:]]
     assert all(a[0] == "run" for a in container)
     programme = [next(x for x in a[a.index(rauc_bundle.RAUC_IMAGE) + 1:])[:] for a in container]
-    assert programme == ["debugfs", "debugfs", "rauc", "rauc", "rauc", "rauc"]
+    assert programme == ["debugfs", "debugfs", "rauc", "rauc", "rauc", "rauc", "rauc"]  # der letzte liest die Hooks nach
     # jeder rauc-Lauf sieht seine Pfade (Pruefung der Attrappe: nichts ausserhalb der gemounteten Buehne)
-    assert [a["ausserhalb"] for a in _log(werk, "rauc.log") if a["prog"] == "docker-run"] == [[]] * 6
+    assert [a["ausserhalb"] for a in _log(werk, "rauc.log") if a["prog"] == "docker-run"] == [[]] * 7
 
 
 def test_ohne_system_ruft_weder_make_image_noch_rauc(werk_system):
@@ -890,6 +890,42 @@ def test_ohne_gueltige_adressen_exit_2_vor_dem_bau(werk_system, kwargs):
     ergebnis = _system_lauf(werk, **kwargs)
     assert ergebnis.returncode == 2 and "--" in ergebnis.stderr and ergebnis.stdout == ""
     assert _log(werk, "docker.log") == [] and _log(werk, "scp.log") == [] and not werk.aus.exists()
+
+
+@pytest.mark.parametrize("version, optionen, grund", [
+    ("1.2.9", (), "genau eine der Angaben --hook-bestand oder --ohne-hook"),
+    ("1.2.9", ("--hook-bestand", "--ohne-hook"), "genau eine der Angaben --hook-bestand oder --ohne-hook"),
+    ("1.2.10", (), "genau eine der Angaben"),  # Zahlen, nicht Zeichenketten
+    ("1.3.0", ("--hook-bestand",), "ab Version 1.3.0"),
+    ("1.10.0", ("--hook-bestand",), "ab Version 1.3.0"),
+    ("2.0.0", ("--hook-bestand",), "ab Version 1.3.0"),
+])
+def test_hook_angabe_wird_vor_passphrase_und_bau_verlangt(werk_system, version, optionen, grund):
+    werk = werk_system
+    (werk.repo / "gateway" / "VERSION").write_text(f"{version}\n")
+    ergebnis = _lauf(werk, *_system_args(werk), "--labor", *optionen, version=version, ohne_system=False)
+    assert ergebnis.returncode == 2 and grund in ergebnis.stderr, ergebnis.stderr
+    assert not werk.aus.exists() or not any(werk.aus.iterdir())
+
+
+@pytest.mark.parametrize("option, hinweis", [("--hook-bestand", "(install-check, sha256 "), ("--ohne-hook", "(ohne Hook)")])
+def test_hook_angabe_erreicht_das_fertige_system_bundle(werk_system, option, hinweis):
+    werk, version = werk_system, "1.2.9"
+    (werk.repo / "gateway" / "VERSION").write_text(f"{version}\n")
+    _git(werk.repo, "commit", "-q", "-a", "-m", version)
+    _git(werk.repo, "-c", f"user.signingkey={werk.erlaubt}", "tag", "-s", "-m", "Release", f"gateway-v{version}")
+    image = json.dumps({rauc_bundle.IMAGE_VERSION_PY: f'GATEWAY_VERSION = "{version}"\n',
+                        rauc_bundle.IMAGE_VERSION_DATEI: f"{version}\n"})
+    ergebnis = _lauf(werk, *_system_args(werk), option, version=version, ohne_system=False,
+                     umgebung={"SHG_BUNDLE_ZIEL": ZIEL, "SHG_BUNDLE_BASIS": BASIS, "ATTRAPPE_IMAGE": image})
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert "system.raucb signiert und geprueft " + hinweis in ergebnis.stderr, ergebnis.stderr
+
+
+@pytest.mark.parametrize("option", ["--hook-bestand", "--ohne-hook"])
+def test_hook_angabe_ohne_system_bundle_ist_ein_falscher_aufruf(werk_system, option):
+    ergebnis = _lauf(werk_system, *_system_args(werk_system), option)
+    assert ergebnis.returncode == 2 and "nur mit System-Bundle" in ergebnis.stderr, ergebnis.stderr
 
 
 def test_release_version_muss_gateway_version_sein_vor_dem_bau(werk_system):
@@ -1949,6 +1985,23 @@ def test_labor_ssh_laeuft_zwischen_make_image_und_rauc_bundle_auf_der_ext4(werk_
     assert werk.ext4.read_bytes() == SLOT_INHALT + b"+SSH"
     assert _rauc_slot_groessen(werk) == [len(SLOT_INHALT) + 4]
     assert (werk.aus / VERSION / "system.raucb").is_file() and _log(werk, "scp.log") == []
+
+
+@pytest.mark.parametrize("option, hinweis", [("--hook-bestand", "(install-check, sha256 "), ("--ohne-hook", "(ohne Hook)")])
+def test_labor_ssh_und_hook_angabe_wirken_zusammen(werk_labor_ssh, option, hinweis):
+    """Unter 1.3.0 braucht auch ein Labor-Bau mit SSH-Zugang die Hook-Angabe; der Slot im Bundle ist der nachgearbeitete."""
+    werk, version = werk_labor_ssh, "1.2.9"
+    (werk.repo / "gateway" / "VERSION").write_text(f"{version}\n")
+    image = json.dumps({rauc_bundle.IMAGE_VERSION_PY: f'GATEWAY_VERSION = "{version}"\n',
+                        rauc_bundle.IMAGE_VERSION_DATEI: f"{version}\n"})
+    ergebnis = _lauf(werk, *_labor_args(werk), "--labor-ssh", str(werk.pub), option, version=version, ohne_system=False,
+                     umgebung=_ssh_umgebung(werk, ATTRAPPE_IMAGE=image))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert "system.raucb signiert und geprueft " + hinweis in ergebnis.stderr, ergebnis.stderr
+    (aufruf,) = _log(werk, "labor_ssh.log")
+    assert aufruf["make_image_davor"] is True and aufruf["rauc_davor"] is False
+    slot = (werk.aus / "image" / f"system-{version}.ext4").read_bytes()
+    assert slot.endswith(b"+SSH") and _rauc_slot_groessen(werk) == [len(slot)]
 
 
 def test_labor_ssh_werkzeugfehler_gibt_kein_bundle_und_keinen_upload(werk_labor_ssh):

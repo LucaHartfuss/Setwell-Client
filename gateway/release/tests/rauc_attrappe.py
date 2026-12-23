@@ -2,11 +2,14 @@
 von `docker run` fuehrt das Programm im Container nach (rauc bundle, extract-signature, replace-signature, info, debugfs) und
 prueft dabei, was der echte Container braucht: jeder Pfad, den er bekommt, liegt im gemounteten Ordner. Jeder Aufruf geht als
 JSON-Zeile in die Datei $ATTRAPPE_LOG; $ATTRAPPE_FEHLER nennt den Schritt, der mit $ATTRAPPE_MELDUNG auf stdout scheitert;
+$ATTRAPPE_INFO ersetzt die JSON-Ausgabe von `rauc info --no-verify --output-format=json` am fertigen Bundle;
 $ATTRAPPE_IMAGE ist das JSON {Pfad im Image: Inhalt} fuer debugfs. Aufruf aus einem Skript, das nach dem Programm heisst
 (docker, openssl): `rauc_attrappe.main()`. `openssl` ausser `cms` reicht $ATTRAPPE_OPENSSL_ECHT durch (signieren.py braucht
 das echte)."""
+import configparser
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -81,6 +84,20 @@ def openssl(argv: list[str]) -> None:
         Path(argv[argv.index("-out") + 1]).write_bytes(b"sig-neu")
 
 
+def _info_text() -> str:
+    """Ausgabe von `rauc info --output-format=json` nach dem Manifest, das `rauc bundle` zuletzt bekam (Format nach
+    src/main.c von RAUC 1.13): oberste Ebene mit compatible, version, description, build, format, hooks (Liste, ohne Hook
+    leer), hash und images; Slot-Hooks stuenden unter images."""
+    manifest = configparser.ConfigParser(interpolation=None)
+    manifest.read_string(Path(os.environ["ATTRAPPE_LOG"]).with_name("raucm-letztes").read_text())
+    hooks = manifest["hooks"]["hooks"].split(";") if manifest.has_option("hooks", "hooks") else []
+    info = {"compatible": manifest["update"]["compatible"], "version": manifest["update"]["version"], "description": "",
+            "build": "", "format": "verity", "hooks": [name.strip() for name in hooks if name.strip()], "hash": "0" * 64,
+            "images": [{"slot-class": klasse.removeprefix("image."), "filename": manifest[klasse]["filename"]}
+                       for klasse in manifest.sections() if klasse.startswith("image.")]}
+    return json.dumps(info) + "\n"
+
+
 def docker(argv: list[str]) -> None:
     if argv[0] == "build":
         _protokoll({"prog": "docker", "argv": argv, "stdin": sys.stdin.read()})
@@ -103,9 +120,11 @@ def docker(argv: list[str]) -> None:
     if "bundle" in programm:
         inhalt, ausgabe = Path(programm[-2]), Path(programm[-1])
         eintrag["inhalt"] = {p.name: [p.stat().st_ino, p.stat().st_size] for p in sorted(inhalt.iterdir())}
-        eintrag["raucm"] = (inhalt / "manifest.raucm").read_text()
+        eintrag["modi"] = {p.name: stat.S_IMODE(p.stat().st_mode) for p in sorted(inhalt.iterdir())}
+        eintrag["raucm"] =(inhalt / "manifest.raucm").read_text()
         eintrag["kette"] = [programm[programm.index(o) + 1] for o in ("--cert", "--key")]
         eintrag["kette_da"] = all(Path(p).is_file() for p in eintrag["kette"])
+        Path(os.environ["ATTRAPPE_LOG"]).with_name("raucm-letztes").write_text(eintrag["raucm"])
         _protokoll(eintrag)
         _fehler("bundle")
         ausgabe.write_bytes(b"ROH")
@@ -117,6 +136,10 @@ def docker(argv: list[str]) -> None:
         _protokoll(eintrag)
         _fehler("replace-signature")
         Path(programm[-1]).write_bytes(b"SYSTEM-BUNDLE")
+    elif "--no-verify" in programm:  # `rauc info` am fertigen Bundle (Hooks): Ausgabe nach dem zuletzt gebauten Manifest
+        _protokoll(eintrag)
+        _fehler("info-hooks")
+        sys.stdout.write(os.environ["ATTRAPPE_INFO"] if "ATTRAPPE_INFO" in os.environ else _info_text())
     else:
         _protokoll(eintrag)
         _fehler("info")

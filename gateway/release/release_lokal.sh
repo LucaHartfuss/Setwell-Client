@@ -4,7 +4,7 @@
 # RAUC-System-Bundle mit dem Release-Schluessel (Hardware-Token oder Test-Kette) und laedt das Bundle per scp in die Ablage.
 #
 # Aufruf:  release_lokal.sh VERSION --art ART --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL
-#                           [--roots DATEI] [--aus DIR] [--ohne-system] [--ohne-cache]
+#                           [--roots DATEI] [--aus DIR] [--ohne-system] [--hook-bestand | --ohne-hook] [--ohne-cache]
 #                           [--probe | --labor [--anker DATEI] [--labor-ssh DATEI.pub]]
 #   VERSION       x.y.z, ohne "v"; der Tag heisst gateway-vVERSION.
 #   --art ART     sicherheit | funktion | treiberfix (Pflicht): Art der Aenderung, steht im signierten Manifest. Bei
@@ -23,6 +23,10 @@
 #                 System gebaut wird.
 #   --ohne-system Nur das Container-Bundle, ohne Werks-Image und System-Bundle (das Manifest nennt dann kein `system`,
 #                 min_updater_version bleibt 0.8.0): fuer Releases, in denen sich das System nicht geaendert hat.
+#   --hook-bestand | --ohne-hook
+#                 Pflicht fuer ein System-Bundle unter Version 1.3.0, genau eine von beiden: mit oder ohne den Hook, der
+#                 Geraete mit gateway-v1.1.0 bis v1.1.2 den Neustart in den neuen Slot erlaubt (rauc_hook_bestand.sh). Ohne ihn
+#                 bleiben diese Geraete im alten System. Ab 1.3.0 gibt es --hook-bestand nicht mehr.
 #   --ohne-cache  Liest und schreibt den Cache nicht (siehe unten); alles wird neu gebaut.
 #   --aus DIR    Arbeitsordner (Standard: $HOME/setwell-release/<VERSION>, dort sucht tools/bespielen.py das Werks-Image;
 #                 bei --probe ein neuer Ordner unter $TMPDIR, der am Ende geloescht wird). Der Ordner bleibt, ausser bei
@@ -114,7 +118,7 @@ umask 022
 
 usage() {
   echo "Aufruf: $0 VERSION --art sicherheit|funktion|treiberfix --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL" \
-       "[--roots DATEI] [--aus DIR] [--ohne-system] [--ohne-cache] [--probe | --labor [--anker DATEI] [--labor-ssh DATEI.pub]]" >&2
+       "[--roots DATEI] [--aus DIR] [--ohne-system] [--hook-bestand | --ohne-hook] [--ohne-cache] [--probe | --labor [--anker DATEI] [--labor-ssh DATEI.pub]]" >&2
   exit 2
 }
 fehler() { echo "FEHLER: $*" >&2; exit 1; }
@@ -123,6 +127,7 @@ fehler() { echo "FEHLER: $*" >&2; exit 1; }
 version="$1"; shift
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FEHLER: Version muss x.y.z sein: $version" >&2; exit 2; }
 schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""; anker=""; ohne_cache=0; labor_ssh=""
+hook_bestand=0; ohne_hook=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --art) [ $# -ge 2 ] || usage; art="$2"; shift 2 ;;
@@ -136,6 +141,8 @@ while [ $# -gt 0 ]; do
     --labor) labor=1; shift ;;
     --ohne-system) ohne_system=1; shift ;;
     --ohne-cache) ohne_cache=1; shift ;;
+    --hook-bestand) hook_bestand=1; shift ;;
+    --ohne-hook) ohne_hook=1; shift ;;
     --device-api-url) [ $# -ge 2 ] || usage; api_url="$2"; shift 2 ;;
     --portal-base-url) [ $# -ge 2 ] || usage; portal_url="$2"; shift 2 ;;
     *) usage ;;
@@ -147,6 +154,19 @@ case "$art" in sicherheit|funktion|treiberfix) ;; *) usage ;; esac
 [ -z "$anker" ] || [ "$labor" = 1 ] || { echo "FEHLER: --anker gilt nur zusammen mit --labor" >&2; exit 2; }
 [ -z "$labor_ssh" ] || [ "$labor" = 1 ] || { echo "FEHLER: --labor-ssh gilt nur zusammen mit --labor" >&2; exit 2; }
 [ -z "$labor_ssh" ] || [ "$ohne_system" = 0 ] || { echo "FEHLER: --labor-ssh wirkt im System-Slot und braucht das System (nicht mit --ohne-system)" >&2; exit 2; }
+# Hook fuer Bestandsgeraete: die Angabe ist Pflicht, damit ihn niemand vergisst oder ungewollt mitnimmt. rauc_bundle.py prueft
+# dasselbe und danach das fertige Bundle; hier faellt es vor Passphrase und Bau auf.
+hook_args=()
+[ "$hook_bestand" = 0 ] || hook_args+=(--hook-bestand)
+[ "$ohne_hook" = 0 ] || hook_args+=(--ohne-hook)
+if [ "$probe" = 1 ] || [ "$ohne_system" = 1 ]; then
+  [ "${#hook_args[@]}" = 0 ] || { echo "FEHLER: --hook-bestand und --ohne-hook gelten nur mit System-Bundle" >&2; exit 2; }
+elif [ "$(printf '%s\n' 1.3.0 "$version" | sort -V | head -n1)" = 1.3.0 ]; then
+  [ "$hook_bestand" = 0 ] || { echo "FEHLER: --hook-bestand gibt es ab Version 1.3.0 nicht mehr" >&2; exit 2; }
+else
+  [ "${#hook_args[@]}" = 1 ] \
+    || { echo "FEHLER: ein System-Bundle unter 1.3.0 braucht genau eine der Angaben --hook-bestand oder --ohne-hook" >&2; exit 2; }
+fi
 # Das Werkzeug zum Bespielen erkennt Labor-Images am Ordnernamen labor-...; ein Labor-Bau in einem anderen Ordner
 # liesse sich ohne Warnung als Werks-Image auf ein Werksgeraet schreiben.
 if [ "$labor" = 1 ]; then
@@ -445,7 +465,7 @@ system_bundle_bauen() {
   done
   py "$here/rauc_bundle.py" --version "$version" --system "$image_aus/system-$version.ext4" \
     --boot "$image_aus/boot-$version.vfat" --zertifikat "$zertifikat" --schluessel "$schluessel" --roots "$roots" \
-    --arbeit "$buehne" --out "$system_bundle" >&2
+    --arbeit "$buehne" --out "$system_bundle" "${hook_args[@]}" >&2
 }
 if [ "$system" = 1 ]; then
   # Das Werks-Image traegt das Bundle ohne System (es ist das erste Bundle des Geraets); das System-Bundle bindet das
