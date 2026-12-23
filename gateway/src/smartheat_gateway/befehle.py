@@ -16,6 +16,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -226,9 +227,12 @@ def _sendbar(wert) -> bool:
 
 
 def _batterie(daten: dict):
-    """Batteriestand wie gemeldet (Prozent oder Warnflagge); ein nicht sendbarer Wert ist wie keine Angabe None."""
+    """Batteriestand wie gemeldet (Prozent oder Warnflagge), eine Kommazahl abgerundet, weil der Server nur ganze Prozent
+    annimmt; ein nicht sendbarer Wert ist wie keine Angabe None."""
     wert = daten.get("battery", daten.get("battery_low"))
-    return wert if _sendbar(wert) else None
+    if not _sendbar(wert):
+        return None
+    return math.floor(wert) if isinstance(wert, float) else wert
 
 
 def _zigbee_geraet(eintrag: dict) -> dict:
