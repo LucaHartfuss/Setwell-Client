@@ -168,6 +168,92 @@ def test_neustarts_im_rechner_gesaettigt_und_nur_gueltige(tmp_path):
         assert fern.rechner() is None
 
 
+MESSWERTE = {"platz_frei_mib": 12_345, "temperatur_c": 46, "unterspannung": False}
+
+
+def test_rechner_uebernimmt_die_messwerte_des_hosts_neben_den_neustarts(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"start_grund": "strom", "neustarts": 4, "boot": BOOT})
+    _schreiben(host, "diag-geraet.json", {**GERAET, "rechner": MESSWERTE})
+    rechner = fern.rechner()
+    assert rechner == {**MESSWERTE, "neustarts": 4}
+    assert nachrichten.rechner(rechner) and _kompakt(rechner) <= RECHNER_MAX_BYTES
+    assert "leiter_stufe" not in rechner
+    assert fern.diagnose() == GERAET  # das Objekt `rechner` landet nicht in der Diagnose
+
+
+def test_rechner_ohne_diag_start_sendet_die_messwerte_trotzdem(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": MESSWERTE})
+    assert fern.rechner() == MESSWERTE
+
+
+def test_rechner_alte_geraetedatei_ohne_rechner_traegt_nur_neustarts(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 4})
+    _schreiben(host, "diag-geraet.json", GERAET)
+    assert fern.rechner() == {"neustarts": 4}
+    _schreiben(host, "diag-start.json", {"neustarts": "kaputt"})
+    assert fern.rechner() is None
+
+
+@pytest.mark.parametrize("feld", sorted(MESSWERTE))
+def test_rechner_jedes_feld_darf_einzeln_fehlen(tmp_path, feld):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {k: v for k, v in MESSWERTE.items() if k != feld}})
+    assert fern.rechner() == {k: v for k, v in MESSWERTE.items() if k != feld}
+
+
+@pytest.mark.parametrize("feld, schlecht", [
+    ("platz_frei_mib", -1), ("platz_frei_mib", True), ("platz_frei_mib", "5"), ("platz_frei_mib", 2.5), ("platz_frei_mib", None),
+    ("temperatur_c", True), ("temperatur_c", "46"), ("temperatur_c", 46.5), ("temperatur_c", None), ("temperatur_c", -41),
+    ("temperatur_c", 126), ("temperatur_c", 10 ** 12),
+    ("unterspannung", 0), ("unterspannung", 1), ("unterspannung", "false"), ("unterspannung", None), ("unterspannung", [])])
+def test_ein_kaputtes_feld_laesst_nur_sich_weg_die_anderen_bleiben(tmp_path, feld, schlecht):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 4})
+    _schreiben(host, "diag-geraet.json", {"rechner": {**MESSWERTE, feld: schlecht}})
+    erwartet = {k: v for k, v in {**MESSWERTE, "neustarts": 4}.items() if k != feld}
+    rechner = fern.rechner()
+    assert rechner == erwartet
+    assert nachrichten.rechner(rechner)  # das Gesamtobjekt geht durch den Vertrag
+
+
+@pytest.mark.parametrize("temperatur", [-40, 0, 125])
+def test_temperatur_grenzen_des_vertrags_gelten(tmp_path, temperatur):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {"temperatur_c": temperatur}})
+    assert fern.rechner() == {"temperatur_c": temperatur}
+
+
+def test_zu_grosser_platz_saettigt_am_hoechstwert(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX + 1}})
+    assert fern.rechner() == {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX}
+    _schreiben(host, "diag-geraet.json", {"rechner": {"platz_frei_mib": 10 ** 15}})
+    assert fern.rechner() == {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX}
+
+
+@pytest.mark.parametrize("fremd", [[], "text", 5, None, {}, {"leiter_stufe": 1, "fremd": 3}])
+def test_ein_fremdes_rechner_objekt_liefert_keine_messwerte_und_nie_leiter_stufe(tmp_path, fremd):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": fremd})
+    assert fern.rechner() is None
+
+
+def test_fremde_felder_im_rechner_objekt_werden_nicht_weitergereicht(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {**MESSWERTE, "leiter_stufe": 1, "ssid": "geheim"}})
+    assert fern.rechner() == MESSWERTE
+
+
+def test_rechner_kaputte_geraetedatei_traegt_weiter_die_neustarts(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 2})
+    _schreiben(host, "diag-geraet.json", "{kaputt")
+    assert fern.rechner() == {"neustarts": 2}
+
+
 def test_der_startbericht_kommt_nur_vom_eigenen_boot(tmp_path):
     fern, host = _lauf(tmp_path)
     _schreiben(host, "diag-start.json", {"start_grund": "update", "neustarts": 1, "boot": BOOT})
@@ -221,11 +307,14 @@ def test_die_groesse_je_baustein_bei_hoechstwerten_und_laengsten_echten_codes(tm
     laengste = {feld: max(codes, key=len) for feld, codes in wire.DIAGNOSE_CODES.items()}
     _schreiben(host, "wlan/diag-wlan.json", {**{feld: 10 ** 9 for feld in wire.DIAGNOSE_ZAEHLER_MAX},
                                               "wlan_grund": laengste["wlan_grund"], "hotspot_grund": laengste["hotspot_grund"]})
-    _schreiben(host, "diag-geraet.json", {feld: laengste[feld] for feld in ferndiagnose.CODES_GERAET})
+    _schreiben(host, "diag-geraet.json", {**{feld: laengste[feld] for feld in ferndiagnose.CODES_GERAET},
+                                          "rechner": {"platz_frei_mib": 10 ** 12, "temperatur_c": -40, "unterspannung": False}})
     laengster_grund = max(wire.START_GRUENDE, key=len)
     _schreiben(host, "diag-start.json", {"start_grund": laengster_grund, "neustarts": 10 ** 9, "boot": BOOT})
     rechner, diagnose, bericht = fern.rechner(), fern.diagnose(), fern.startbericht()
-    assert rechner == {"neustarts": wire.RECHNER_NEUSTARTS_MAX} and _kompakt(rechner) <= RECHNER_MAX_BYTES
+    assert rechner == {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX, "temperatur_c": -40, "unterspannung": False,
+                       "neustarts": wire.RECHNER_NEUSTARTS_MAX}
+    assert nachrichten.rechner(rechner) and _kompakt(rechner) <= RECHNER_MAX_BYTES
     erwartet = {**wire.DIAGNOSE_ZAEHLER_MAX, **laengste}
     del erwartet["laufzeit_starts"]  # den Zaehler liefert erst die Laufzeit selbst
     assert diagnose == erwartet and _kompakt(diagnose) <= DIAGNOSE_MAX_BYTES

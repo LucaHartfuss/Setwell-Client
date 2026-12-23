@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Die Ferndiagnose meldet neben den Neustarts den freien Platz (MiB), die Temperatur (°C) und eine Unterspannung seit dem
+  Start des Host-Dienstes; was sich nicht messen lässt, fehlt einzeln.
 - Der Updater kann nach der Installation eines System-Bundles in den neuen Slot starten: sein Dienst durfte das
   Neustart-Argument (`tryboot`) nicht ablegen, ein Systemwechsel blieb deshalb bisher immer im alten System.
 - Die serielle Konsole des Images ist aus: kein Anmeldeprompt und keine Kernel-Ausgabe am Debug-UART des Pi 5 (die

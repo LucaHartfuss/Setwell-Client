@@ -12,7 +12,8 @@ Der Startbericht des Geraetestarts gilt nur fuer den eigenen Boot: `diag-start.j
 stimmt sie nicht mit der des laufenden Kernels ueberein (oder ist eine der beiden unbekannt), gibt es ihn nicht. Er
 traegt die Phasen aus `startphasen` (nur Namen des Vertrags, dazu die eigene Phase `laufzeit`; `heilung` und `register`
 liefert der Host nicht). Startete nur die Laufzeit neu, sendet sie einen Bericht mit `start_grund` `laufzeit` ohne Phasen
-(die des Geraetestarts waeren veraltet). `rechner` traegt nur `neustarts`."""
+(die des Geraetestarts waeren veraltet). `rechner` traegt `neustarts` (aus `diag-start.json`) sowie Platz, Temperatur und
+Unterspannung aus dem Objekt `rechner` von `diag-geraet.json`; `leiter_stufe` liefert der Host nicht."""
 import json
 import logging
 import math
@@ -145,12 +146,29 @@ class Ferndiagnose:
         return {feld: werte[feld] for feld in wire.DIAGNOSE_FIELDS if feld in werte} or None
 
     def rechner(self) -> dict | None:
-        """status.rechner: nur `neustarts` (Zaehler seit dem Bespielen); Platz, Temperatur, Unterspannung und Leiter
-        liefert der Host noch nicht. Die Zaehlung gilt auch, wenn die Datei von einem frueheren Boot stammt."""
+        """status.rechner: `platz_frei_mib`, `temperatur_c` und `unterspannung` aus dem Objekt `rechner` der Geraetedatei,
+        `neustarts` (Zaehler seit dem Bespielen) aus `diag-start.json`; `leiter_stufe` liefert der Host nicht. Jedes Feld
+        wird einzeln geprueft: ein fehlendes oder ungueltiges faellt allein weg (zu grosser Platz saettigt, eine Temperatur
+        ausserhalb des Bereichs wird nie gesendet), die uebrigen gehen hinaus; nichts Gueltiges ergibt None. Die Zaehlung gilt
+        auch, wenn die Datei von einem frueheren Boot stammt. Ob die Messwerte frisch sind, ist nicht erkennbar: die
+        Geraetedatei traegt keinen Zeitstempel."""
+        werte: dict = {}
+        geraet = self._lesen(GERAET_DATEI)
+        messwerte = geraet.get("rechner") if geraet is not None else None
+        if isinstance(messwerte, dict):
+            platz = messwerte.get("platz_frei_mib")
+            if _ganzzahl(platz):
+                werte["platz_frei_mib"] = min(platz, wire.RECHNER_PLATZ_MIB_MAX)
+            temperatur = messwerte.get("temperatur_c")
+            if isinstance(temperatur, int) and not isinstance(temperatur, bool) \
+                    and wire.RECHNER_TEMPERATUR_C[0] <= temperatur <= wire.RECHNER_TEMPERATUR_C[1]:
+                werte["temperatur_c"] = temperatur
+            if isinstance(messwerte.get("unterspannung"), bool):
+                werte["unterspannung"] = messwerte["unterspannung"]
         start = self._lesen(START_DATEI)
-        if start is None or not _ganzzahl(start.get("neustarts")):
-            return None
-        return {"neustarts": min(start["neustarts"], wire.RECHNER_NEUSTARTS_MAX)}
+        if start is not None and _ganzzahl(start.get("neustarts")):
+            werte["neustarts"] = min(start["neustarts"], wire.RECHNER_NEUSTARTS_MAX)
+        return werte or None
 
     def _gemerkt(self) -> str | None:
         """boot_id aus dem Merker; fehlend, kaputt oder unlesbar gilt als nicht gesendet (lieber doppelt als nie)."""
