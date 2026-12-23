@@ -336,7 +336,7 @@ class GatewayDeviceHost(GeraetHostBasis):
         return {"seriennummer": werk["seriennummer"]} if werk is not None else {}
 
     def rechner(self) -> dict | None:
-        """Ferndiagnose status.rechner (nur `neustarts`, aus host/diag-start.json); Einzelheiten: ferndiagnose."""
+        """Ferndiagnose status.rechner (Platz, Temperatur und Unterspannung aus host/diag-geraet.json, `neustarts` aus host/diag-start.json); Einzelheiten: ferndiagnose."""
         return self._ferndiagnose.rechner()
 
     def diagnose(self) -> dict | None:
