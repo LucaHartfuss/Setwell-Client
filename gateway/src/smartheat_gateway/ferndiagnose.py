@@ -1,6 +1,7 @@
 """Ferndiagnose des Gateways: macht aus den Dateien des Host-Dienstes die Felder `rechner`, `diagnose` und `startbericht`
 der Geraetenachrichten. Quellen (alle unter dem Host-Ordner, vom Host-Dienst geschrieben, vom Container nur gelesen):
-`wlan/diag-wlan.json` (WLAN-Zaehler und -Gruende), `diag-geraet.json` (LED-Muster, Zigbee-Stick, Netzweg) und
+`wlan/diag-wlan.json` (WLAN-Zaehler und -Gruende), `diag-geraet.json` (LED-Muster, Zigbee-Stick, Netzweg und das Objekt `rechner` mit Platz, Temperatur, Unterspannung und der
+boot_id des messenden Boots) und
 `diag-start.json` (Startgrund, Neustart-Zaehler, boot_id des Boots, der sie schrieb) und `startphasen` (Phasen des
 Starts mit Sekunden seit Boot). Dazu kommt der Stand, den `laufzeitstart` beim Start der Laufzeit erfasst hat.
 
@@ -13,7 +14,7 @@ stimmt sie nicht mit der des laufenden Kernels ueberein (oder ist eine der beide
 traegt die Phasen aus `startphasen` (nur Namen des Vertrags, dazu die eigene Phase `laufzeit`; `heilung` und `register`
 liefert der Host nicht). Startete nur die Laufzeit neu, sendet sie einen Bericht mit `start_grund` `laufzeit` ohne Phasen
 (die des Geraetestarts waeren veraltet). `rechner` traegt `neustarts` (aus `diag-start.json`) sowie Platz, Temperatur und
-Unterspannung aus dem Objekt `rechner` von `diag-geraet.json`; `leiter_stufe` liefert der Host nicht."""
+Unterspannung aus dem Objekt `rechner` von `diag-geraet.json` (nur vom eigenen Boot); `leiter_stufe` liefert der Host nicht."""
 import json
 import logging
 import math
@@ -145,17 +146,28 @@ class Ferndiagnose:
         # in der Reihenfolge des Vertrags
         return {feld: werte[feld] for feld in wire.DIAGNOSE_FIELDS if feld in werte} or None
 
+    def _eigener_boot(self, boot: object) -> bool:
+        """Stammt die Kennung aus dem laufenden Kernel-Boot? Unbekannt (auf einer Seite) gilt als nein."""
+        try:
+            eigene = self._boot_id()
+        except Exception as fehler:  # noqa: BLE001 - nachrangig: nur der Typ wird geloggt
+            self._warnen("boot_id", type(fehler).__name__)
+            return False
+        return bool(eigene) and isinstance(boot, str) and boot == eigene
+
     def rechner(self) -> dict | None:
         """status.rechner: `platz_frei_mib`, `temperatur_c` und `unterspannung` aus dem Objekt `rechner` der Geraetedatei,
         `neustarts` (Zaehler seit dem Bespielen) aus `diag-start.json`; `leiter_stufe` liefert der Host nicht. Jedes Feld
         wird einzeln geprueft: ein fehlendes oder ungueltiges faellt allein weg (zu grosser Platz saettigt, eine Temperatur
         ausserhalb des Bereichs wird nie gesendet), die uebrigen gehen hinaus; nichts Gueltiges ergibt None. Die Zaehlung gilt
-        auch, wenn die Datei von einem frueheren Boot stammt. Ob die Messwerte frisch sind, ist nicht erkennbar: die
-        Geraetedatei traegt keinen Zeitstempel."""
+        auch, wenn die Datei von einem frueheren Boot stammt. Die Messwerte gelten nur, wenn die boot_id im Objekt `rechner`
+        die des laufenden Kernels ist (die Datei ueberlebt den Neustart); fehlt eine der beiden oder weichen sie ab, gibt es
+        nur `neustarts`. Die boot_id selbst geht nie hinaus. Faellt der Host-Dienst im Betrieb aus, bleiben die Werte
+        unerkannt alt: die Datei traegt keinen Zeitstempel."""
         werte: dict = {}
         geraet = self._lesen(GERAET_DATEI)
         messwerte = geraet.get("rechner") if geraet is not None else None
-        if isinstance(messwerte, dict):
+        if isinstance(messwerte, dict) and self._eigener_boot(messwerte.get("boot")):
             platz = messwerte.get("platz_frei_mib")
             if _ganzzahl(platz):
                 werte["platz_frei_mib"] = min(platz, wire.RECHNER_PLATZ_MIB_MAX)

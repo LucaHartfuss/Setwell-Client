@@ -17,7 +17,7 @@ from typing import Any
 
 from smartheat_core import dateien
 
-from smartheat_host import diag, led
+from smartheat_host import diag, led, startgrund
 
 PERIOD_SECONDS = 60
 log = logging.getLogger(__name__)
@@ -173,19 +173,31 @@ def _unterspannung(hwmon: Path, merker: Unterspannung | None) -> bool | None:
     return True if merker.gesehen else aktuell
 
 
+def _boot(boot_id: Callable[[], str]) -> str | None:
+    try:
+        return boot_id() or None
+    except (OSError, ValueError):
+        return None
+
+
 def rechner(root: Path, *, temperatur_datei: Path = THERMOZONE, hwmon_ordner: Path = HWMON,
-            merker: Unterspannung | None = None, statvfs: Callable[[Path], Any] = os.statvfs) -> dict:
+            merker: Unterspannung | None = None, statvfs: Callable[[Path], Any] = os.statvfs,
+            boot_id: Callable[[], str] = startgrund._boot_id) -> dict:
     """Messwerte des Rechners; was sich nicht messen laesst, fehlt (jedes Feld einzeln). `platz_frei_mib`: freier Platz von
     SHG_ROOT fuer normale Nutzer, abgerundet. `temperatur_c`: Kernel-Thermozone, gerundet. `unterspannung`: Alarm des
-    Spannungssensors `rpi_volt` seit dem Start des Dienstes (Merker); ein Einbruch zwischen zwei Takten kann fehlen."""
-    werte = {"platz_frei_mib": _platz_frei_mib(root, statvfs), "temperatur_c": _temperatur_c(temperatur_datei),
-             "unterspannung": _unterspannung(hwmon_ordner, merker)}
+    Spannungssensors `rpi_volt` seit dem Start des Dienstes (Merker); ein Einbruch zwischen zwei Takten kann fehlen.
+    `boot`: boot_id des Boots, der gemessen hat (wie in `diag-start.json`); die Laufzeit verwirft die Messwerte eines
+    anderen Boots, denn die Datei ueberlebt den Neustart. Faellt der Dienst im Betrieb aus, bleiben die Werte unerkannt
+    alt: die Datei traegt keinen Zeitstempel."""
+    werte = {"boot": _boot(boot_id), "platz_frei_mib": _platz_frei_mib(root, statvfs),
+             "temperatur_c": _temperatur_c(temperatur_datei), "unterspannung": _unterspannung(hwmon_ordner, merker)}
     return {feld: wert for feld, wert in werte.items() if wert is not None}
 
 
 def diag_geraet(root: Path, *, route_file: Path = Path("/proc/net/route"), stick_pfad: Path = Path("/dev/zigbee"),
                 wlan_datei: Path = led.WLAN_DATEI, temperatur_datei: Path = THERMOZONE, hwmon_ordner: Path = HWMON,
-                merker: Unterspannung | None = None, statvfs: Callable[[Path], Any] = os.statvfs) -> dict:
+                merker: Unterspannung | None = None, statvfs: Callable[[Path], Any] = os.statvfs,
+                boot_id: Callable[[], str] = startgrund._boot_id) -> dict:
     """Inhalt von host/diag-geraet.json: Muster der LED (`led.soll`), Zigbee-Stick (ok/fehlt/unbekannt), Netzweg
     (kabel/wlan/unbekannt) und das Objekt `rechner` (nur die messbaren Felder, siehe `rechner`); sonst nur feste Codes."""
     try:
@@ -194,7 +206,7 @@ def diag_geraet(root: Path, *, route_file: Path = Path("/proc/net/route"), stick
         led_muster = diag.UNBEKANNT
     return {"led": led_muster, "stick": _stick(stick_pfad), "netzweg": diag.netzweg(route_file),
             "rechner": rechner(root, temperatur_datei=temperatur_datei, hwmon_ordner=hwmon_ordner, merker=merker,
-                               statvfs=statvfs)}
+                               statvfs=statvfs, boot_id=boot_id)}
 
 
 def write(path: Path, data: dict) -> None:

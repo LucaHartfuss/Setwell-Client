@@ -14,6 +14,7 @@ from smartheat_host import hoststatus
 
 ROUTE_WITH_DEFAULT = "Iface\tDestination\tGateway\nwlan0\t00000000\t0102A8C0\n"
 ROUTE_WITHOUT = "Iface\tDestination\tGateway\nwlan0\t0002A8C0\t00000000\n"
+BOOT = "0f0e0d0c-0b0a-4908-8706-050403020100"
 
 
 def test_collect_all_good(tmp_path):
@@ -205,6 +206,7 @@ def _diag(tmp_path, **kw):
     kw.setdefault("wlan_datei", tmp_path / "led_wlan.json")
     kw.setdefault("temperatur_datei", tmp_path / "temp")
     kw.setdefault("hwmon_ordner", tmp_path / "hwmon")
+    kw.setdefault("boot_id", lambda: BOOT)
     kw.setdefault("statvfs", _statvfs(1000))  # fest: der echte Platz aendert sich zwischen zwei Aufrufen
     return hoststatus.diag_geraet(tmp_path, **kw)
 
@@ -227,17 +229,28 @@ def test_diag_geraet_hat_genau_die_felder_led_stick_netzweg_und_rechner(tmp_path
 
 
 def test_rechner_ohne_jede_quelle_hat_nur_den_platz_und_die_felder_fehlen_einzeln(tmp_path):
-    assert set(_diag(tmp_path)["rechner"]) == {"platz_frei_mib"}  # Temperatur und Spannung sind nicht messbar
+    assert set(_diag(tmp_path)["rechner"]) == {"boot", "platz_frei_mib"}  # Temperatur und Spannung sind nicht messbar
 
     def kaputt(pfad):
         raise OSError("weg")
-    assert _diag(tmp_path, statvfs=kaputt)["rechner"] == {}
+    assert _diag(tmp_path, statvfs=kaputt)["rechner"] == {"boot": BOOT}
 
 
 def test_rechner_alle_felder_gut(tmp_path):
     (tmp_path / "temp").write_text("46300\n")
     _hwmon(tmp_path)
-    assert _diag(tmp_path, statvfs=_statvfs(2048))["rechner"] == {"platz_frei_mib": 8, "temperatur_c": 46, "unterspannung": False}
+    assert _diag(tmp_path, statvfs=_statvfs(2048))["rechner"] == {"boot": BOOT, "platz_frei_mib": 8, "temperatur_c": 46,
+                                                                  "unterspannung": False}
+
+
+def test_rechner_traegt_die_boot_id_des_messens_und_laesst_sie_bei_fehler_weg(tmp_path):
+    assert _diag(tmp_path)["rechner"]["boot"] == BOOT
+
+    def kaputt():
+        raise OSError("weg")
+    assert "boot" not in _diag(tmp_path, boot_id=kaputt)["rechner"]
+    assert "boot" not in _diag(tmp_path, boot_id=lambda: "")["rechner"]
+    assert "platz_frei_mib" in _diag(tmp_path, boot_id=kaputt)["rechner"]  # nur dieses Feld fehlt
 
 
 def test_rechner_platz_ist_f_bavail_abgerundet(tmp_path):
