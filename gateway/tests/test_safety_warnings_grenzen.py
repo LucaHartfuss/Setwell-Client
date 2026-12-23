@@ -60,12 +60,17 @@ def test_a_nan_value_is_warned_in_every_distribution_system():
     assert all(hebel == ["curve"] for hebel in compute(_curve(float("nan"), low=0.0, high=2.0)).values())
 
 
-def test_a_candidate_without_a_readable_value_fails_loudly_instead_of_passing_as_safe():
-    ohne_wert = {"lever_set": "viessmann_vicare", "hebel": {"curve": {"min": _LOW, "max": _HIGH, "schritt": 0.1}}}
-    with pytest.raises(KeyError):
-        compute(ohne_wert)
-    with pytest.raises(TypeError):
-        compute(_curve(None))
+@pytest.mark.parametrize("hebel", [
+    {"min": _LOW, "max": _HIGH, "schritt": 0.1},
+    {"wert": None, "min": _LOW, "max": _HIGH, "schritt": 0.1},
+], ids=["fehlt", "none"])
+def test_a_candidate_without_a_readable_value_never_passes_as_safe(hebel):
+    """Abbruch (heute, die Aufrufer liefern immer eine Zahl) oder Warnung ist recht, nur nicht "keine Warnung"."""
+    try:
+        warnungen = compute({"lever_set": "viessmann_vicare", "hebel": {"curve": hebel}})
+    except (KeyError, TypeError):
+        return
+    assert warnungen and all(liste == ["curve"] for liste in warnungen.values())
 
 
 def test_an_unknown_lever_set_has_no_warnings():

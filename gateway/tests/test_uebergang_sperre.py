@@ -13,7 +13,8 @@ from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers.simulation import SimulationDriver
 from smartheat_runtime.status import KREIS_ZUSTAND_REGELT, KREIS_ZUSTAND_TESTPHASE
 
-LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
+# im Wertebereich, weder lokale Grenze noch Boost-Wert: sonst waere ein begrenzter oder Boost-Wert nicht zu unterscheiden
+LEVERS = {"curve": 1.2, "level": 1.0, "room_setpoint": 20.0}
 ORIGINALE = ("curve", "level", "room_setpoint")
 
 
