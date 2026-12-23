@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import stat
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -42,6 +43,7 @@ UNBEKANNT = "unbekannt"
 ZAEHLER_WLAN = ("wlan_versuche", "wlan_fehlschlaege", "wlan_anstoesse", "hotspot_oeffnungen")
 CODES_WLAN = ("wlan_grund", "hotspot_grund")
 CODES_GERAET = ("led", "stick", "netzweg")
+STICK_MAX_ALTER_S = 180  # der Host-Dienst schreibt `diag-geraet.json` jede Minute; aelter als drei Takte gilt nicht mehr
 
 
 def boot_id_lesen(datei: Path = BOOT_ID_DATEI) -> str | None:
@@ -89,8 +91,10 @@ def roh_lesen(pfad: Path) -> bytes:
 
 class Ferndiagnose:
     def __init__(self, host_dir: Path, *, boot_id: Callable[[], str | None] = boot_id_lesen,
-                 merker: Path | None = None, laufzeit_start: "LaufzeitStart | None" = None) -> None:
+                 merker: Path | None = None, laufzeit_start: "LaufzeitStart | None" = None,
+                 jetzt: Callable[[], float] = time.time) -> None:
         self._host_dir = host_dir
+        self._jetzt = jetzt  # Systemzeit, in der der Host-Dienst seine Dateien schreibt (Alter der Datei)
         self._boot_id = boot_id
         self._merker = merker  # im beschreibbaren, neustartfesten Datenordner der Laufzeit (nicht im Host-Ordner)
         self._laufzeit_start = laufzeit_start  # beim Start der Laufzeit erfasst; None = unbekannt
@@ -123,6 +127,21 @@ class Ferndiagnose:
     def _code(self, inhalt: dict, feld: str) -> str:
         wert = inhalt[feld]
         return wert if isinstance(wert, str) and wert in wire.DIAGNOSE_CODES[feld] else UNBEKANNT
+
+    def stick(self) -> str | None:
+        """Der Zigbee-Stick laut Host (`ok`, `fehlt`, `unbekannt`), nur wenn `diag-geraet.json` frisch ist (hoechstens
+        STICK_MAX_ALTER_S alt, nicht aus der Zukunft); sonst None. Die Datei traegt keinen Zeitstempel, es gilt ihre
+        Aenderungszeit. Unlesbar, kaputt oder ohne Feld ebenfalls None, ein fremder Wert `unbekannt`."""
+        try:
+            alter = self._jetzt() - os.lstat(self._host_dir / GERAET_DATEI).st_mtime
+        except OSError:
+            return None
+        if not 0 <= alter <= STICK_MAX_ALTER_S:
+            return None
+        geraet = self._lesen(GERAET_DATEI)
+        if geraet is None or "stick" not in geraet:
+            return None
+        return self._code(geraet, "stick")
 
     def diagnose(self) -> dict | None:
         """status.diagnose aus den WLAN- und Geraetedateien; None, wenn keine Angabe gelesen werden konnte."""

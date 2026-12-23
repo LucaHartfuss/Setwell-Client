@@ -61,6 +61,7 @@ class Kontext:
     runtime_status: Callable[[], dict | None]
     neustart: Callable[[], None]
     diagnostics: Callable[[], dict] = dict
+    stick: Callable[[], str | None] = lambda: None  # frischer Stick-Code des Hosts (ok|fehlt|unbekannt) oder None
     clock: Callable[[], float] = time.monotonic
     wall: Callable[[], float] = fachliche_epoche
     hintergrund: Hintergrund = field(default_factory=Hintergrund)
@@ -157,9 +158,16 @@ def _im_hintergrund(ctx: Kontext, kind: str, call: Callable[[], Done | Failed],
 
 
 def _zigbee_not_ready(ctx: Kontext) -> Failed | None:
-    if ctx.mirror.online is not True:
-        return Failed("zigbee_nicht_bereit")
-    return None
+    """Die Bridge ist nicht online: `funk_stick_fehlt`, wenn der Host den Stick frisch als fehlend meldet, sonst
+    `zigbee_nicht_bereit`. Eine Bridge, die online ist, gilt immer als bereit."""
+    if ctx.mirror.online is True:
+        return None
+    try:
+        stick = ctx.stick()
+    except Exception as error:
+        logger.warning("Stick-Diagnose nicht lesbar (%s)", type(error).__name__)
+        stick = None
+    return Failed("funk_stick_fehlt" if stick == "fehlt" else "zigbee_nicht_bereit")
 
 
 @_handler("zigbee_permit_join")

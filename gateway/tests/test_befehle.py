@@ -298,6 +298,38 @@ def test_zigbee_not_ready(ctx, register):
     assert ctx.z2m.permit_join_requests == []
 
 
+@pytest.mark.parametrize("kind,payload", [("zigbee_devices", {}), ("zigbee_permit_join", {"seconds": 60})])
+def test_fehlender_stick_bei_offener_bridge_meldet_funk_stick_fehlt(ctx, register, kind, payload):
+    ctx.z2m.bridge(online=False)
+    ctx.stick = lambda: "fehlt"
+    assert _run(register, kind, payload)["error"]["grund"] == "funk_stick_fehlt"
+    assert ctx.z2m.permit_join_requests == []
+
+
+@pytest.mark.parametrize("angabe", ["ok", "unbekannt", None, "fehlt ", 7])
+@pytest.mark.parametrize("kind,payload", [("zigbee_devices", {}), ("zigbee_permit_join", {"seconds": 60})])
+def test_ohne_frisches_fehlt_bleibt_es_bei_zigbee_nicht_bereit(ctx, register, kind, payload, angabe):
+    ctx.z2m.bridge(online=False)
+    ctx.stick = lambda: angabe
+    assert _run(register, kind, payload)["error"]["grund"] == "zigbee_nicht_bereit"
+
+
+def test_eine_kaputte_stickabfrage_bleibt_bei_zigbee_nicht_bereit_und_wird_geloggt(ctx, register, caplog):
+    def kaputt():
+        raise OSError("weg")
+    ctx.z2m.bridge(online=False)
+    ctx.stick = kaputt
+    with caplog.at_level(logging.WARNING, logger="smartheat_gateway.befehle"):
+        assert _run(register, "zigbee_devices", {})["error"]["grund"] == "zigbee_nicht_bereit"
+    assert "Stick-Diagnose nicht lesbar (OSError)" in caplog.text and "weg" not in caplog.text
+
+
+def test_laeuft_die_bridge_zaehlt_die_stickdiagnose_nicht(ctx, register):
+    ctx.stick = lambda: "fehlt"
+    assert _run(register, "zigbee_permit_join", {"seconds": 60})["ok"] is True
+    assert _run(register, "zigbee_devices", {}, "c2")["ok"] is True
+
+
 def test_erkennung_traegt_die_sicherheitswarnungen_je_anlage(ctx):
     daten = befehle.inventory(ctx, {"stunden": 0, "filter": {"treiber": "simulation"}}).inventur
     assert all("sicherheitswarnungen" in anlage for anlage in daten["anlagen"])
@@ -591,8 +623,8 @@ def test_sign_off_of_a_device_that_is_not_set_up(ctx):
 
 def test_every_reason_the_handlers_produce_is_listed():
     produced = {
-        "zigbee_permit_join": {"ungueltige_nutzlast", "zigbee_nicht_bereit"},
-        "zigbee_devices": {"zigbee_nicht_bereit"},
+        "zigbee_permit_join": {"ungueltige_nutzlast", "zigbee_nicht_bereit", "funk_stick_fehlt"},
+        "zigbee_devices": {"zigbee_nicht_bereit", "funk_stick_fehlt"},
         "driver_login": {"ungueltige_nutzlast", "treiber_unbekannt", "login_nicht_noetig", "login_fehlgeschlagen",
                          "anlage_nicht_erreichbar"},
         "inventory": {"nicht_eingerichtet", "treiber_unbekannt", "nicht_angemeldet", "kontingent_erschoepft",
