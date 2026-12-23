@@ -16,6 +16,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -231,7 +232,7 @@ def _batterie(daten: dict):
     wert = daten.get("battery", daten.get("battery_low"))
     if not _sendbar(wert):
         return None
-    return int(wert) if isinstance(wert, float) else wert
+    return math.floor(wert) if isinstance(wert, float) else wert
 
 
 def _zigbee_geraet(eintrag: dict) -> dict:

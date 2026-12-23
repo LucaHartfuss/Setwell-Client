@@ -194,10 +194,12 @@ def _verschachtelt(ebenen: int) -> list:
     return wert
 
 
-@pytest.mark.parametrize(("gemeldet", "erwartet"), [(80.0, 80), (12.7, 12), (0.4, 0), (100.0, 100), (80, 80)])
+@pytest.mark.parametrize(("gemeldet", "erwartet"), [(80.0, 80), (12.7, 12), (0.4, 0), (100.0, 100), (80, 80),
+                                                      (-0.5, -1), (1e300, int(1e300))])
 def test_a_fractional_battery_level_reaches_the_server_as_a_whole_number(ctx, register, gemeldet, erwartet):
     """Der Server zeigt den Batteriestand nur als ganze Zahl; ein Wert mit Nachkommastelle waere dort „keine Angabe“. Abgerundet,
-    damit nie mehr angezeigt wird, als da ist."""
+    damit nie mehr angezeigt wird, als da ist; ein
+    negativer Wert bleibt negativ und damit beim Server ungueltig."""
     ctx.z2m.report(SENSOR, temperature=20.5, battery=gemeldet)
     antwort = _run(register, "zigbee_devices", {})
     sensor = next(d for d in antwort["result"]["devices"] if d["ieee"] == SENSOR)
