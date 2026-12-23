@@ -1987,6 +1987,23 @@ def test_labor_ssh_laeuft_zwischen_make_image_und_rauc_bundle_auf_der_ext4(werk_
     assert (werk.aus / VERSION / "system.raucb").is_file() and _log(werk, "scp.log") == []
 
 
+@pytest.mark.parametrize("option, hinweis", [("--hook-bestand", "(install-check, sha256 "), ("--ohne-hook", "(ohne Hook)")])
+def test_labor_ssh_und_hook_angabe_wirken_zusammen(werk_labor_ssh, option, hinweis):
+    """Unter 1.3.0 braucht auch ein Labor-Bau mit SSH-Zugang die Hook-Angabe; der Slot im Bundle ist der nachgearbeitete."""
+    werk, version = werk_labor_ssh, "1.2.9"
+    (werk.repo / "gateway" / "VERSION").write_text(f"{version}\n")
+    image = json.dumps({rauc_bundle.IMAGE_VERSION_PY: f'GATEWAY_VERSION = "{version}"\n',
+                        rauc_bundle.IMAGE_VERSION_DATEI: f"{version}\n"})
+    ergebnis = _lauf(werk, *_labor_args(werk), "--labor-ssh", str(werk.pub), option, version=version, ohne_system=False,
+                     umgebung=_ssh_umgebung(werk, ATTRAPPE_IMAGE=image))
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    assert "system.raucb signiert und geprueft " + hinweis in ergebnis.stderr, ergebnis.stderr
+    (aufruf,) = _log(werk, "labor_ssh.log")
+    assert aufruf["make_image_davor"] is True and aufruf["rauc_davor"] is False
+    slot = (werk.aus / "image" / f"system-{version}.ext4").read_bytes()
+    assert slot.endswith(b"+SSH") and _rauc_slot_groessen(werk) == [len(slot)]
+
+
 def test_labor_ssh_werkzeugfehler_gibt_kein_bundle_und_keinen_upload(werk_labor_ssh):
     werk = werk_labor_ssh
     ergebnis = _labor_lauf(werk, "--labor-ssh", str(werk.pub), umgebung=_ssh_umgebung(werk, ATTRAPPE_LABOR_SSH_FEHLER="1"))
