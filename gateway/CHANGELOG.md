@@ -10,6 +10,8 @@
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
 - Ein Test belegt, dass das Löschen der WLAN-Profile am Gerät den iwd-Ordner samt Sicherungen vollständig leert.
+- Die Passwortdatei des lokalen Busses wird neu geschrieben, sobald sie doppelte, leere oder fremde Zeilen enthält; mit einem
+  doppelten Benutzer startet der Bus sonst nicht.
 - Im Nur-Lese-Betrieb sagt die Geräteseite „liest die Heizung und schreibt nichts“ statt „regelt die Heizung“, die Meldung
   „Thermostat ist aus, … regelt weiter“ entfällt, und die Meldungstexte des Geräts nennen den Produktnamen Setwell.
 - Die Diagnose (Befehl `diagnostics` und lokale Seite) zeigt die Funkqualität je Fühler und Thermostat (Feld `funk`:
@@ -17,6 +19,8 @@
 - Die Laufzeit zählt ihre Neustarts seit dem Start des Geräts (aus der Start-Kennung des Kernels, ein Schreibversuch je Start,
   Fehler machen den Wert nur unbekannt) und meldet sie für die Diagnose; nach einem Neustart nur der Laufzeit sendet sie
   einen Startbericht mit Grund „laufzeit“, nach einem Gerätestart mit den Startphasen des Geräts.
+- Nach einer Neuverbindung zum lokalen Bus verdrängt eine gespeicherte, nachweislich ältere Funkmeldung den vorhandenen Wert
+  nicht mehr; eine neuere gilt weiter, auch wenn sie nicht mehr frisch ist (ein ausgeschaltetes Thermostat bleibt aus).
 - Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
   Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund

@@ -163,17 +163,20 @@ class ZigbeeMirror:
             self._on_bridge_event(body)
         elif len(parts) == 2 and parts[1] != "bridge" and isinstance(body, dict):
             # Retained Meldungen (Broker-Replay beim Verbinden) sind beliebig alt: nur mit frischem last_seen stempeln,
-            # sonst gespeichert, aber nicht frisch; keine Geraete-Hooks.
+            # sonst gespeichert, aber nicht frisch; keine Geraete-Hooks. Nach einem Reconnect verdraengt ein Replay, das
+            # nachweislich aelter ist als der vorhandene Eintrag, diesen nicht.
             with self._lock:
+                if retain and self._aelter(body, self._payloads.get(parts[1])):
+                    return
                 self._payloads[parts[1]] = (body, self._retained_stamp(body) if retain else self._clock())
             if retain:
                 return
             for hook in tuple(self._hooks):  # ein Haken darf sich beim Aufruf abmelden
                 hook(parts[1], body)
 
-    def _retained_stamp(self, body: dict) -> float | None:
-        """Zeitstempel der monotonen Uhr fuer eine retained Meldung aus ihrem last_seen, None wenn sie nicht frisch ist
-        (fehlt, kein ISO mit Zeitzone, in der Zukunft, aelter als max_age)."""
+    @staticmethod
+    def _gesehen(body: dict) -> float | None:
+        """last_seen als Wanduhr-Zeit, None wenn es fehlt oder kein ISO mit Zeitzone ist."""
         raw = body.get("last_seen")
         if not isinstance(raw, str):
             return None
@@ -181,9 +184,26 @@ class ZigbeeMirror:
             moment = datetime.fromisoformat(raw)
             if moment.tzinfo is None or moment.utcoffset() is None:
                 return None
-            age = self._wall() - moment.timestamp()
+            return moment.timestamp()
         except (ValueError, OverflowError, OSError):
             return None
+
+    def _aelter(self, body: dict, vorhanden: tuple[dict, float | None] | None) -> bool:
+        """Ist die retained Meldung nachweislich aelter als der Eintrag? Verglichen wird das rohe last_seen, nicht die
+        Frische: auch eine alte Meldung kann ein neueres "aus" tragen, das jedes Schreiben sperrt. Ohne Vergleich nein, ebenso
+        wenn der Eintrag in der Zukunft liegt (die Uhr ist zurueckgesprungen)."""
+        if vorhanden is None:
+            return False
+        neu, alt = self._gesehen(body), self._gesehen(vorhanden[0])
+        return neu is not None and alt is not None and neu < alt <= self._wall()
+
+    def _retained_stamp(self, body: dict) -> float | None:
+        """Zeitstempel der monotonen Uhr fuer eine retained Meldung aus ihrem last_seen, None wenn sie nicht frisch ist
+        (fehlt, kein ISO mit Zeitzone, in der Zukunft, aelter als max_age)."""
+        gesehen = self._gesehen(body)
+        if gesehen is None:
+            return None
+        age = self._wall() - gesehen
         if not 0 <= age <= self._max_age:
             return None
         return self._clock() - age

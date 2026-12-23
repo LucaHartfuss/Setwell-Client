@@ -5,7 +5,7 @@
 #
 # Aufruf:  release_lokal.sh VERSION --art ART --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL
 #                           [--roots DATEI] [--aus DIR] [--ohne-system] [--hook-bestand | --ohne-hook] [--ohne-cache]
-#                           [--probe | --labor [--anker DATEI]]
+#                           [--probe | --labor [--anker DATEI] [--labor-ssh DATEI.pub]]
 #   VERSION       x.y.z, ohne "v"; der Tag heisst gateway-vVERSION.
 #   --art ART     sicherheit | funktion | treiberfix (Pflicht): Art der Aenderung, steht im signierten Manifest. Bei
 #                 `sicherheit` verweigert verify_bundle.py, wenn der Changelog der Version einen Eintrag unter „Funktion“ hat.
@@ -57,6 +57,15 @@
 #                 anker.pem des Checkouts), vor jedem Bau. Gebaut wird dann aus einem Wegwerf-Kontext unter <aus>/anker-kontext
 #                 (Kopie des Arbeitsbaums ohne .git, darin anker.pem durch die Kopie ersetzt; nach dem Bau und bei jedem Fehler
 #                 entfernt). Der Checkout bleibt unveraendert, Geraetecode und Dockerfile auch. Mit --ohne-system erlaubt.
+#   --labor-ssh DATEI.pub
+#                 Nur mit --labor und mit System (sonst Exit 2): baut den SSH-Zugang eines Labor-Geraets in den System-Slot.
+#                 Zwischen make_image.sh und rauc_bundle.py ruft das Skript tools/labor/labor_ssh.py des Kern-Repos mit
+#                 --slot-datei <aus>/image/system-<VERSION>.ext4 --schluessel DATEI.pub auf; das Werkzeug arbeitet die Datei
+#                 nach (authorized_keys, sshd-Drop-in, Firewall-Regel fuer eth0, Zigbee-Attrappe `/dev/zigbee`, neue .sha256), das System-Bundle enthaelt sie dann so. Das
+#                 Werkzeug liegt standardmaessig unter <Repo>/../tools/labor/labor_ssh.py (SHG_LABOR_SSH_PY ueberschreibt den
+#                 Pfad); fehlt es oder die Schluesseldatei, bricht das Skript vor dem Bau ab, ein Werkzeugfehler bricht ohne
+#                 Bundle ab. Ohne die Option wird das Werkzeug nie aufgerufen, der Bau bleibt unveraendert; das Werks-Image
+#                 (img.zst) bekommt den Zugang nicht, nur die Slot-Datei und damit das Bundle fuer ein laufendes Labor-Geraet.
 # Ohne --probe und --labor:
 #   - $SHG_BUNDLE_ZIEL (scp-Ziel user@host:/pfad) und $SHG_BUNDLE_BASIS (https-Basis-URL der Ablage) muessen gesetzt sein,
 #   - der Arbeitsbaum ist sauber (auch ohne unversionierte Dateien) und HEAD ist der Commit des Tags gateway-vVERSION,
@@ -109,7 +118,7 @@ umask 022
 
 usage() {
   echo "Aufruf: $0 VERSION --art sicherheit|funktion|treiberfix --schluessel PEM|pkcs11:URI --zertifikat DATEI --device-api-url URL --portal-base-url URL" \
-       "[--roots DATEI] [--aus DIR] [--ohne-system] [--hook-bestand | --ohne-hook] [--ohne-cache] [--probe | --labor [--anker DATEI]]" >&2
+       "[--roots DATEI] [--aus DIR] [--ohne-system] [--hook-bestand | --ohne-hook] [--ohne-cache] [--probe | --labor [--anker DATEI] [--labor-ssh DATEI.pub]]" >&2
   exit 2
 }
 fehler() { echo "FEHLER: $*" >&2; exit 1; }
@@ -117,7 +126,7 @@ fehler() { echo "FEHLER: $*" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 version="$1"; shift
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FEHLER: Version muss x.y.z sein: $version" >&2; exit 2; }
-schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""; anker=""; ohne_cache=0
+schluessel=""; zertifikat=""; roots=""; aus=""; probe=0; labor=0; ohne_system=0; api_url=""; portal_url=""; art=""; anker=""; ohne_cache=0; labor_ssh=""
 hook_bestand=0; ohne_hook=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -127,6 +136,7 @@ while [ $# -gt 0 ]; do
     --roots) [ $# -ge 2 ] || usage; roots="$2"; shift 2 ;;
     --aus) [ $# -ge 2 ] || usage; aus="$2"; shift 2 ;;
     --anker) [ $# -ge 2 ] && [ -n "$2" ] || usage; anker="$2"; shift 2 ;;
+    --labor-ssh) [ $# -ge 2 ] && [ -n "$2" ] || usage; labor_ssh="$2"; shift 2 ;;
     --probe) probe=1; shift ;;
     --labor) labor=1; shift ;;
     --ohne-system) ohne_system=1; shift ;;
@@ -142,6 +152,8 @@ done
 case "$art" in sicherheit|funktion|treiberfix) ;; *) usage ;; esac
 [ "$probe" = 0 ] || [ "$labor" = 0 ] || usage
 [ -z "$anker" ] || [ "$labor" = 1 ] || { echo "FEHLER: --anker gilt nur zusammen mit --labor" >&2; exit 2; }
+[ -z "$labor_ssh" ] || [ "$labor" = 1 ] || { echo "FEHLER: --labor-ssh gilt nur zusammen mit --labor" >&2; exit 2; }
+[ -z "$labor_ssh" ] || [ "$ohne_system" = 0 ] || { echo "FEHLER: --labor-ssh wirkt im System-Slot und braucht das System (nicht mit --ohne-system)" >&2; exit 2; }
 # Hook fuer Bestandsgeraete: die Angabe ist Pflicht, damit ihn niemand vergisst oder ungewollt mitnimmt. rauc_bundle.py prueft
 # dasselbe und danach das fertige Bundle; hier faellt es vor Passphrase und Bau auf.
 hook_args=()
@@ -255,6 +267,12 @@ if [ "$labor" = 1 ]; then
     anker="$anker_ordner/anker.pem"
     py "$here/anker_pruefen.py" labor "$anker" --paket "$repo/heizungsbruecke/src/smartheat_device/anker.pem" >&2 \
       || fehler "Anker-Datei $anker_original ist fuer den Labor-Bau nicht erlaubt (nur oeffentliche P-256-Schluessel, mindestens zwei, keiner aus anker.pem des Pakets)"
+  fi
+  if [ -n "$labor_ssh" ]; then
+    # Das Werkzeug liegt im Kern-Repo (im Dev-Layout neben diesem Repo); vor dem Bau pruefen, nicht erst danach.
+    labor_ssh_py="${SHG_LABOR_SSH_PY:-$repo/../tools/labor/labor_ssh.py}"
+    [ -f "$labor_ssh_py" ] || fehler "Werkzeug fuer --labor-ssh fehlt ($labor_ssh_py); Pfad per SHG_LABOR_SSH_PY angeben"
+    [ -f "$labor_ssh" ] || fehler "Schluesseldatei fuer --labor-ssh fehlt: $labor_ssh"
   fi
 fi
 # Mit System (Standard) braucht es das Werkzeug des Werks-Images; der Probelauf der CI baut kein Image.
@@ -458,6 +476,11 @@ if [ "$system" = 1 ]; then
   # make_image.sh prueft ihre Form ein zweites Mal.
   image_args+=(--release-roots "$roots")
   bash "$make_image" "${image_args[@]}" >&2 || fehler "make_image.sh gescheitert (Werks-Image nicht gebaut)"
+  if [ -n "$labor_ssh" ]; then
+    # Nur Labor-Bau: SSH-Zugang in die Kopie des System-Slots, bevor rauc_bundle.py ihn ins System-Bundle packt.
+    py "$labor_ssh_py" --slot-datei "$image_aus/system-$version.ext4" --schluessel "$labor_ssh" >&2 \
+      || fehler "labor_ssh.py: SSH-Zugang nicht in den System-Slot eingebaut (kein System-Bundle)"
+  fi
   signierschritt "rauc_bundle.py" system_bundle_bauen || fehler "rauc_bundle.py: System-Bundle nicht gebaut"
   bundle_bauen "$bundle" --system "$system_bundle"
 else
