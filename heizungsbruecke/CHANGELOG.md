@@ -3,7 +3,7 @@
 Wird im Update-Dialog des Supervisors angezeigt. Pro Version ein Abschnitt `## X.Y.Z`; der
 Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Release.
 
-## Unveröffentlicht
+## 2.2.0
 
 - Gerätekern: Das Gerät liest jede MQTT-Nachricht des Servers (`down/*`) streng und verwirft sie ganz, wenn irgendwo
   `NaN`, `Infinity` oder `-Infinity` darin steht, auch Zahlen, die als unendlich gelesen würden (`1e400`); Warnung im Log

@@ -1,6 +1,6 @@
 # Changelog SmartHeat-Gateway
 
-## Unveröffentlicht
+## 1.2.0
 
 - Die Ferndiagnose meldet neben den Neustarts den freien Platz (MiB), die Temperatur (°C) und eine Unterspannung seit dem
   Start des Host-Dienstes; was sich nicht messen lässt, fehlt einzeln.
