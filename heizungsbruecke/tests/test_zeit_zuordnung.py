@@ -42,6 +42,8 @@ ZUORDNUNG: list[tuple[str, str, str, str, str]] = [
      "Vorgabe von wall, die an Tokenspeicher, Kontingent und API geht; der Stempel der Inventurprobe wird nirgends gelesen"),
     ("smartheat_gateway/drivers/weishaupt_modbus/driver.py", "WeishauptModbusDriver.__init__", "time.time", "echt",
      "Vorgabe von wall fuer den Stempel der Inventurprobe; er wird nirgends gelesen"),
+    ("smartheat_gateway/ferndiagnose.py", "Ferndiagnose.__init__", "time.time", "echt",
+     "Alter von diag-geraet.json gegen ihre Aenderungszeit, die der Host-Dienst mit der Systemuhr setzt"),
 ]
 
 

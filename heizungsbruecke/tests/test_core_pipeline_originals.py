@@ -465,9 +465,10 @@ def _neu_merken(make_store, clock, ha, safety=SAFETY, notify=None, backup=None, 
     return pipeline, store, binding, erledigt
 
 
-def test_an_unreadable_extra_lever_does_not_block_the_cold_protection(make_store, clock):
-    """Ein kompromittierter Server erweitert `zurueck` um einen nicht lesbaren Hebel: die Sperre trifft nur diesen Hebel,
-    der Kaelteschutz schreibt seine Hebel trotzdem (S-3)."""
+def test_an_unreadable_lever_outside_the_cold_protection_stays_locked_and_the_protection_still_writes(make_store, clock):
+    """Die Heizgrenze ist nicht lesbar und gehoert nicht zu den Hebeln des Kaelteschutzes (hier nur die Steigung): ein
+    Serverwert darauf scheitert an der Sperre dieses einen Hebels, der Kaelteschutz schreibt seine Steigung trotzdem (S-3)
+    und der Marker bleibt offen, bis der Ursprung der Heizgrenze gemerkt ist."""
     nur_steigung = dataclasses.replace(SAFETY, comfort_boost={}, emergency_boost_levers=("curve",))
     ha = UnlesbarHa(unlesbar=("number.swu",))
     pipeline, store, _, erledigt = _neu_merken(make_store, clock, ha, safety=nur_steigung)

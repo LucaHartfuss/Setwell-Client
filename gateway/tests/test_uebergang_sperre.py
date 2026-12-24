@@ -13,7 +13,8 @@ from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers.simulation import SimulationDriver
 from smartheat_runtime.status import KREIS_ZUSTAND_REGELT, KREIS_ZUSTAND_TESTPHASE
 
-LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
+# im Wertebereich, weder lokale Grenze noch Boost-Wert: sonst waere ein begrenzter oder Boost-Wert nicht zu unterscheiden
+LEVERS = {"curve": 1.2, "level": 1.0, "room_setpoint": 20.0}
 ORIGINALE = ("curve", "level", "room_setpoint")
 
 
@@ -169,7 +170,7 @@ def test_an_unreadable_lever_after_the_lock_ends_stays_blocked_until_its_origina
         _schreibversuch_scheitert(world)
         anlage = _anlage_lesen(world)
         assert (anlage["curve"], anlage["level"]) == (heute["curve"], heute["level"]), "die Schreibgruppe bleibt gesperrt"
-        assert anlage["room_setpoint"] != heute["room_setpoint"], "der uebrige Hebel schreibt"
+        assert anlage["room_setpoint"] == LEVERS["room_setpoint"], "der uebrige Hebel schreibt den Serverwert"
         assert marker.exists()
         assert _zustand(world).hat_geschrieben
         assert _zustand(world).originals.get("level") is None
@@ -187,7 +188,7 @@ def test_an_unreadable_lever_after_the_lock_ends_stays_blocked_until_its_origina
     zustand = _zustand(world)
     assert zustand.originals.get("level") == heute["level"]
     assert not marker.exists()
-    assert _anlage_lesen(world)["level"] != heute["level"]
+    assert _anlage_lesen(world)["level"] == LEVERS["level"], "der entsperrte Hebel schreibt den Serverwert"
 
 
 def test_unreadable_aux_values_block_only_the_prepared_lever_until_they_are_taken(world, monkeypatch):
@@ -209,7 +210,7 @@ def test_unreadable_aux_values_block_only_the_prepared_lever_until_they_are_take
     assert zustand.aux_originals
     assert not marker.exists()
     assert {lever: zustand.originals.get(lever) for lever in ORIGINALE} == heute
-    assert _anlage_lesen(world)["room_setpoint"] != heute["room_setpoint"]
+    assert _anlage_lesen(world)["room_setpoint"] == LEVERS["room_setpoint"]
 
 
 def test_after_the_transition_the_restore_goes_to_the_hand_values_not_the_old_ones(world, monkeypatch):
@@ -217,13 +218,13 @@ def test_after_the_transition_the_restore_goes_to_the_hand_values_not_the_old_on
     alt = dict(_zustand(world).originals)
     _anlage_von_hand_aendern(world, curve=0.8, level=-2.0, room_setpoint=19.0)
     heute = {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE}
-    assert {lever: alt.get(lever) for lever in ORIGINALE} != heute
+    assert all(alt.get(lever) != heute[lever] for lever in ORIGINALE), "kein Hebel zufaellig gleich"
 
     _ohne_sperre_starten(world, monkeypatch)
     _viertelstunden(world, 2)
     world.answer(LEVERS)
     _viertelstunden(world, 8)
-    assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} != heute
+    assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} == LEVERS, "die Anlage steht auf den Serverwerten"
 
     assert world.result.override.restore_and_clear(True)
     assert {lever: _anlage_lesen(world)[lever] for lever in ORIGINALE} == heute

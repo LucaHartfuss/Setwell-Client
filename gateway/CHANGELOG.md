@@ -2,12 +2,17 @@
 
 ## Unveröffentlicht
 
+- Die Ferndiagnose meldet neben den Neustarts den freien Platz (MiB), die Temperatur (°C) und eine Unterspannung seit dem
+  Start des Host-Dienstes; was sich nicht messen lässt, fehlt einzeln.
 - Der Updater kann nach der Installation eines System-Bundles in den neuen Slot starten: sein Dienst durfte das
   Neustart-Argument (`tryboot`) nicht ablegen, ein Systemwechsel blieb deshalb bisher immer im alten System.
+- System-Bundles können einen befristeten Hook tragen, der Geräten mit 1.1.0 bis 1.1.2 den Neustart in das neue System
+  erlaubt; der Bau verlangt unter 1.3.0 `--hook-bestand` oder `--ohne-hook` und prüft das fertige Bundle darauf.
 - Die serielle Konsole des Images ist aus: kein Anmeldeprompt und keine Kernel-Ausgabe am Debug-UART des Pi 5 (die
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
 - Ein Test belegt, dass das Löschen der WLAN-Profile am Gerät den iwd-Ordner samt Sicherungen vollständig leert.
+- Meldet ein Funkgerät den Batteriestand mit Nachkommastelle, erscheint er abgerundet statt als „keine Angabe“.
 - Die Passwortdatei des lokalen Busses wird neu geschrieben, sobald sie doppelte, leere oder fremde Zeilen enthält; mit einem
   doppelten Benutzer startet der Bus sonst nicht.
 - Im Nur-Lese-Betrieb sagt die Geräteseite „liest die Heizung und schreibt nichts“ statt „regelt die Heizung“, die Meldung

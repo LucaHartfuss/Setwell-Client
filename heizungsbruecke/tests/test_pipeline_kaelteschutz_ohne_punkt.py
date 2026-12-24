@@ -135,10 +135,12 @@ def test_the_cold_protection_writes_without_an_unreadable_optional_heat_limit_of
     assert ha.states["number.curve"] == pipeline.range_of("curve")[1]
     assert ha.states["climate.zone::temperature"] == pipeline.range_of("room_setpoint")[1]
     assert ha.states["number.g"] == 18.0 and "heat_limit" not in store.state.restore_point
+    assert ha.states["number.mf"] == 25.0, "der Mindestvorlauf bleibt vom Kaelteschutz unberuehrt"
 
     _ende(pipeline, clock)
     assert ha.states["number.curve"] == 0.8 and ha.states["climate.zone::temperature"] == 20.0
-    assert ha.states["number.g"] == 18.0
+    assert ha.states["number.g"] == 18.0 and ha.states["number.mf"] == 25.0
+    assert all(schreib[0] not in ("number.mf", "number.g") for schreib in ha.writes), ha.writes
 
 
 def test_a_boost_lever_without_a_point_value_stays_locked_while_the_boost_runs(make_store, clock):
