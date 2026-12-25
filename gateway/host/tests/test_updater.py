@@ -4085,6 +4085,63 @@ def test_zurueckschalten_nach_mark_bad_ohne_neustart_wird_normal_neu_gestartet(t
     assert world.sa.aufrufe[-1] == ("normal_neustarten",)
 
 
+def test_normal_neustarten_scheitert_nach_zurueckschalten_im_probestart_stuerzt_nicht_ab(tmp_path, caplog):
+    """mark-bad und der normale Neustart scheitern beide im Probestart: kein Absturz des Updaters, die Fehlerzeile nennt den
+    Frist-Timer der Startauswahl, die Phase `zurueck` bleibt (der alte Slot meldet nach dem Timer-Neustart)."""
+    world = _system_world(tmp_path)
+    _bis_zum_neustart(world)
+    world.lokal = False
+    world.sa.fehler["zurueckschalten"] = StartauswahlFehler("rauc status mark-bad: Exit 1")
+    world.sa.fehler["normal_neustarten"] = StartauswahlFehler("systemctl reboot: Exit 1")
+    with caplog.at_level("ERROR"):
+        _im_neuen_slot(world)
+    assert [a[0] for a in world.sa.aufrufe][-2:] == ["zurueckschalten", "normal_neustarten"]
+    assert "Normaler Neustart gescheitert" in caplog.text and "Frist-Timer" in caplog.text
+    assert world.state().system["phase"] == "zurueck" and world.state().in_progress is not None
+    assert world.api.results == []  # gemeldet wird erst im alten Slot
+    _im_alten_slot(world)  # der Frist-Timer hat neu gestartet
+    assert _berichte(world) == [("system_ungesund", "rollback")]
+
+
+def test_zurueckschalten_mit_unlesbarer_startauswahl_startet_nicht_normal_neu(tmp_path):
+    """mark-bad scheitert und `im_probestart()` ist nicht lesbar: ohne Beleg fuer den Probestart kein normaler Neustart
+    (im bestaetigten Slot kaeme er in denselben Slot zurueck), und kein Absturz."""
+    world = _system_world(tmp_path)
+
+    def unlesbar():
+        raise StartauswahlFehler("nicht lesbar")
+
+    world.sa.fehler["zurueckschalten"] = StartauswahlFehler("rauc status mark-bad: Exit 1")
+    world.sa.im_probestart = unlesbar
+    world.updater._zurueckschalten(probe=False)
+    assert [a[0] for a in world.sa.aufrufe] == ["zurueckschalten"]
+
+
+def test_mark_good_scheitert_im_probestart_schaltet_zurueck_ohne_netzprobe_und_ohne_ablehnung(tmp_path):
+    """mark-good scheitert nach der lokalen Gesundheit: Phase `bestaetigt` ist vorher gespeichert, dann Phase `zurueck` mit
+    Grund `system_netzprobe` ohne Ablehnung und mark-bad; weder Netzprobe (keine Wartezeit, kein Serverkontakt) noch
+    Abschluss."""
+    world = _system_world(tmp_path)
+    _bis_zum_neustart(world)
+    world.sa.fehler["bestaetigen"] = StartauswahlFehler("rauc status mark-good: Exit 1")
+    protokoll = []
+    _merke_zustand(world, "bestaetigen", protokoll)
+    _merke_zustand(world, "zurueckschalten", protokoll,
+                   lambda state: (state.system["phase"], state.system["grund"], state.system["ablehnen"], state.current))
+    start = world.clock[0]
+    _im_neuen_slot(world)
+    assert protokoll == [("bestaetigen", "bestaetigt"),
+                         ("zurueckschalten", ("zurueck", "system_netzprobe", False, ALT))]
+    assert world.clock[0] - start < updater.NETZPROBE_SECONDS  # nur die lokale Gesundheit, keine Netzprobe-Wartezeit
+    assert world.api.reach_calls == 1  # nur das Gate des Durchlaufs
+    assert world.api.results == [] and world.state().current == ALT and world.state().rejected == []
+    del world.sa.fehler["bestaetigen"]
+    _im_alten_slot(world)
+    state = world.state()
+    assert _berichte(world) == [("system_netzprobe", "rollback")] and state.rejected == []
+    assert state.current == ALT
+
+
 @pytest.mark.parametrize("phase", ["installiere", "bestaetigt"])
 def test_probestart_in_unerwarteter_phase_bestaetigt_nie_ohne_gesundheit(tmp_path, caplog, phase):
     """T1-05: im Probestart kommt mark-good nur nach der lokalen Gesundheit dieses Starts. Eine andere Phase als

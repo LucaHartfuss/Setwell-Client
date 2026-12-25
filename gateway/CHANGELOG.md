@@ -1,11 +1,20 @@
 # Changelog SmartHeat-Gateway
 
-## Unveröffentlicht
+## 1.2.0
 
+- Die Ferndiagnose meldet neben den Neustarts den freien Platz (MiB), die Temperatur (°C) und eine Unterspannung seit dem
+  Start des Host-Dienstes; was sich nicht messen lässt, fehlt einzeln.
+- Der Updater kann nach der Installation eines System-Bundles in den neuen Slot starten: sein Dienst durfte das
+  Neustart-Argument (`tryboot`) nicht ablegen, ein Systemwechsel blieb deshalb bisher immer im alten System.
+- System-Bundles können einen befristeten Hook tragen, der Geräten mit 1.1.0 bis 1.1.2 den Neustart in das neue System
+  erlaubt; der Bau verlangt unter 1.3.0 `--hook-bestand` oder `--ohne-hook` und prüft das fertige Bundle darauf.
 - Die serielle Konsole des Images ist aus: kein Anmeldeprompt und keine Kernel-Ausgabe am Debug-UART des Pi 5 (die
   Basis des Bauwerkzeugs setzt `console=serial0,115200`, ein Fragment der Befehlszeile entfernt sie; HDMI bleibt). Der Bau
   prüft die fertige `cmdline.txt` und bricht bei einem `console=` auf `serial*`, `ttyAMA*` oder `ttyS*` ab.
 - Ein Test belegt, dass das Löschen der WLAN-Profile am Gerät den iwd-Ordner samt Sicherungen vollständig leert.
+- Meldet ein Funkgerät den Batteriestand mit Nachkommastelle, erscheint er abgerundet statt als „keine Angabe“.
+- Die Passwortdatei des lokalen Busses wird neu geschrieben, sobald sie doppelte, leere oder fremde Zeilen enthält; mit einem
+  doppelten Benutzer startet der Bus sonst nicht.
 - Im Nur-Lese-Betrieb sagt die Geräteseite „liest die Heizung und schreibt nichts“ statt „regelt die Heizung“, die Meldung
   „Thermostat ist aus, … regelt weiter“ entfällt, und die Meldungstexte des Geräts nennen den Produktnamen Setwell.
 - Die Diagnose (Befehl `diagnostics` und lokale Seite) zeigt die Funkqualität je Fühler und Thermostat (Feld `funk`:
@@ -13,6 +22,8 @@
 - Die Laufzeit zählt ihre Neustarts seit dem Start des Geräts (aus der Start-Kennung des Kernels, ein Schreibversuch je Start,
   Fehler machen den Wert nur unbekannt) und meldet sie für die Diagnose; nach einem Neustart nur der Laufzeit sendet sie
   einen Startbericht mit Grund „laufzeit“, nach einem Gerätestart mit den Startphasen des Geräts.
+- Nach einer Neuverbindung zum lokalen Bus verdrängt eine gespeicherte, nachweislich ältere Funkmeldung den vorhandenen Wert
+  nicht mehr; eine neuere gilt weiter, auch wenn sie nicht mehr frisch ist (ein ausgeschaltetes Thermostat bleibt aus).
 - Das Gerät zählt seine Neustarts dauerhaft und legt zusammen mit dem Grund des Starts (geordnet heruntergefahren,
   Update, ungeordnet, unbekannt) für die Diagnose ab; ohne Merker des geordneten Herunterfahrens meldet es nie „geordnet“.
 - Das Gerät zählt seine WLAN-Versuche, Fehlschläge, Anstöße und Hotspot-Öffnungen seit dem Start samt letztem Grund

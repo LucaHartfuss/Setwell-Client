@@ -11,6 +11,7 @@ Manifest, das Geraet vergleicht `compatible` mit dem seiner system.conf. `art` (
 import contextlib
 import fcntl
 import json
+import logging
 import os
 import re
 import shutil
@@ -18,6 +19,8 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 MANIFEST_FILES = ("docker-compose.yml", "mosquitto.conf")
 MANIFEST_NAME = "manifest.json"
@@ -44,6 +47,7 @@ _LIST_ITEM = re.compile(r"^(\s*)-\s+(.*?)\s*$")
 #: Leitung; ein Image von rund 210 MB braucht bei 2 Mbit/s etwa 850 s, fertige Schichten bleiben beim naechsten Versuch), ps kurz.
 PULL_TIMEOUT_SECONDS = 900
 UP_TIMEOUT_SECONDS = 300
+RM_TIMEOUT_SECONDS = 60  # gestoppte Container vor `up` entfernen (nur Metadaten und Schicht, kein Stopp)
 PS_TIMEOUT_SECONDS = 60
 RESTART_TIMEOUT_SECONDS = 120  # Neustart eines Dienstes durch den Waechter (stop_grace_period der Laufzeit: 20 s)
 IMAGE_TIMEOUT_SECONDS = 120
@@ -459,8 +463,17 @@ class ComposeRunner:
         self._compose(version, "pull", timeout=PULL_TIMEOUT_SECONDS)
 
     def up(self, version: str, dienste: tuple[str, ...] = ()) -> None:
-        """Startet das Bundle; mit `dienste` nur diese (und was sie voraussetzen), ohne Liste alle Dienste."""
+        """Startet das Bundle; mit `dienste` nur diese (und was sie voraussetzen), ohne Liste alle Dienste. Vorher entfernt
+        `rm -f` (ohne `-s`) die gestoppten Container dieser Dienste, laufende bleiben: `up` legt sie aus dem Image neu an.
+        Sonst haelt eine beschaedigte Schicht eines gestoppten Containers (Start bei voller Datenpartition, Labor P5:
+        one-shot `init` ohne `/usr`) jeden weiteren Start auf, auch wenn die Platte wieder frei ist. Scheitert `rm`, nur
+        eine Warnung: `up` laeuft trotzdem (ein kurz haengender Daemon darf keine gute Version ablehnen oder den Rueckweg
+        aufhalten; ist ein Container wirklich kaputt, scheitert `up` mit eigener Meldung)."""
         with self.sperre():
+            try:
+                self._compose(version, "rm", "-f", *dienste, timeout=RM_TIMEOUT_SECONDS)
+            except ComposeError as error:
+                logger.warning("Gestoppte Container vor dem Start nicht entfernt: %s", error)
             self._compose(version, "up", "-d", "--remove-orphans", *dienste, timeout=UP_TIMEOUT_SECONDS)
 
     def restart(self, version: str, dienst: str) -> None:

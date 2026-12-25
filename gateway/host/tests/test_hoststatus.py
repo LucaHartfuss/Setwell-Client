@@ -6,6 +6,7 @@ import stat
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from smartheat_host import hoststatus
 
 ROUTE_WITH_DEFAULT = "Iface\tDestination\tGateway\nwlan0\t00000000\t0102A8C0\n"
 ROUTE_WITHOUT = "Iface\tDestination\tGateway\nwlan0\t0002A8C0\t00000000\n"
+BOOT = "0f0e0d0c-0b0a-4908-8706-050403020100"
 
 
 def test_collect_all_good(tmp_path):
@@ -202,11 +204,130 @@ def _diag(tmp_path, **kw):
     kw.setdefault("route_file", tmp_path / "fehlt")
     kw.setdefault("stick_pfad", tmp_path / "zigbee")
     kw.setdefault("wlan_datei", tmp_path / "led_wlan.json")
+    kw.setdefault("temperatur_datei", tmp_path / "temp")
+    kw.setdefault("hwmon_ordner", tmp_path / "hwmon")
+    kw.setdefault("boot_id", lambda: BOOT)
+    kw.setdefault("statvfs", _statvfs(1000))  # fest: der echte Platz aendert sich zwischen zwei Aufrufen
     return hoststatus.diag_geraet(tmp_path, **kw)
 
 
-def test_diag_geraet_hat_genau_die_felder_led_stick_und_netzweg(tmp_path):
-    assert set(_diag(tmp_path)) == {"led", "stick", "netzweg"}
+def _hwmon(tmp_path, nummer=3, name="rpi_volt", alarm="0"):
+    ordner = tmp_path / "hwmon" / f"hwmon{nummer}"
+    ordner.mkdir(parents=True, exist_ok=True)
+    (ordner / "name").write_text(name + "\n")
+    if alarm is not None:
+        (ordner / "in0_lcrit_alarm").write_text(alarm + "\n")
+    return ordner
+
+
+def _statvfs(bavail, frsize=4096):
+    return lambda pfad: SimpleNamespace(f_bavail=bavail, f_frsize=frsize)
+
+
+def test_diag_geraet_hat_genau_die_felder_led_stick_netzweg_und_rechner(tmp_path):
+    assert set(_diag(tmp_path)) == {"led", "stick", "netzweg", "rechner"}
+
+
+def test_rechner_ohne_jede_quelle_hat_nur_den_platz_und_die_felder_fehlen_einzeln(tmp_path):
+    assert set(_diag(tmp_path)["rechner"]) == {"boot", "platz_frei_mib"}  # Temperatur und Spannung sind nicht messbar
+
+    def kaputt(pfad):
+        raise OSError("weg")
+    assert _diag(tmp_path, statvfs=kaputt)["rechner"] == {"boot": BOOT}
+
+
+def test_rechner_alle_felder_gut(tmp_path):
+    (tmp_path / "temp").write_text("46300\n")
+    _hwmon(tmp_path)
+    assert _diag(tmp_path, statvfs=_statvfs(2048))["rechner"] == {"boot": BOOT, "platz_frei_mib": 8, "temperatur_c": 46,
+                                                                  "unterspannung": False}
+
+
+def test_rechner_traegt_die_boot_id_des_messens_und_laesst_sie_bei_fehler_weg(tmp_path):
+    assert _diag(tmp_path)["rechner"]["boot"] == BOOT
+
+    def kaputt():
+        raise OSError("weg")
+    assert "boot" not in _diag(tmp_path, boot_id=kaputt)["rechner"]
+    assert "boot" not in _diag(tmp_path, boot_id=lambda: "")["rechner"]
+    assert "platz_frei_mib" in _diag(tmp_path, boot_id=kaputt)["rechner"]  # nur dieses Feld fehlt
+
+
+def test_rechner_platz_ist_f_bavail_abgerundet(tmp_path):
+    assert _diag(tmp_path, statvfs=_statvfs(300, 4096))["rechner"]["platz_frei_mib"] == 1  # 1,17 MiB
+    assert _diag(tmp_path, statvfs=_statvfs(255, 4096))["rechner"]["platz_frei_mib"] == 0
+    echt = hoststatus.rechner(tmp_path, temperatur_datei=tmp_path / "temp", hwmon_ordner=tmp_path / "hwmon")
+    assert isinstance(echt["platz_frei_mib"], int) and echt["platz_frei_mib"] >= 0  # echtes statvfs auf tmp_path
+
+
+@pytest.mark.parametrize("text, soll", [("46300", 46), ("46500", 46), ("46501", 47), ("-40000", -40), ("125000\n", 125)])
+def test_rechner_temperatur_in_milligrad_gerundet(tmp_path, text, soll):
+    (tmp_path / "temp").write_text(text)
+    assert _diag(tmp_path)["rechner"]["temperatur_c"] == soll
+
+
+@pytest.mark.parametrize("text", ["", "heiss", "46.3", "\x00\xff", "9" * 400])
+def test_rechner_kaputte_temperatur_laesst_nur_dieses_feld_weg(tmp_path, text):
+    (tmp_path / "temp").write_text(text)
+    _hwmon(tmp_path)
+    rechner = _diag(tmp_path)["rechner"]
+    assert "temperatur_c" not in rechner and rechner["unterspannung"] is False and "platz_frei_mib" in rechner
+
+
+def test_rechner_temperatur_datei_ist_ein_ordner_laesst_das_feld_weg(tmp_path):
+    (tmp_path / "temp").mkdir()
+    assert "temperatur_c" not in _diag(tmp_path)["rechner"]
+
+
+def test_rechner_hwmon_wird_ueber_den_namen_gefunden_nicht_ueber_die_nummer(tmp_path):
+    _hwmon(tmp_path, 0, name="cpu_thermal", alarm="1")  # fremder Sensor mit gleicher Datei: darf nicht zaehlen
+    _hwmon(tmp_path, 7, name="rpi_volt", alarm="0")
+    assert _diag(tmp_path)["rechner"]["unterspannung"] is False
+    _hwmon(tmp_path, 7, name="rpi_volt", alarm="1")
+    assert _diag(tmp_path)["rechner"]["unterspannung"] is True
+
+
+@pytest.mark.parametrize("alarm", [None, "", "2", "ja"])
+def test_rechner_ohne_lesbaren_alarm_fehlt_die_unterspannung(tmp_path, alarm):
+    _hwmon(tmp_path, alarm=alarm)
+    assert "unterspannung" not in _diag(tmp_path)["rechner"]
+
+
+def test_rechner_ohne_den_spannungssensor_fehlt_die_unterspannung(tmp_path):
+    _hwmon(tmp_path, name="cpu_thermal")
+    assert "unterspannung" not in _diag(tmp_path)["rechner"]
+    assert "unterspannung" not in _diag(tmp_path, hwmon_ordner=tmp_path / "gibt-es-nicht")["rechner"]
+
+
+def test_unterspannung_bleibt_im_merker_bis_zum_neustart_des_dienstes(tmp_path):
+    merker = hoststatus.Unterspannung()
+    _hwmon(tmp_path, alarm="0")
+    assert _diag(tmp_path, merker=merker)["rechner"]["unterspannung"] is False
+    _hwmon(tmp_path, alarm="1")
+    assert _diag(tmp_path, merker=merker)["rechner"]["unterspannung"] is True
+    _hwmon(tmp_path, alarm="0")
+    assert _diag(tmp_path, merker=merker)["rechner"]["unterspannung"] is True  # bleibt
+    _hwmon(tmp_path, alarm=None)
+    (tmp_path / "hwmon" / "hwmon3" / "in0_lcrit_alarm").unlink(missing_ok=True)
+    assert _diag(tmp_path, merker=merker)["rechner"]["unterspannung"] is True  # auch wenn die Datei verschwindet
+    assert _diag(tmp_path, merker=hoststatus.Unterspannung())["rechner"].get("unterspannung") is None  # neuer Dienst: frisch
+
+
+def test_ohne_merker_gilt_nur_der_wert_des_takts(tmp_path):
+    _hwmon(tmp_path, alarm="1")
+    assert _diag(tmp_path)["rechner"]["unterspannung"] is True
+    _hwmon(tmp_path, alarm="0")
+    assert _diag(tmp_path)["rechner"]["unterspannung"] is False
+
+
+def test_takt_reicht_denselben_merker_durch_alle_takte(tmp_path, monkeypatch):
+    gesehen = []
+    monkeypatch.setattr(hoststatus, "diag_geraet", lambda root, **kw: gesehen.append(kw["merker"]) or {})
+    monkeypatch.setattr(hoststatus, "collect", lambda **kw: {"netz": True})
+    merker = hoststatus.Unterspannung()
+    hoststatus.takt(tmp_path, None, merker)
+    hoststatus.takt(tmp_path, None, merker)
+    assert gesehen == [merker, merker]
 
 
 def test_diag_geraet_led_ist_das_soll_der_led(tmp_path):
@@ -251,7 +372,7 @@ def test_diag_geraet_nennt_nur_codes(tmp_path):
 
 
 def test_takt_schreibt_status_auch_wenn_diag_geraet_beliebig_wirft(tmp_path, monkeypatch):
-    def kaputt(root):
+    def kaputt(root, **kw):
         raise RuntimeError("geheim")
 
     monkeypatch.setattr(hoststatus, "diag_geraet", kaputt)
@@ -262,7 +383,7 @@ def test_takt_schreibt_status_auch_wenn_diag_geraet_beliebig_wirft(tmp_path, mon
 
 
 def test_takt_loggt_beim_diag_fehler_nur_den_typnamen(tmp_path, monkeypatch, caplog):
-    def kaputt(root):
+    def kaputt(root, **kw):
         raise RuntimeError("geheim")
 
     monkeypatch.setattr(hoststatus, "diag_geraet", kaputt)
@@ -273,7 +394,7 @@ def test_takt_loggt_beim_diag_fehler_nur_den_typnamen(tmp_path, monkeypatch, cap
 
 
 def test_takt_schreibt_beide_dateien(tmp_path, monkeypatch):
-    monkeypatch.setattr(hoststatus, "diag_geraet", lambda root: {"led": "x", "stick": "ok", "netzweg": "kabel"})
+    monkeypatch.setattr(hoststatus, "diag_geraet", lambda root, **kw: {"led": "x", "stick": "ok", "netzweg": "kabel"})
     monkeypatch.setattr(hoststatus, "collect", lambda **kw: {"netz": True})
     hoststatus.takt(tmp_path, None)
     assert json.loads((tmp_path / "host" / "diag-geraet.json").read_text())["stick"] == "ok"

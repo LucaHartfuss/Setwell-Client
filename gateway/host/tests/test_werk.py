@@ -201,6 +201,16 @@ def test_hardware_zaehlt_zeichen_nicht_byte(tmp_path, text, gueltig):
     assert (_lesen(tmp_path, roh) is not None) == gueltig
 
 
+@pytest.mark.parametrize("zahl", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+def test_nicht_endliche_zahl_scheitert_schon_beim_lesen_des_json(tmp_path, caplog, zahl):
+    """Auch ein Zahlenliteral, das als unendlich gelesen wuerde, ist kein JSON dieser Datei: abgelehnt als Ganzes,
+    nicht erst als falscher Feldtyp."""
+    roh = json.dumps(GUT).replace('"Raspberry Pi 5"', zahl).encode()
+    with caplog.at_level(logging.WARNING):
+        assert _lesen(tmp_path, roh) is None
+    assert "kein JSON-Objekt" in caplog.text and "Feld " not in caplog.text
+
+
 def test_genau_4_kib_sind_erlaubt_ein_byte_mehr_nicht(tmp_path):
     text = json.dumps(GUT)
     voll = (text + " " * (werk.MAX_BYTES - len(text))).encode()

@@ -112,6 +112,14 @@ def test_der_waechter_schreibt_nur_die_sperrdatei_und_nutzt_den_docker_socket():
     assert waechter["ProtectSystem"] == ["strict"] and waechter["NoNewPrivileges"] == ["yes"]
 
 
+def test_der_updater_darf_den_neustart_mit_tryboot_anfordern():
+    """`systemctl reboot --reboot-argument` schreibt /run/systemd/reboot-param aus dem Dienst heraus. Ohne das Recht
+    scheitert jeder Systemwechsel nach der Installation (Labor-Pi 5, 2026-12-22: Read-only file system)."""
+    updater = _eintraege("smartheat-updater.service")
+    assert updater["ProtectSystem"] == ["strict"]
+    assert set(updater["ReadWritePaths"]) == {"@ROOT@", "/run/docker.sock", "/run/systemd"}
+
+
 def test_der_updater_wartet_nur_auf_docker_netz_und_ablage():
     assert set(_eintraege("smartheat-updater.service")["After"]) == {"network-online.target", "docker.service",
                                                                       "smartheat-ablage.service"}

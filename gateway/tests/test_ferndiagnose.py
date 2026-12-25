@@ -65,6 +65,50 @@ def test_fremde_codes_werden_unbekannt(tmp_path, datei, feld, fremd):
     assert fern.diagnose() == {feld: "unbekannt"}
 
 
+def _stick_fern(tmp_path, jetzt: float) -> tuple[Ferndiagnose, Path]:
+    return Ferndiagnose(tmp_path, boot_id=lambda: BOOT, jetzt=lambda: jetzt), tmp_path
+
+
+def _mit_alter(host: Path, inhalt, alter_s: float, jetzt: float) -> None:
+    _schreiben(host, "diag-geraet.json", inhalt)
+    os.utime(host / "diag-geraet.json", (jetzt - alter_s, jetzt - alter_s))
+
+
+@pytest.mark.parametrize("stick", ["ok", "fehlt", "unbekannt"])
+def test_stick_gibt_den_frischen_code_der_geraetedatei(tmp_path, stick):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, {**GERAET, "stick": stick}, 30, 1_700_000_000.0)
+    assert fern.stick() == stick
+
+
+@pytest.mark.parametrize("alter_s", [0, ferndiagnose.STICK_MAX_ALTER_S])
+def test_stick_an_den_grenzen_des_alters_gilt_noch(tmp_path, alter_s):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, {**GERAET, "stick": "fehlt"}, alter_s, 1_700_000_000.0)
+    assert fern.stick() == "fehlt"
+
+
+@pytest.mark.parametrize("alter_s", [ferndiagnose.STICK_MAX_ALTER_S + 1, 3600, -600])
+def test_stick_nicht_frisch_gibt_keine_angabe(tmp_path, alter_s):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, {**GERAET, "stick": "fehlt"}, alter_s, 1_700_000_000.0)
+    assert fern.stick() is None
+
+
+@pytest.mark.parametrize("inhalt, erwartet", [
+    ("kein json", None), ("[1]", None), ({"led": "regelt"}, None),
+    ({"stick": "antwortet_nicht"}, "unbekannt"), ({"stick": 3}, "unbekannt")])
+def test_stick_unlesbar_ohne_feld_oder_fremd(tmp_path, inhalt, erwartet):
+    fern, host = _stick_fern(tmp_path, 1_700_000_000.0)
+    _mit_alter(host, inhalt, 5, 1_700_000_000.0)
+    assert fern.stick() == erwartet
+
+
+def test_stick_ohne_datei_gibt_keine_angabe(tmp_path):
+    fern, _ = _stick_fern(tmp_path, 1_700_000_000.0)
+    assert fern.stick() is None
+
+
 def test_zaehler_saettigen_und_unbrauchbare_zaehler_fehlen(tmp_path):
     fern, host = _lauf(tmp_path)
     _schreiben(host, "wlan/diag-wlan.json", {"wlan_versuche": 10 ** 9, "wlan_fehlschlaege": -1, "wlan_anstoesse": True,
@@ -168,6 +212,120 @@ def test_neustarts_im_rechner_gesaettigt_und_nur_gueltige(tmp_path):
         assert fern.rechner() is None
 
 
+MESSWERTE = {"platz_frei_mib": 12_345, "temperatur_c": 46, "unterspannung": False}
+GEMESSEN = {**MESSWERTE, "boot": BOOT}  # so schreibt der Host das Objekt: mit der boot_id seines Boots
+
+
+def test_messwerte_eines_fremden_boots_werden_nicht_uebernommen_die_neustarts_bleiben(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 4})
+    _schreiben(host, "diag-geraet.json", {"rechner": {**MESSWERTE, "boot": "anderer-boot"}})
+    assert fern.rechner() == {"neustarts": 4}
+    _schreiben(host, "diag-geraet.json", {"rechner": MESSWERTE})  # Kennung fehlt in der Datei
+    assert fern.rechner() == {"neustarts": 4}
+    _schreiben(host, "diag-geraet.json", {"rechner": {**MESSWERTE, "boot": 5}})  # Kennung ohne Sinn
+    assert fern.rechner() == {"neustarts": 4}
+    _schreiben(host, "diag-geraet.json", {"rechner": GEMESSEN})
+    assert Ferndiagnose(host, boot_id=lambda: None).rechner() == {"neustarts": 4}  # eigene Kennung unbekannt
+    assert Ferndiagnose(host, boot_id=lambda: "").rechner() == {"neustarts": 4}
+
+    def kaputt():
+        raise RuntimeError("geheim")
+    assert Ferndiagnose(host, boot_id=kaputt).rechner() == {"neustarts": 4}
+    assert fern.rechner() == {**MESSWERTE, "neustarts": 4}  # gleicher Boot
+
+
+def test_ohne_neustarts_und_fremder_boot_gibt_es_keine_angabe_und_die_kennung_geht_nie_hinaus(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {**MESSWERTE, "boot": "anderer-boot"}})
+    assert fern.rechner() is None
+    _schreiben(host, "diag-geraet.json", {"rechner": GEMESSEN})
+    assert "boot" not in fern.rechner()
+
+
+def test_rechner_uebernimmt_die_messwerte_des_hosts_neben_den_neustarts(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"start_grund": "strom", "neustarts": 4, "boot": BOOT})
+    _schreiben(host, "diag-geraet.json", {**GERAET, "rechner": GEMESSEN})
+    rechner = fern.rechner()
+    assert rechner == {**MESSWERTE, "neustarts": 4}
+    assert nachrichten.rechner(rechner) and _kompakt(rechner) <= RECHNER_MAX_BYTES
+    assert "leiter_stufe" not in rechner
+    assert fern.diagnose() == GERAET  # das Objekt `rechner` landet nicht in der Diagnose
+
+
+def test_rechner_ohne_diag_start_sendet_die_messwerte_trotzdem(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": GEMESSEN})
+    assert fern.rechner() == MESSWERTE
+
+
+def test_rechner_alte_geraetedatei_ohne_rechner_traegt_nur_neustarts(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 4})
+    _schreiben(host, "diag-geraet.json", GERAET)
+    assert fern.rechner() == {"neustarts": 4}
+    _schreiben(host, "diag-start.json", {"neustarts": "kaputt"})
+    assert fern.rechner() is None
+
+
+@pytest.mark.parametrize("feld", sorted(MESSWERTE))
+def test_rechner_jedes_feld_darf_einzeln_fehlen(tmp_path, feld):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {k: v for k, v in GEMESSEN.items() if k != feld}})
+    assert fern.rechner() == {k: v for k, v in MESSWERTE.items() if k != feld}
+
+
+@pytest.mark.parametrize("feld, schlecht", [
+    ("platz_frei_mib", -1), ("platz_frei_mib", True), ("platz_frei_mib", "5"), ("platz_frei_mib", 2.5), ("platz_frei_mib", None),
+    ("temperatur_c", True), ("temperatur_c", "46"), ("temperatur_c", 46.5), ("temperatur_c", None), ("temperatur_c", -41),
+    ("temperatur_c", 126), ("temperatur_c", 10 ** 12),
+    ("unterspannung", 0), ("unterspannung", 1), ("unterspannung", "false"), ("unterspannung", None), ("unterspannung", [])])
+def test_ein_kaputtes_feld_laesst_nur_sich_weg_die_anderen_bleiben(tmp_path, feld, schlecht):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 4})
+    _schreiben(host, "diag-geraet.json", {"rechner": {**GEMESSEN, feld: schlecht}})
+    erwartet = {k: v for k, v in {**MESSWERTE, "neustarts": 4}.items() if k != feld}
+    rechner = fern.rechner()
+    assert rechner == erwartet
+    assert nachrichten.rechner(rechner)  # das Gesamtobjekt geht durch den Vertrag
+
+
+@pytest.mark.parametrize("temperatur", [-40, 0, 125])
+def test_temperatur_grenzen_des_vertrags_gelten(tmp_path, temperatur):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {"boot": BOOT, "temperatur_c": temperatur}})
+    assert fern.rechner() == {"temperatur_c": temperatur}
+
+
+def test_zu_grosser_platz_saettigt_am_hoechstwert(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {"boot": BOOT, "platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX + 1}})
+    assert fern.rechner() == {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX}
+    _schreiben(host, "diag-geraet.json", {"rechner": {"boot": BOOT, "platz_frei_mib": 10 ** 15}})
+    assert fern.rechner() == {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX}
+
+
+@pytest.mark.parametrize("fremd", [[], "text", 5, None, {}, {"leiter_stufe": 1, "fremd": 3}])
+def test_ein_fremdes_rechner_objekt_liefert_keine_messwerte_und_nie_leiter_stufe(tmp_path, fremd):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": fremd})
+    assert fern.rechner() is None
+
+
+def test_fremde_felder_im_rechner_objekt_werden_nicht_weitergereicht(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-geraet.json", {"rechner": {**GEMESSEN, "leiter_stufe": 1, "ssid": "geheim"}})
+    assert fern.rechner() == MESSWERTE
+
+
+def test_rechner_kaputte_geraetedatei_traegt_weiter_die_neustarts(tmp_path):
+    fern, host = _lauf(tmp_path)
+    _schreiben(host, "diag-start.json", {"neustarts": 2})
+    _schreiben(host, "diag-geraet.json", "{kaputt")
+    assert fern.rechner() == {"neustarts": 2}
+
+
 def test_der_startbericht_kommt_nur_vom_eigenen_boot(tmp_path):
     fern, host = _lauf(tmp_path)
     _schreiben(host, "diag-start.json", {"start_grund": "update", "neustarts": 1, "boot": BOOT})
@@ -221,11 +379,14 @@ def test_die_groesse_je_baustein_bei_hoechstwerten_und_laengsten_echten_codes(tm
     laengste = {feld: max(codes, key=len) for feld, codes in wire.DIAGNOSE_CODES.items()}
     _schreiben(host, "wlan/diag-wlan.json", {**{feld: 10 ** 9 for feld in wire.DIAGNOSE_ZAEHLER_MAX},
                                               "wlan_grund": laengste["wlan_grund"], "hotspot_grund": laengste["hotspot_grund"]})
-    _schreiben(host, "diag-geraet.json", {feld: laengste[feld] for feld in ferndiagnose.CODES_GERAET})
+    _schreiben(host, "diag-geraet.json", {**{feld: laengste[feld] for feld in ferndiagnose.CODES_GERAET},
+                                          "rechner": {"boot": BOOT, "platz_frei_mib": 10 ** 12, "temperatur_c": -40, "unterspannung": False}})
     laengster_grund = max(wire.START_GRUENDE, key=len)
     _schreiben(host, "diag-start.json", {"start_grund": laengster_grund, "neustarts": 10 ** 9, "boot": BOOT})
     rechner, diagnose, bericht = fern.rechner(), fern.diagnose(), fern.startbericht()
-    assert rechner == {"neustarts": wire.RECHNER_NEUSTARTS_MAX} and _kompakt(rechner) <= RECHNER_MAX_BYTES
+    assert rechner == {"platz_frei_mib": wire.RECHNER_PLATZ_MIB_MAX, "temperatur_c": -40, "unterspannung": False,
+                       "neustarts": wire.RECHNER_NEUSTARTS_MAX}
+    assert nachrichten.rechner(rechner) and _kompakt(rechner) <= RECHNER_MAX_BYTES
     erwartet = {**wire.DIAGNOSE_ZAEHLER_MAX, **laengste}
     del erwartet["laufzeit_starts"]  # den Zaehler liefert erst die Laufzeit selbst
     assert diagnose == erwartet and _kompakt(diagnose) <= DIAGNOSE_MAX_BYTES

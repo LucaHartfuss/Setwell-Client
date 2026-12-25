@@ -1,4 +1,5 @@
 """Abo-inaktiv-Modus und Fristende (abo.py)."""
+import functools
 import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -13,9 +14,10 @@ from heizungsbruecke.ha_binding import HaPlantBinding
 from heizungsbruecke.ha_sinks import HaNotifySink
 from heizungsbruecke.version import ADDON_VERSION
 from smartheat_core.levers import LEVER_SETS
-from smartheat_core.pipeline import LeverPipeline, NurLesenBinding
+from smartheat_core.meldungen import Meldung
+from smartheat_core.pipeline import BUDGET_KEY, LIFETIME_KEY, UEBERSPRUNGEN_KEY, LeverPipeline, NurLesenBinding
 from smartheat_core.safety import LocalSafety
-from smartheat_runtime import abo, entitlement
+from smartheat_runtime import abo, app, entitlement
 from smartheat_runtime.backup_store import load_backup
 from smartheat_runtime.notifier import Notifier
 from smartheat_runtime.ports import MqttChannel
@@ -189,6 +191,43 @@ def test_finish_grace_keeps_flags_when_restore_write_fails(make_store, tmp_path)
     assert store.state.abo_finished is False
     rt.ha_api.send_notification.assert_not_called()
     rt.ha_api.create_persistent_notification.assert_not_called()
+
+
+def test_finish_grace_reports_a_locked_lever_critically_and_keeps_it_after_republish(make_store, tmp_path, monkeypatch):
+    """Ein beim Fristende nicht zurueckgestellter Hebel bleibt auf dem gelernten Wert: die Meldung ist offen (kritisch, mit
+    Ablage) und ueberlebt ein erneutes Anlegen der HA-Meldungen; danach schreibt nichts mehr."""
+    monkeypatch.setattr(LeverPipeline, "_ursprung_gesperrt", lambda self, lever: lever == "curve")
+    store = make_store(backup={
+        "restore_point": {"curve": 0.4, "room_setpoint": 3.0}, "originals": {"curve": 0.6, "room_setpoint": 1.0},
+        "emergency_boost_active": True, "boost_active": True,
+    })
+    rt = _runtime(tmp_path, store)
+    rt.override = LeverPipeline(
+        store, HaPlantBinding(rt.ha_api, rt.manifest, VAILLANT_MYPYLLANT), SAFETY,
+        notify=functools.partial(app._hint, rt.notifier))
+
+    assert abo.finish_grace(rt, always_restore=True, final_notice=True) is True
+
+    meldung = meldungs_text("meldung.abmeldung_wert_gelernt", werte="Heizkurve 0,6")
+    assert store.state.notify_states[UEBERSPRUNGEN_KEY] == "offen"
+    assert UEBERSPRUNGEN_KEY in store.state.notify_meldungen
+    rt.ha_api.create_persistent_notification.assert_any_call("SmartHeat", meldung, "smartheat_" + UEBERSPRUNGEN_KEY)
+    rt.ha_api.create_persistent_notification.reset_mock()
+    rt.notifier.republish_persistent()
+    rt.ha_api.create_persistent_notification.assert_any_call("SmartHeat", meldung, "smartheat_" + UEBERSPRUNGEN_KEY)
+
+
+@pytest.mark.parametrize("key, kritisch", [
+    (UEBERSPRUNGEN_KEY, True),  # nicht zurueckgestellter Hebel: offene Meldung mit Ablage
+    (BUDGET_KEY, False), (LIFETIME_KEY, False),  # Tageslimit und Lebensdauerzaehler bleiben nicht kritisch
+])
+def test_the_pipeline_hint_is_critical_only_for_a_lever_that_was_not_restored(key, kritisch):
+    notifier = MagicMock(spec=Notifier)
+    meldung = MagicMock(spec=Meldung)
+
+    app._hint(notifier, key, "offen", meldung)
+
+    notifier.notify.assert_called_once_with(key, "offen", meldung, critical=kritisch)
 
 
 def test_finish_grace_without_forced_restore_and_without_flags_writes_nothing(make_store, tmp_path, caplog):

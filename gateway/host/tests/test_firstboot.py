@@ -793,7 +793,7 @@ def test_up_wartet_auf_die_sperre_eines_anderen_prozesses(root):
         faden = threading.Thread(target=lambda: (anderer.up("0.3.0"), fertig.set()), daemon=True)
         faden.start()
         assert not fertig.wait(0.4) and aufrufe == []  # blockiert, ruft docker nicht auf
-    assert fertig.wait(5) and aufrufe == [["up", "-d", "--remove-orphans"]]
+    assert fertig.wait(5) and aufrufe == [["rm", "-f"], ["up", "-d", "--remove-orphans"]]
     faden.join(5)
 
 
@@ -802,7 +802,8 @@ def test_up_ohne_dienstliste_startet_alle_dienste_und_mit_liste_nur_diese(root):
     runner = _runner(root, aufrufe)
     runner.up("0.3.0")
     runner.up("0.3.0", ("init", "zigbee2mqtt"))
-    assert aufrufe == [["up", "-d", "--remove-orphans"], ["up", "-d", "--remove-orphans", "init", "zigbee2mqtt"]]
+    assert aufrufe == [["rm", "-f"], ["up", "-d", "--remove-orphans"],
+                       ["rm", "-f", "init", "zigbee2mqtt"], ["up", "-d", "--remove-orphans", "init", "zigbee2mqtt"]]
 
 
 def test_up_unter_der_eigenen_sperre_wartet_nicht_auf_sich_selbst(root):
@@ -812,9 +813,9 @@ def test_up_unter_der_eigenen_sperre_wartet_nicht_auf_sich_selbst(root):
         runner.up("0.3.0")
         with runner.sperre():
             runner.up("0.3.0")
-    assert len(aufrufe) == 2
+    assert len(aufrufe) == 4  # je `up`: rm und up
     runner.up("0.3.0")  # und danach ist die Sperre wieder frei
-    assert len(aufrufe) == 3
+    assert len(aufrufe) == 6
 
 
 def test_die_sperre_ist_nach_einer_ausnahme_frei(root):
@@ -823,7 +824,7 @@ def test_die_sperre_ist_nach_einer_ausnahme_frei(root):
     with pytest.raises(RuntimeError), runner.sperre():
         raise RuntimeError("boom")
     anderer.up("0.3.0")  # haengt nicht
-    assert len(aufrufe) == 1
+    assert len(aufrufe) == 2
 
 
 def test_die_sperrdatei_liegt_in_updater_mit_modus_0600_und_ein_symlink_wird_nicht_befolgt(root, tmp_path):
@@ -857,7 +858,7 @@ def test_der_erststart_wartet_auf_die_sperre_und_sieht_dann_einen_neuen_auftrag(
             root / "updater" / "state.json")
         updater_seite.up("0.3.1")
     faden.join(5)
-    assert ergebnis == [0] and len(aufrufe) == 1 and aufrufe[0][0] == "up"  # nur das `up` des Updaters
+    assert ergebnis == [0] and [a[0] for a in aufrufe] == ["rm", "up"]  # nur das `up` des Updaters
     assert "0.3.0" not in str(aufrufe)
 
 

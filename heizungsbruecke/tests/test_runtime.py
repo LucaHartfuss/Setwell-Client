@@ -2637,6 +2637,30 @@ def test_sign_off_failed_restore_after_a_restart_renews_the_notification_without
     assert "smartheat_wiederherstellung" not in env.ha.dismissed
 
 
+def test_sign_off_keeps_the_note_about_a_locked_lever_after_clearing_the_notifications(env, monkeypatch):
+    """Ein gesperrter Hebel bleibt beim Abmelden auf dem gelernten Wert; der Hinweis ueberlebt das Leeren der Meldungen."""
+    monkeypatch.setattr(LeverPipeline, "_ursprung_gesperrt", lambda self, lever: lever == "heat_limit")
+    _quiet_backup(env, boost_active=True, originals={"heat_limit": 17.0},
+                  restore_point={"curve": 0.9, "room_setpoint": 22.0, "heat_limit": 18.0})
+
+    _start_bridge(env, abgemeldet=True, ursprungswerte={"heat_limit": 16.0})
+
+    message = meldungs_text("meldung.abmeldung_wert_gelernt", werte="Heizgrenze 16")
+    assert ("smartheat_hebel_nicht_zurueckgestellt", message) in env.ha.persistent
+    assert "smartheat_hebel_nicht_zurueckgestellt" not in env.ha.dismissed
+    assert _backup(env)["notify_states"]["hebel_nicht_zurueckgestellt"] == "offen"
+
+
+def test_sign_off_without_a_locked_lever_leaves_no_note_about_levers(env):
+    _quiet_backup(env, boost_active=True, originals={"heat_limit": 17.0},
+                  restore_point={"curve": 0.9, "room_setpoint": 22.0, "heat_limit": 18.0})
+
+    _start_bridge(env, abgemeldet=True, ursprungswerte={"heat_limit": 16.0})
+
+    assert not [key for key, _ in env.ha.persistent if key == "smartheat_hebel_nicht_zurueckgestellt"]
+    assert "hebel_nicht_zurueckgestellt" not in _backup(env).get("notify_states", {})
+
+
 def test_sign_off_retry_success_reports_ok_and_dismisses_the_notification(env):
     _quiet_backup(env, boost_active=True)
     env.ha.write_error = RuntimeError("Cloud weg")

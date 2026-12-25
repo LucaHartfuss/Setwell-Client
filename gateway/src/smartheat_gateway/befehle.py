@@ -16,6 +16,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -60,6 +61,7 @@ class Kontext:
     runtime_status: Callable[[], dict | None]
     neustart: Callable[[], None]
     diagnostics: Callable[[], dict] = dict
+    stick: Callable[[], str | None] = lambda: None  # frischer Stick-Code des Hosts (ok|fehlt|unbekannt) oder None
     clock: Callable[[], float] = time.monotonic
     wall: Callable[[], float] = fachliche_epoche
     hintergrund: Hintergrund = field(default_factory=Hintergrund)
@@ -156,9 +158,16 @@ def _im_hintergrund(ctx: Kontext, kind: str, call: Callable[[], Done | Failed],
 
 
 def _zigbee_not_ready(ctx: Kontext) -> Failed | None:
-    if ctx.mirror.online is not True:
-        return Failed("zigbee_nicht_bereit")
-    return None
+    """Die Bridge ist nicht online: `funk_stick_fehlt`, wenn der Host den Stick frisch als fehlend meldet, sonst
+    `zigbee_nicht_bereit`. Eine Bridge, die online ist, gilt immer als bereit."""
+    if ctx.mirror.online is True:
+        return None
+    try:
+        stick = ctx.stick()
+    except Exception as error:
+        logger.warning("Stick-Diagnose nicht lesbar (%s)", type(error).__name__)
+        stick = None
+    return Failed("funk_stick_fehlt" if stick == "fehlt" else "zigbee_nicht_bereit")
 
 
 @_handler("zigbee_permit_join")
@@ -226,9 +235,12 @@ def _sendbar(wert) -> bool:
 
 
 def _batterie(daten: dict):
-    """Batteriestand wie gemeldet (Prozent oder Warnflagge); ein nicht sendbarer Wert ist wie keine Angabe None."""
+    """Batteriestand wie gemeldet (Prozent oder Warnflagge), eine Kommazahl abgerundet, weil der Server nur ganze Prozent
+    annimmt; ein nicht sendbarer Wert ist wie keine Angabe None."""
     wert = daten.get("battery", daten.get("battery_low"))
-    return wert if _sendbar(wert) else None
+    if not _sendbar(wert):
+        return None
+    return math.floor(wert) if isinstance(wert, float) else wert
 
 
 def _zigbee_geraet(eintrag: dict) -> dict:

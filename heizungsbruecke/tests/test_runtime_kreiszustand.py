@@ -49,6 +49,7 @@ from test_runtime_testphase import (
 )
 
 from smartheat_core import wallclock
+from smartheat_core.pipeline import LeverPipeline
 from smartheat_runtime import abo, app, entitlement, kreiszustand
 from smartheat_runtime.backup_store import save_backup
 from smartheat_runtime.runtime import (
@@ -215,6 +216,22 @@ def test_eine_gescheiterte_rueckstellung_wird_genau_einmal_kritisch_gemeldet_und
     _check(env, bridge)
     assert env.ha.pushes.count(RESTORE_FAILED) == 1 and env.ha.pushes.count(RESTORE_OK) == 1
     assert "wiederherstellung" not in bridge.store.state.notify_states
+
+
+def test_ein_beim_eintritt_nicht_zurueckgestellter_hebel_wird_kritisch_gemeldet_und_bleibt_offen(env, monkeypatch):
+    bridge = _lauf_mit_serverwerten(env)
+    monkeypatch.setattr(LeverPipeline, "_ursprung_gesperrt", lambda self, lever: lever == "curve")
+
+    _zustand(env, AUSSER)
+    _check(env, bridge)
+
+    assert bridge.store.state.notify_states["hebel_nicht_zurueckgestellt"] == "offen"
+    assert bridge.store.state.notify_meldungen["hebel_nicht_zurueckgestellt"]["code"] == "meldung.abmeldung_wert_gelernt"
+    angelegt = [key for key, _ in env.ha.persistent if key == "smartheat_hebel_nicht_zurueckgestellt"]
+    assert angelegt
+    env.ha.persistent.clear()
+    bridge.notifier.republish_persistent()
+    assert [key for key, _ in env.ha.persistent if key == "smartheat_hebel_nicht_zurueckgestellt"]
 
 
 def test_eine_gelungene_rueckstellung_meldet_nichts(env):

@@ -3,8 +3,8 @@
 Gemeint sind die Woerter `NaN`, `Infinity` und `-Infinity` und Zahlenliterale, die als unendlich gelesen wuerden
 (`1e400`, `-1e999`). `json.loads` liest beides als Gleitkommazahl, `json.dumps` schreibt die Woerter. Das Geraet liest jede
 Nachricht des Servers auf den `down/*`-Topics (MQTT) mit `loads_strikt` und verwirft sie ganz, wenn eine solche Zahl an
-irgendeiner Stelle steht; es schreibt mit `dumps_strikt`. Die HTTP-Antwort des Bootstraps liest dieses Modul nicht
-(`bootstrap.py` liest `response.json()`). Name und Fehlertyp (`ValueError`) entsprechen der Server-Seite
+irgendeiner Stelle steht; es schreibt mit `dumps_strikt`. Auch die HTTP-Antwort des Bootstraps liest `bootstrap.py`
+mit `loads_strikt`; eine solche Zahl macht sie zur ungueltigen Antwort. Name und Fehlertyp (`ValueError`) entsprechen der Server-Seite
 (`gemeinsam/json_strikt.py`). Eine riesige Ganzzahl ist weiter eine gueltige Ganzzahl und bleibt unveraendert; die
 Pruefung der Werte ist Sache der Leser."""
 import json

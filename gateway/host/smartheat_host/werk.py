@@ -13,6 +13,7 @@ import binascii
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -162,7 +163,7 @@ def lesen(pfad: Path = WERK_PFAD) -> dict | None:
     if roh is None:
         return None
     try:
-        daten = json.loads(roh.decode(), object_pairs_hook=_objekt, parse_constant=_ablehnen)
+        daten = json.loads(roh.decode(), object_pairs_hook=_objekt, parse_constant=_ablehnen, parse_float=_gleitkomma)
     except (UnicodeDecodeError, ValueError):
         logger.warning("%s ungueltig: kein JSON-Objekt (oder ein Schluessel doppelt)", pfad.name)
         return None
@@ -178,6 +179,14 @@ def lesen(pfad: Path = WERK_PFAD) -> dict | None:
 
 def _ablehnen(name: str):
     raise ValueError(name)
+
+
+def _gleitkomma(text: str) -> float:
+    """Ein Zahlenliteral wie `1e999` wird als unendlich gelesen: wie `NaN` kein JSON dieser Datei."""
+    zahl = float(text)
+    if not math.isfinite(zahl):
+        raise ValueError("nicht endliche Zahl")
+    return zahl
 
 
 def _kopie_loeschen(ziel: Path) -> bool:

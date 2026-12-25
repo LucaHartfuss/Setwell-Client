@@ -44,6 +44,23 @@ def test_das_alter_des_hoststatus_wird_gegen_die_echte_zeit_gelesen(tmp_path, cl
     assert host.uhr_synchron() is True
 
 
+def test_der_stick_der_host_diagnose_erreicht_die_zigbee_befehle_nach_echter_zeit(tmp_path, clock):
+    from smartheat_device.commands import CommandRegister
+    from smartheat_gateway import befehle
+
+    host, host_dir = _host(tmp_path, clock, wall=lambda: ECHT + VERSATZ, echt=lambda: ECHT)
+    pfad = host_dir / "diag-geraet.json"
+    dateien.schreiben_json(pfad, {"led": "regelt", "stick": "fehlt", "netzweg": "kabel"}, modus=dateien.LESBAR)
+    os.utime(pfad, (ECHT - 10, ECHT - 10))  # frisch nach der echten Zeit des Hosts, uralt nach der Uhr dieses Rechners
+    gesendet: list[dict] = []
+    register = CommandRegister(tmp_path / "reg", lambda body: gesendet.append(body) or True, clock=clock,
+                               uebersetzen=befehle.fehler_uebersetzen)
+    host.befehle_eintragen(register)
+    register.empfangen({"schema": 2, "command_id": "c1", "kind": "zigbee_devices", "payload": {},
+                        "expires_at": "2099-01-01T00:00:00+00:00"})
+    assert gesendet[-1]["error"] == {"grund": "funk_stick_fehlt"}
+
+
 def test_ein_hoststatus_auf_fachlicher_zeit_gilt_als_veraltet(tmp_path, clock):
     host, host_dir = _host(tmp_path, clock, wall=lambda: ECHT + VERSATZ, echt=lambda: ECHT)
     _hoststatus(host_dir, ECHT + VERSATZ)

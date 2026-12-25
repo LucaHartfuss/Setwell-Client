@@ -19,7 +19,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=@ROOT@ /run/docker.sock
+# /run/systemd: systemctl legt dort das Reboot-Argument ab (Neustart mit tryboot in den neuen Slot)
+ReadWritePaths=@ROOT@ /run/docker.sock /run/systemd
 
 [Install]
 WantedBy=multi-user.target

@@ -21,7 +21,7 @@ from smartheat_core import dateien
 from smartheat_core.zeitquelle import echte_epoche
 from smartheat_device import anker, commands, fehler, nachrichten, wire
 from smartheat_device import identity as identity_module
-from smartheat_device.json_strikt import dumps_strikt
+from smartheat_device.json_strikt import dumps_strikt, loads_strikt
 from smartheat_device.tls import ALPN_443, IOT_PORTS
 
 logger = logging.getLogger(__name__)
@@ -166,7 +166,7 @@ class BootstrapClient:
         if response.status_code >= 300:
             raise Unavailable(f"{route}: HTTP {response.status_code}")
         try:
-            antwort = response.json()
+            antwort = loads_strikt(response.content)
         except ValueError:
             raise Unavailable(f"{route}: keine gueltige Antwort") from None
         # Vor jeder Auswertung: nur eine Antwort des Servers fuer genau diese Anfrage darf Zustand und Broker setzen

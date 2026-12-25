@@ -166,6 +166,13 @@ class HaHost:
     def ursprungswerte_server(self) -> dict:
         return self._geraet.ursprungswerte_server(self._konfiguration, self._leer_abmelden, self.kreis)
 
+    def ursprung_offen(self) -> bool:
+        """Im HA-Add-on gibt es keine Schreibsperre, also keinen Uebergang: nie offen."""
+        return False
+
+    def ursprung_erledigt(self) -> None:
+        """Nichts zu tun (siehe `ursprung_offen`)."""
+
     def lesebetrieb_moeglich(self, binding: object) -> bool:
         """Im HA-Add-on gibt es keine Schreibsperre: nach dem Ende des Abos bleibt es beim Ruhezustand."""
         return False
