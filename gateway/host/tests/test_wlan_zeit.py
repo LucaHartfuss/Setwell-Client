@@ -19,7 +19,7 @@ class Lauf:
     def __init__(self, **eingaben):
         self.zustand = wlan.Zustand(laufzeit_seit=0.0)  # die Laufzeit lebt seit dem Start, auch wenn der erste Takt spaeter kommt
         self.eingaben = {"kabel": False, "wlan": False, "profil": False, "uebernommen": False, "probestart": False,
-                         "kollision": False, "laufzeit": True}
+                         "kollision": False, "laufzeit": True, "client": False}
         self.eingaben.update(eingaben)
         self.entscheidung = None
 
@@ -28,7 +28,7 @@ class Lauf:
         e = self.eingaben
         eingabe = wlan.Eingabe(sekunden=t, kabel_adresse=e["kabel"], wlan_adresse=e["wlan"], profil_gespeichert=e["profil"],
                                uebernommen=e["uebernommen"], probestart=e["probestart"], netz_kollision=e["kollision"],
-                               laufzeit_lebt=e["laufzeit"], versuch=versuch)
+                               laufzeit_lebt=e["laufzeit"], versuch=versuch, hotspot_client=e["client"])
         self.zustand, self.entscheidung = wlan.schritt(self.zustand, eingabe)
         return self.entscheidung
 
@@ -474,6 +474,116 @@ def test_eine_datei_aelter_als_5_min_gilt_als_uebernommen(tmp_path):
     assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is True
     os.utime(pfad, (jetzt - 299, jetzt - 299))
     assert wlan.uebernommen_lesen(pfad, lambda: jetzt) is False
+
+
+# --- Hotspot-Fenster mit angemeldetem Geraet -------------------------------------------------------------------------
+
+NACHLAUF = 30 * MIN
+
+
+def test_der_nachlauf_betraegt_30_min():
+    assert wlan.HOTSPOT_NACHLAUF_S == 30 * MIN
+    assert "hotspot_client" in {f.name for f in dataclasses.fields(wlan.Eingabe)}
+
+
+def test_angemeldetes_geraet_haelt_das_fenster_ueber_das_regulaere_ende_offen():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [(599, C), (600, H), (700, H)])
+    lauf.eingaben["client"] = True
+    pruefe_folge(lauf, [(1000, H), (1199, H), (1200, H), (1201, H), (1300, H)])
+
+
+def test_ohne_angemeldetes_geraet_endet_das_fenster_nach_der_uhr():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [(600, H), (1199, H), (1200, C), (1300, C)])
+
+
+def test_der_deckel_von_30_min_greift_trotz_angemeldetem_geraet():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1199, H), (1200, H)])
+    # die regulaeren Fenster ab 1500 und 2400 verlaengern den Deckel nicht: er zaehlt ab dem ersten regulaeren Ende
+    pruefe_folge(lauf, [(1500, H), (2100, H), (2399, H), (1200 + NACHLAUF - 1, H)])
+    assert lauf.funk(1200 + NACHLAUF) != H
+    assert lauf.funk(1200 + NACHLAUF + 1) != H  # das Geraet ist noch da: kein neuer Nachlauf
+
+
+def test_nach_dem_deckel_oeffnet_das_naechste_regulaere_fenster_wieder_und_zaehlt_neu():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1200, H), (3000, C), (3100, C), (3300, H), (3900, H), (3900 + NACHLAUF - 1, H)])
+    assert lauf.funk(3900 + NACHLAUF) != H
+
+
+def test_verlaesst_das_geraet_das_fenster_nach_dem_regulaeren_ende_schliesst_es():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1200, H), (1300, H)])
+    assert lauf.funk(1302, client=False) != H
+
+
+def test_ein_geraet_nach_dem_regulaeren_ende_oeffnet_das_geschlossene_fenster_nicht():
+    lauf = Lauf(profil=True)
+    pruefe_folge(lauf, [(600, H), (1200, C)])
+    assert lauf.funk(1210, client=True) != H
+
+
+def test_ein_geraet_im_wartefenster_oeffnet_nichts():
+    assert Lauf(profil=True, client=True).funk(100) != H
+
+
+def test_ohne_gespeichertes_wlan_ist_das_dauerfenster_unveraendert_offen():
+    lauf = Lauf(profil=False, client=True)
+    pruefe_folge(lauf, [(119, wlan.FUNK_NICHTS), (120, H), (5000, H)])
+
+
+@pytest.mark.parametrize("hart", ["kabel", "probestart", "kollision"])
+def test_kabel_probestart_und_kollision_schliessen_trotz_angemeldetem_geraet(hart):
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1200, H)])
+    assert lauf.funk(1300, **{hart: True}) != H
+
+
+def test_nach_uebernahme_haelt_ein_geraet_das_fenster_ueber_minute_30_hoechstens_30_min():
+    lauf = Lauf(uebernommen=True, client=True)
+    pruefe_folge(lauf, [(0, wlan.FUNK_NICHTS), (120, H), (1799, H), (1800, H), (3000, H), (1800 + NACHLAUF - 1, H)])
+    assert lauf.funk(1800 + NACHLAUF) != H
+    assert lauf.funk(1800 + NACHLAUF + 5) != H
+
+
+def test_nach_uebernahme_ohne_geraet_endet_das_fenster_bei_minute_30():
+    lauf = Lauf(uebernommen=True)
+    pruefe_folge(lauf, [(120, H), (1799, H), (1800, wlan.FUNK_NICHTS)])
+
+
+def test_nach_uebernahme_ein_netz_im_nachlauf_schliesst_trotz_geraet():
+    lauf = Lauf(uebernommen=True, client=True)
+    pruefe_folge(lauf, [(120, H), (1800, H)])
+    assert lauf.funk(2000, kabel=True) != H
+
+
+def test_nach_uebernahme_ein_netz_vor_minute_30_verhindert_den_nachlauf():
+    lauf = Lauf(uebernommen=True, client=True)
+    lauf.schritt(10, wlan=True)
+    lauf.schritt(100, wlan=False)
+    for t in (700, 1800, 1801):
+        assert lauf.funk(t) != H, f"t={t}"
+
+
+def test_ohne_lebende_laufzeit_haelt_ein_angemeldetes_geraet_den_hotspot_nicht_offen():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1199, H), (1200, H)])
+    assert lauf.funk(1300, laufzeit=False) != H
+    # nach uebernahme gilt dasselbe im Nachlauf nach Minute 30
+    lauf = Lauf(uebernommen=True, client=True)
+    pruefe_folge(lauf, [(120, H), (1800, H)])
+    assert lauf.funk(1900, laufzeit=False) != H
+
+
+def test_der_nachlauf_meldet_den_grund_des_fensters():
+    lauf = Lauf(profil=True, client=True)
+    pruefe_folge(lauf, [(600, H), (1300, H)])
+    assert lauf.entscheidung.hotspot_grund == wlan.VERSUCH_NETZ_FEHLT
+    lauf = Lauf(uebernommen=True, client=True)
+    pruefe_folge(lauf, [(120, H), (1900, H)])
+    assert lauf.entscheidung.hotspot_grund == "kein_profil"
 
 
 def test_die_logik_ruft_keine_uhr_auf():

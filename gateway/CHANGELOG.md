@@ -1,5 +1,12 @@
 # Changelog SmartHeat-Gateway
 
+## 1.2.1
+
+- WLAN-Einrichtung: Solange ein Gerät am offenen Hotspot angemeldet ist, bleibt das Fenster über sein reguläres Ende hinaus
+  offen, höchstens 30 Minuten (Zyklusfenster, Fenster nach einem Fehlschlag und die ersten 30 Minuten nach der Übernahme).
+  Ein geschlossener Hotspot öffnet deswegen nie; Kabel, Probestart und Netzkollision schließen wie bisher. Lässt sich die
+  Anmeldung nicht abfragen, endet das Fenster nach der Uhr.
+
 ## 1.2.0
 
 - Die Ferndiagnose meldet neben den Neustarts den freien Platz (MiB), die Temperatur (°C) und eine Unterspannung seit dem
