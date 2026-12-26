@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 
+from smartheat_core.ausfallmelder import Ausfallmelder
 from smartheat_core.binding import BindingDescription
 from smartheat_core.zahlen import ist_endliche_zahl
 from smartheat_gateway.drivers.base import CACHE_MAX_POLLS, KIND_LOCAL, DriverError, erkennung_daten
@@ -100,6 +101,7 @@ class WeishauptModbusDriver:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._geprueft_adresse: str | None = None  # Adresse der gelungenen Pruefung; None: Pruefung steht aus
+        self._fehlend = Ausfallmelder()  # Rollen, deren Register ohne brauchbaren Wert antwortet
         self._optional_gemeldet: set[str] = set()  # Rollen optionaler Register, die diese Sitzung schon gemeldet sind
         self._ausfaelle = 0  # Fehlschlaege in Folge
         self._naechster_versuch: float | None = None  # frueheste Uhrzeit der naechsten Verbindung nach einem Ausfall
@@ -216,15 +218,21 @@ class WeishauptModbusDriver:
                     raise DriverError("anlage_nicht_erreichbar") from None
                 wert = _roh_zu_wert(eintrag, roh)
                 if wert is None:
-                    logger.warning("weishaupt_modbus: Sonderwert fuer %s (kein Fuehler), kein Signal", eintrag.rolle)
+                    self._ohne_wert(eintrag.rolle, "Sonderwert (kein Fuehler)")
                 elif eintrag.untergrenze <= wert <= eintrag.obergrenze:  # type: ignore[operator]
                     stand[eintrag.rolle] = wert
+                    if self._fehlend.da(eintrag.rolle, self._clock()):
+                        logger.info("weishaupt_modbus: %s liefert wieder einen Wert", eintrag.rolle)
                 else:
-                    logger.warning("weishaupt_modbus: Wert fuer %s ausserhalb der Plausibilitaet, kein Signal",
-                                   eintrag.rolle)
+                    self._ohne_wert(eintrag.rolle, "Wert ausserhalb der Plausibilitaet")
             self._ausfaelle, self._naechster_versuch = 0, None  # gelungen: die Drosselung beginnt beim naechsten Ausfall neu
             self._letzter_stand = dict(stand)
         return stand
+
+    def _ohne_wert(self, rolle: str, grund: str) -> None:
+        """Die Waermepumpe antwortet, aber ohne brauchbaren Wert: WARNING beim Ausfall und einmal am Tag, sonst DEBUG."""
+        stufe = logging.WARNING if self._fehlend.fehlt(rolle, self._clock()) else logging.DEBUG
+        logger.log(stufe, "weishaupt_modbus: %s fuer %s, kein Signal", grund, rolle)
 
     def poll_once(self) -> None:
         started = self._clock()

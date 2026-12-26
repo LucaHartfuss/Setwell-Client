@@ -4,8 +4,8 @@
 
 - Weishaupt, nur lesend: Fehlt der Vorlauf oder der Rücklauf beim Start des Gateways, erscheint er, sobald die Wärmepumpe ihn
   wieder liefert; bisher blieb er bis zum nächsten Neustart leer.
-- Protokoll: Ein Messwert, der dauerhaft fehlt, erzeugt eine Warnung beim Ausfall und danach höchstens eine am Tag statt einer
-  je Takt; kommt er wieder, steht das einmal im Protokoll.
+- Protokoll: Ein Messwert, der fehlt oder ständig wechselt, erzeugt je Messwert und Heizkreis eine Warnung beim Ausfall und danach
+  höchstens eine am Tag statt einer je Takt; ist er eine Stunde am Stück wieder da, steht das einmal im Protokoll.
 
 ## 1.2.0
 

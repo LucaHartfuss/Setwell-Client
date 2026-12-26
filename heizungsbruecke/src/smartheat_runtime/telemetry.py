@@ -9,6 +9,7 @@ from typing import Any
 
 from smartheat_core import energy as energy_core
 from smartheat_core import wallclock
+from smartheat_core.ausfallmelder import Ausfallmelder
 from smartheat_core.binding import ENERGY_TOTAL
 from smartheat_core.bindungsparameter import ENERGIE_KANAELE
 from smartheat_core.logtext import lesbar
@@ -43,9 +44,8 @@ KPI_ENERGY_ROLES = tuple(f"energy_{kanal}" for kanal in ENERGIE_KANAELE)
 
 #: Kanal -> zuletzt gemeldete fremde Einheit: eine Warnung je Wechsel, nicht je Tick.
 _EINHEIT_GEWARNT: dict[str, str] = {}
-#: (Kreis, Rolle) -> Zeitpunkt der letzten Warnung: ein fehlendes Feld warnt beim Ausfall und danach einmal am Tag.
-_FELD_GEWARNT: dict[tuple[int, str], float] = {}
-_ERINNERUNG_S = 86400.0
+#: Nicht lesbare Felder je (Kreis, Rolle).
+_FELD_GEWARNT = Ausfallmelder()
 #: Pflichtfelder, deren Ausfall seit der letzten gesendeten Telemetrie schon gewarnt ist: eine WARNING je Ausfall,
 #: weitere Takte nur DEBUG, eine INFO-Zeile bei der Wiederaufnahme.
 _AUSFALL_GEWARNT: set[str] = set()
@@ -72,17 +72,14 @@ def _warne_einmal(schluessel: str, error: Exception) -> None:
 
 
 def _feld_fehlt(kreis: int, role: str, art: str, error: Exception) -> None:
-    """Ein nicht lesbares Feld: WARNING beim Ausfall und einmal am Tag (das Log rotiert), sonst DEBUG."""
-    jetzt, zuletzt = _uhr(), _FELD_GEWARNT.get((kreis, role))
-    faellig = zuletzt is None or jetzt - zuletzt >= _ERINNERUNG_S
-    if faellig:
-        _FELD_GEWARNT[(kreis, role)] = jetzt
-    logger.log(logging.WARNING if faellig else logging.DEBUG, "%s '%s' nicht lesbar, Feld wird weggelassen: %s", art, role,
+    """Ein nicht lesbares Feld: WARNING, wenn der `Ausfallmelder` sie fuer faellig haelt, sonst DEBUG."""
+    stufe = logging.WARNING if _FELD_GEWARNT.fehlt((kreis, role), _uhr()) else logging.DEBUG
+    logger.log(stufe, "%s '%s' nicht lesbar, Feld wird weggelassen: %s", art, role,
                lesbar(str(error)))
 
 
 def _feld_da(kreis: int, role: str) -> None:
-    if _FELD_GEWARNT.pop((kreis, role), None) is not None:
+    if _FELD_GEWARNT.da((kreis, role), _uhr()):
         logger.info("Telemetrie-Feld '%s' ist wieder lesbar", role)
 
 
@@ -174,7 +171,7 @@ def publish_telemetry(
     mqtt_client.publish_telemetry(payload)
 
 
-def read_regulation_fields(manifest, signals, room_target: float | None, *, kreis: int = 1) -> dict:
+def read_regulation_fields(manifest, signals, room_target: float | None, *, kreis: int) -> dict:
     """Aussentemperatur und Vorlauf-Soll lesen (nur gemappte, nur endliche Werte) plus das
     stabile Raum-Soll und `raeume`, den Ist-Wert je Raum (Referenz- und Kontrollraeume) nach Raumnummer. Ein nicht
     lesbarer oder unplausibler Wert fehlt, er wird nie als 0 gesendet; `raeume` steht immer da, im Zweifel leer."""
@@ -190,9 +187,11 @@ def read_regulation_fields(manifest, signals, room_target: float | None, *, krei
         except Exception as exc:
             _feld_fehlt(kreis, role, "Regel-Telemetrie", exc)
             continue
-        _feld_da(kreis, role)
         if ist_endliche_zahl(value):
+            _feld_da(kreis, role)
             fields[role] = value
+        else:
+            _feld_fehlt(kreis, role, "Regel-Telemetrie", ValueError("keine endliche Zahl"))
     return fields
 
 
@@ -219,7 +218,7 @@ def read_raeume(manifest, signals) -> list[dict]:
 
 def read_kpi_fields(
     manifest, signals, normalize_energy: Callable[[dict, dict], dict] | None = None,
-    einheiten: Mapping[str, str] | None = None, *, kreis: int = 1,
+    einheiten: Mapping[str, str] | None = None, *, kreis: int,
 ) -> dict:
     """Jeder Sensor fuer sich: ein nicht lesbarer oder nicht endlicher Wert wird weggelassen
     (WARNING beim Ausfall und einmal am Tag, `_feld_fehlt`) und blockiert weder die Kern-Telemetrie noch die anderen Sensoren. `energy`

@@ -209,7 +209,7 @@ def test_electrical_total_is_read_as_energy_channel():
     ha_api.get_state.return_value = 12.5
     ha_api.get_unit.return_value = "kWh"
 
-    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={"electrical_total": "kWh"})
+    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={"electrical_total": "kWh"}, kreis=1)
 
     assert fields["energy"] == {"electrical_total": 12.5}
 
@@ -476,7 +476,7 @@ def test_read_regulation_fields_liest_aussentemperatur_und_vorlaufsoll_aus_den_s
     manifest = ChannelManifest(refs={"outdoor_temp": "sensor.o", "flow_setpoint": "sensor.vl", "room_target": "x.y"})
     signals = MagicMock(spec=SignalSource)
     signals.get_state.side_effect = {"sensor.o": 3.5, "sensor.vl": 41.0, "x.y": 99.0}.__getitem__
-    assert telemetry.read_regulation_fields(manifest, signals, 20.5) == {
+    assert telemetry.read_regulation_fields(manifest, signals, 20.5, kreis=1) == {
         "room_target": 20.5, "outdoor_temp": 3.5, "flow_setpoint": 41.0, "raeume": []}  # room_target aus dem Argument, nicht 99.0
     assert sorted(call.args[0] for call in signals.get_state.call_args_list) == ["sensor.o", "sensor.vl"]  # nie "x.y"
 
@@ -489,7 +489,7 @@ def test_die_telemetrie_traegt_den_ist_wert_je_raum_nach_raumnummer_sortiert():
     manifest = _raeume_manifest({3: "sensor.k", 1: "sensor.a", 2: "sensor.b"})
     signals = MagicMock(spec=SignalSource)
     signals.get_state.side_effect = {"sensor.a": 20.5, "sensor.b": 19.25, "sensor.k": 17.0}.__getitem__
-    felder = telemetry.read_regulation_fields(manifest, signals, None)
+    felder = telemetry.read_regulation_fields(manifest, signals, None, kreis=1)
     assert felder["raeume"] == [{"raum": 1, "ist": 20.5}, {"raum": 2, "ist": 19.25}, {"raum": 3, "ist": 17.0}]
 
 
@@ -508,7 +508,7 @@ def test_ein_raum_ohne_gueltigen_wert_fehlt_in_der_liste_die_uebrigen_bleiben(sc
         return wert
 
     signals.get_state.side_effect = _get
-    assert telemetry.read_regulation_fields(manifest, signals, None)["raeume"] == [{"raum": 1, "ist": 20.5}]
+    assert telemetry.read_regulation_fields(manifest, signals, None, kreis=1)["raeume"] == [{"raum": 1, "ist": 20.5}]
 
 
 @pytest.mark.parametrize("wert", [-10.0, 4.9, 35.0])
@@ -516,12 +516,12 @@ def test_die_randwerte_des_raumbereichs_gelten_als_gueltig(wert):
     manifest = _raeume_manifest({1: "sensor.a"})
     signals = MagicMock(spec=SignalSource)
     signals.get_state.return_value = wert
-    assert telemetry.read_regulation_fields(manifest, signals, None)["raeume"] == [{"raum": 1, "ist": wert}]
+    assert telemetry.read_regulation_fields(manifest, signals, None, kreis=1)["raeume"] == [{"raum": 1, "ist": wert}]
 
 
 def test_ohne_raeume_im_manifest_ist_die_liste_leer_aber_da():
     signals = MagicMock(spec=SignalSource)
-    assert telemetry.read_regulation_fields(_raeume_manifest({}), signals, None)["raeume"] == []
+    assert telemetry.read_regulation_fields(_raeume_manifest({}), signals, None, kreis=1)["raeume"] == []
 
 
 def test_der_tick_sendet_raeume_neben_room_actual():
@@ -619,12 +619,12 @@ def test_daily_energy_is_sent_as_a_growing_sum_and_survives_a_restart(make_store
     for raw, expected in ((4.0, 4.0), (6.0, 6.0), (0.5, 6.5)):
         ha_api.get_state.return_value = raw
         fields = telemetry.read_kpi_fields(
-            ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten=KWH)
+            ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten=KWH, kreis=1)
         assert fields["energy"] == {"thermal_heating": expected}
     restarted = make_store()  # backup.json neu eingelesen
     ha_api.get_state.return_value = 1.5
     fields = telemetry.read_kpi_fields(
-        ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(restarted, "daily"), einheiten=KWH)
+        ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(restarted, "daily"), einheiten=KWH, kreis=1)
     assert fields["energy"] == {"thermal_heating": 7.5}
 
 
@@ -635,7 +635,7 @@ def test_unreadable_daily_energy_is_left_out_and_keeps_the_state(make_store):
         ha_api.get_state.configure_mock(**lesen)
         ha_api.get_unit.return_value = "kWh"
         fields = telemetry.read_kpi_fields(
-            ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten=KWH)
+            ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten=KWH, kreis=1)
         assert "energy" not in fields
     assert store.state.energy_state == {"thermal_heating": {"raw": 4.0, "sum": 10.0, "einheit": "kWh"}}
 
@@ -647,7 +647,7 @@ def test_der_zaehlerzustand_aus_1_0_0_beginnt_neu(make_store):
     ha_api.get_state.return_value = 4.5
     ha_api.get_unit.return_value = "kWh"
     fields = telemetry.read_kpi_fields(
-        ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten=KWH)
+        ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten=KWH, kreis=1)
     assert fields["energy"] == {"thermal_heating": 4.5}
     assert store.state.energy_state == {"thermal_heating": {"raw": 4.5, "sum": 4.5, "einheit": "kWh"}}
 
@@ -659,7 +659,7 @@ def test_daily_energy_in_wh_wird_als_kwh_summiert(make_store):
     for raw, expected in ((4000.0, 4.0), (6500.0, 6.5)):
         ha_api.get_state.return_value = raw
         fields = telemetry.read_kpi_fields(
-            ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten={"thermal_heating": "Wh"})
+            ENERGY_MANIFEST, ha_api, telemetry.energy_normalizer(store, "daily"), einheiten={"thermal_heating": "Wh"}, kreis=1)
         assert fields["energy"] == {"thermal_heating": expected}
     assert store.state.energy_state["thermal_heating"]["einheit"] == "kWh"
 
@@ -675,7 +675,7 @@ def test_energie_in_wh_wird_als_kwh_gesendet():
     ha_api = MagicMock(spec=SignalSource)
     ha_api.get_state.return_value = 2500.0
     ha_api.get_unit.return_value = "Wh"
-    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={"primary_heating": "Wh"})
+    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={"primary_heating": "Wh"}, kreis=1)
     assert fields["energy"] == {"primary_heating": 2.5}
 
 
@@ -684,7 +684,7 @@ def test_fremde_einheit_laesst_den_kanal_weg(caplog):
     ha_api = MagicMock(spec=SignalSource)
     ha_api.get_state.return_value = 2.0
     ha_api.get_unit.side_effect = lambda ref: {"sensor.gas": "kWh", "sensor.ww": "Wh"}[ref]
-    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={"primary_heating": "Wh", "primary_dhw": "Wh"})
+    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={"primary_heating": "Wh", "primary_dhw": "Wh"}, kreis=1)
     assert fields["energy"] == {"primary_dhw": 0.002}
     assert any("primary_heating" in r.getMessage() for r in caplog.records)
 
@@ -692,7 +692,7 @@ def test_fremde_einheit_laesst_den_kanal_weg(caplog):
 def test_kanal_ohne_erwartete_einheit_wird_nicht_gelesen():
     manifest = ChannelManifest(refs={"energy_primary_heating": "sensor.gas"})
     ha_api = MagicMock(spec=SignalSource)
-    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={})
+    fields = telemetry.read_kpi_fields(manifest, ha_api, einheiten={}, kreis=1)
     assert "energy" not in fields
     ha_api.get_state.assert_not_called()
 
@@ -708,13 +708,13 @@ def test_fehlende_einheit_warnt_einmal_je_wechsel(caplog):
 
     ha_api.get_unit.side_effect = ValueError("kein Attribut")
     for _ in range(3):
-        assert "energy" not in telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten)
+        assert "energy" not in telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten, kreis=1)
     assert len(warnungen()) == 1 and "keine Einheit statt kWh" in warnungen()[0].getMessage()
     ha_api.get_unit.side_effect = None
     ha_api.get_unit.return_value = "kWh"  # Attribut da: Kanal kommt zurueck
-    assert telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten)["energy"] == {"primary_heating": 2.0}
+    assert telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten, kreis=1)["energy"] == {"primary_heating": 2.0}
     ha_api.get_unit.side_effect = ValueError("kein Attribut")  # wieder weg: erneute Warnung
-    assert "energy" not in telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten)
+    assert "energy" not in telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten, kreis=1)
     assert len(warnungen()) == 2
 
 
@@ -723,7 +723,7 @@ def test_voruebergehender_fehler_beim_lesen_der_einheit_laesst_den_kanal_weg_ohn
     ha_api = MagicMock(spec=SignalSource)
     ha_api.get_state.return_value = 2.0
     ha_api.get_unit.side_effect = SourceUnavailable("HA weg")
-    assert "energy" not in telemetry.read_kpi_fields(manifest, ha_api, einheiten={"primary_heating": "kWh"})
+    assert "energy" not in telemetry.read_kpi_fields(manifest, ha_api, einheiten={"primary_heating": "kWh"}, kreis=1)
     assert telemetry._EINHEIT_GEWARNT == {}
     assert any("nicht lesbar" in r.getMessage() for r in caplog.records)
 
@@ -739,24 +739,24 @@ def test_die_warnung_zur_fremden_einheit_kommt_einmal_je_wechsel(caplog):
 
     ha_api.get_unit.return_value = "MJ"
     for _ in range(3):
-        telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten)
+        telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten, kreis=1)
     assert len(warnungen()) == 1
     ha_api.get_unit.return_value = "kWh"  # passt wieder: Kanal kommt zurueck
-    assert telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten)["energy"] == {"primary_heating": 2.0}
+    assert telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten, kreis=1)["energy"] == {"primary_heating": 2.0}
     ha_api.get_unit.return_value = "MJ"  # erneuter Wechsel: neue Warnung
-    telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten)
+    telemetry.read_kpi_fields(manifest, ha_api, einheiten=einheiten, kreis=1)
     assert len(warnungen()) == 2
 
 
 def _regelfeld(ha_api):
     ha_api.get_state.side_effect = RuntimeError(FREMDTEXT)
-    telemetry.read_regulation_fields(ChannelManifest(refs={"outdoor_temp": "sensor.aussen"}), ha_api, None)
+    telemetry.read_regulation_fields(ChannelManifest(refs={"outdoor_temp": "sensor.aussen"}), ha_api, None, kreis=1)
     return f"Regel-Telemetrie 'outdoor_temp' nicht lesbar, Feld wird weggelassen: {FREMDTEXT_IM_LOG}"
 
 
 def _kpi_wert(ha_api):
     ha_api.get_state.side_effect = RuntimeError(FREMDTEXT)
-    telemetry.read_kpi_fields(ChannelManifest(refs={"flow_temperature": "sensor.vorlauf"}), ha_api)
+    telemetry.read_kpi_fields(ChannelManifest(refs={"flow_temperature": "sensor.vorlauf"}), ha_api, kreis=1)
     return f"KPI-Sensor 'flow_temperature' nicht lesbar, Feld wird weggelassen: {FREMDTEXT_IM_LOG}"
 
 
@@ -764,7 +764,7 @@ def _einheit_nicht_lesbar(ha_api):
     ha_api.get_state.return_value = 2.0
     ha_api.get_unit.side_effect = SourceUnavailable(FREMDTEXT)
     telemetry.read_kpi_fields(ChannelManifest(refs={"energy_primary_heating": "sensor.gas"}), ha_api,
-                              einheiten={"primary_heating": "kWh"})
+                              einheiten={"primary_heating": "kWh"}, kreis=1)
     return f"KPI-Sensor 'energy_primary_heating' nicht lesbar, Feld wird weggelassen: {FREMDTEXT_IM_LOG}"
 
 
@@ -772,7 +772,7 @@ def _fremde_einheit(ha_api):
     ha_api.get_state.return_value = 2.0
     ha_api.get_unit.return_value = FREMDTEXT
     telemetry.read_kpi_fields(ChannelManifest(refs={"energy_primary_heating": "sensor.gas"}), ha_api,
-                              einheiten={"primary_heating": "kWh"})
+                              einheiten={"primary_heating": "kWh"}, kreis=1)
     return f"Energiekanal 'primary_heating' meldet '{FREMDTEXT_IM_LOG}' statt kWh und wird weggelassen"
 
 
@@ -808,9 +808,24 @@ def test_ein_dauerhaft_fehlendes_feld_warnt_beim_wechsel_und_einmal_am_tag(caplo
     assert takt(kaputt) == [] and takt(heil, kreis=2) == [] and takt(kaputt) == []
     assert takt(kaputt, sekunden=86400) == [("WARNING", True)]  # Erinnerung
     assert takt(kaputt) == []
-    assert takt(heil) == [("INFO", True)]
+    assert takt(heil) == []  # noch keine Stunde wieder da
+    assert takt(heil, sekunden=3600) == [("INFO", True)]
     assert takt(heil) == []
     assert takt(kaputt) == [("WARNING", True)]  # neuer Ausfall
+
+
+@pytest.mark.parametrize("rolle", ["flow_temperature", "outdoor_temp"])
+def test_ein_wert_der_keine_zahl_ist_zaehlt_als_ausfall_und_nicht_als_wieder_da(caplog, monkeypatch, rolle):
+    uhr = [1000.0]
+    monkeypatch.setattr(telemetry, "_uhr", lambda: uhr[0])
+    signale = MagicMock(spec=SignalSource)
+    signale.get_state.side_effect = lambda ref: 20.0 if ref == "raum" else float("nan")
+    manifest = ChannelManifest(refs={"room_actual": "raum", rolle: "feld"})
+    with caplog.at_level(logging.INFO, logger="smartheat_runtime.telemetry"):
+        for _ in range(3):
+            telemetry.run_telemetry_tick(manifest, signale, MagicMock(), False, False, kreis=1)
+            uhr[0] += 7200
+    assert [(satz.levelname, rolle in satz.getMessage()) for satz in caplog.records] == [("WARNING", True)]
 
 
 def test_die_telemetrie_traegt_den_kreis():

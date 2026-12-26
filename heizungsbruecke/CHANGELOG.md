@@ -3,10 +3,13 @@
 Wird im Update-Dialog des Supervisors angezeigt. Pro Version ein Abschnitt `## X.Y.Z`; der
 Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Release.
 
+## 2.2.1
+
+- Protokoll: Ein Messwert, der fehlt oder ständig wechselt, erzeugt je Messwert und Heizkreis eine Warnung beim Ausfall und danach
+  höchstens eine am Tag statt einer je Takt; ist er eine Stunde am Stück wieder da, steht das einmal im Protokoll.
+
 ## 2.2.0
 
-- Protokoll: Ein Messwert, der dauerhaft fehlt, erzeugt eine Warnung beim Ausfall und danach höchstens eine am Tag statt einer
-  je Takt; kommt er wieder, steht das einmal im Protokoll.
 - Gerätekern: Das Gerät liest jede MQTT-Nachricht des Servers (`down/*`) streng und verwirft sie ganz, wenn irgendwo
   `NaN`, `Infinity` oder `-Infinity` darin steht, auch Zahlen, die als unendlich gelesen würden (`1e400`); Warnung im Log
   ohne Wert, der gespeicherte Stand bleibt unverändert.

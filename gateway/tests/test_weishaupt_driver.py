@@ -183,6 +183,26 @@ def test_sonderwert_am_geraet_ergibt_keinen_wert_und_stoert_die_anderen_nicht(da
         assert instanz.read_signal("energy_thermal_dhw") == 3.0
 
 
+@pytest.mark.parametrize("roh", [0x8000, 901], ids=["sonderwert", "unplausibel"])
+def test_ein_wert_der_dauernd_fehlt_warnt_beim_ausfall_und_einmal_am_tag(data_dir, clock, caplog, roh):
+    tabelle = (TABELLE[0], registers.Eintrag("flow_temperature", FC_INPUT, 101, "s16", 0.1, "degC", 0.0, 90.0))
+    leser = Attrappe({**WERTE, (FC_INPUT, 101): roh})
+    instanz = bau(data_dir, clock, leser, tabelle=tabelle)
+
+    def abrufe(anzahl, pause=POLL):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="smartheat_gateway.drivers.weishaupt_modbus.driver"):
+            for _ in range(anzahl):
+                clock.advance(pause)
+                instanz.poll_once()
+        return [(satz.levelname, "flow_temperature" in satz.getMessage()) for satz in caplog.records]
+
+    assert abrufe(100) == [("WARNING", True)]
+    assert abrufe(1, 86400) == [("WARNING", True)]  # Erinnerung
+    leser.werte[(FC_INPUT, 101)] = 355
+    assert abrufe(1) == [] and abrufe(1, 3600) == [("INFO", True)] and abrufe(5) == []
+
+
 def test_ein_eintrag_mit_schreibcode_ist_nicht_darstellbar():
     for funktion in (5, 6, 15, 16, 22, 23, 0, None):
         with pytest.raises(ValueError):
