@@ -39,9 +39,11 @@ def _telemetrie_warnzustand_zuruecksetzen():
     room_actual): je Test frisch, damit kein Zustand ueber Testdateien und xdist-Worker haengen bleibt."""
     telemetry._EINHEIT_GEWARNT.clear()
     telemetry._AUSFALL_GEWARNT.clear()
+    telemetry._FELD_GEWARNT.clear()
     yield
     telemetry._EINHEIT_GEWARNT.clear()
     telemetry._AUSFALL_GEWARNT.clear()
+    telemetry._FELD_GEWARNT.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -787,6 +787,32 @@ def test_fremder_text_aus_der_signalquelle_steht_nur_escaped_im_log(caplog, pfad
     assert zeile in logzeilen(caplog)
 
 
+@pytest.mark.parametrize("rolle", ["flow_temperature", "outdoor_temp"])
+def test_ein_dauerhaft_fehlendes_feld_warnt_beim_wechsel_und_einmal_am_tag(caplog, monkeypatch, rolle):
+    """Ein Fuehler, der monatelang fehlt, darf das Log nicht je Takt fuellen; zwei Kreise zaehlen getrennt."""
+    uhr = [1000.0]
+    monkeypatch.setattr(telemetry, "_uhr", lambda: uhr[0])
+    manifest = ChannelManifest(refs={"room_actual": "raum", rolle: "feld"})
+    kaputt, heil = MagicMock(spec=SignalSource), MagicMock(spec=SignalSource)
+    heil.get_state.return_value = 20.0
+    kaputt.get_state.side_effect = lambda ref: 20.0 if ref == "raum" else (_ for _ in ()).throw(ValueError("fehlt"))
+
+    def takt(signals, kreis=1, sekunden=300):
+        caplog.clear()
+        uhr[0] += sekunden
+        with caplog.at_level(logging.INFO, logger="smartheat_runtime.telemetry"):
+            telemetry.run_telemetry_tick(manifest, signals, MagicMock(), False, False, kreis=kreis)
+        return [(satz.levelname, rolle in satz.getMessage()) for satz in caplog.records]
+
+    assert takt(kaputt) == [("WARNING", True)]
+    assert takt(kaputt) == [] and takt(heil, kreis=2) == [] and takt(kaputt) == []
+    assert takt(kaputt, sekunden=86400) == [("WARNING", True)]  # Erinnerung
+    assert takt(kaputt) == []
+    assert takt(heil) == [("INFO", True)]
+    assert takt(heil) == []
+    assert takt(kaputt) == [("WARNING", True)]  # neuer Ausfall
+
+
 def test_die_telemetrie_traegt_den_kreis():
     for kreis in (1, 2):
         mqtt_client = MagicMock(spec=MqttChannel)

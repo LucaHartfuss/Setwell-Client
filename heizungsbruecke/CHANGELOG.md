@@ -5,6 +5,8 @@ Release-Workflow übernimmt den Abschnitt der releasten Version in das GitHub-Re
 
 ## 2.2.0
 
+- Protokoll: Ein Messwert, der dauerhaft fehlt, erzeugt eine Warnung beim Ausfall und danach höchstens eine am Tag statt einer
+  je Takt; kommt er wieder, steht das einmal im Protokoll.
 - Gerätekern: Das Gerät liest jede MQTT-Nachricht des Servers (`down/*`) streng und verwirft sie ganz, wenn irgendwo
   `NaN`, `Infinity` oder `-Infinity` darin steht, auch Zahlen, die als unendlich gelesen würden (`1e400`); Warnung im Log
   ohne Wert, der gespeicherte Stand bleibt unverändert.

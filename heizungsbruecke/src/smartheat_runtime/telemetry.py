@@ -3,6 +3,7 @@ Regelabweichung und Betriebspunkt aus (room_target, outdoor_temp, flow_setpoint)
 fuehren dort nur zu 'nicht lernen'. Den Takt gibt der Planeintrag EV_TELEMETRY vor."""
 import logging
 import math
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -17,6 +18,7 @@ from smartheat_runtime.plausibility import ROOM_ACTUAL_RANGE, is_plausible
 from smartheat_runtime.ports import SignalUngueltig, SourceUnavailable
 
 logger = logging.getLogger(__name__)
+_uhr = time.monotonic
 
 #: Kennzeichen `kaelteschutz` der Telemetrie: kein Lauf, oder die Art des laufenden Kaelteschutz-Laufs. Gegenstueck:
 #: heizungsserver regelung/history.KAELTESCHUTZ_WERTE (Contract-Check (Vertrag V1b)).
@@ -41,6 +43,9 @@ KPI_ENERGY_ROLES = tuple(f"energy_{kanal}" for kanal in ENERGIE_KANAELE)
 
 #: Kanal -> zuletzt gemeldete fremde Einheit: eine Warnung je Wechsel, nicht je Tick.
 _EINHEIT_GEWARNT: dict[str, str] = {}
+#: (Kreis, Rolle) -> Zeitpunkt der letzten Warnung: ein fehlendes Feld warnt beim Ausfall und danach einmal am Tag.
+_FELD_GEWARNT: dict[tuple[int, str], float] = {}
+_ERINNERUNG_S = 86400.0
 #: Pflichtfelder, deren Ausfall seit der letzten gesendeten Telemetrie schon gewarnt ist: eine WARNING je Ausfall,
 #: weitere Takte nur DEBUG, eine INFO-Zeile bei der Wiederaufnahme.
 _AUSFALL_GEWARNT: set[str] = set()
@@ -64,6 +69,21 @@ def _warne_einmal(schluessel: str, error: Exception) -> None:
         _AUSFALL_GEWARNT.add(schluessel)
         logger.warning("Telemetrie nicht gesendet: %s; weitere Takte nur im DEBUG-Log bis zur Wiederaufnahme",
                        lesbar(str(error)))
+
+
+def _feld_fehlt(kreis: int, role: str, art: str, error: Exception) -> None:
+    """Ein nicht lesbares Feld: WARNING beim Ausfall und einmal am Tag (das Log rotiert), sonst DEBUG."""
+    jetzt, zuletzt = _uhr(), _FELD_GEWARNT.get((kreis, role))
+    faellig = zuletzt is None or jetzt - zuletzt >= _ERINNERUNG_S
+    if faellig:
+        _FELD_GEWARNT[(kreis, role)] = jetzt
+    logger.log(logging.WARNING if faellig else logging.DEBUG, "%s '%s' nicht lesbar, Feld wird weggelassen: %s", art, role,
+               lesbar(str(error)))
+
+
+def _feld_da(kreis: int, role: str) -> None:
+    if _FELD_GEWARNT.pop((kreis, role), None) is not None:
+        logger.info("Telemetrie-Feld '%s' ist wieder lesbar", role)
 
 
 def run_telemetry_tick(
@@ -97,8 +117,8 @@ def run_telemetry_tick(
         if nur_raeume:
             kpi_fields, regulation_fields = {}, {"raeume": read_raeume(manifest, signals)}
         else:
-            kpi_fields = read_kpi_fields(manifest, signals, energy, einheiten=einheiten)
-            regulation_fields = read_regulation_fields(manifest, signals, room_target)
+            kpi_fields = read_kpi_fields(manifest, signals, energy, einheiten=einheiten, kreis=kreis)
+            regulation_fields = read_regulation_fields(manifest, signals, room_target, kreis=kreis)
             if soll_art is not None:
                 regulation_fields["soll_art"] = soll_art
         publish_telemetry(
@@ -154,7 +174,7 @@ def publish_telemetry(
     mqtt_client.publish_telemetry(payload)
 
 
-def read_regulation_fields(manifest, signals, room_target: float | None) -> dict:
+def read_regulation_fields(manifest, signals, room_target: float | None, *, kreis: int = 1) -> dict:
     """Aussentemperatur und Vorlauf-Soll lesen (nur gemappte, nur endliche Werte) plus das
     stabile Raum-Soll und `raeume`, den Ist-Wert je Raum (Referenz- und Kontrollraeume) nach Raumnummer. Ein nicht
     lesbarer oder unplausibler Wert fehlt, er wird nie als 0 gesendet; `raeume` steht immer da, im Zweifel leer."""
@@ -168,8 +188,9 @@ def read_regulation_fields(manifest, signals, room_target: float | None) -> dict
         try:
             value = signals.get_state(entity_id)
         except Exception as exc:
-            logger.warning("Regel-Telemetrie '%s' nicht lesbar, Feld wird weggelassen: %s", role, lesbar(str(exc)))
+            _feld_fehlt(kreis, role, "Regel-Telemetrie", exc)
             continue
+        _feld_da(kreis, role)
         if ist_endliche_zahl(value):
             fields[role] = value
     return fields
@@ -198,10 +219,10 @@ def read_raeume(manifest, signals) -> list[dict]:
 
 def read_kpi_fields(
     manifest, signals, normalize_energy: Callable[[dict, dict], dict] | None = None,
-    einheiten: Mapping[str, str] | None = None,
+    einheiten: Mapping[str, str] | None = None, *, kreis: int = 1,
 ) -> dict:
-    """Jeder Sensor fuer sich: ein nicht lesbarer oder nicht endlicher Wert wird mit WARNING
-    weggelassen und blockiert weder die Kern-Telemetrie noch die anderen Sensoren. `energy`
+    """Jeder Sensor fuer sich: ein nicht lesbarer oder nicht endlicher Wert wird weggelassen
+    (WARNING beim Ausfall und einmal am Tag, `_feld_fehlt`) und blockiert weder die Kern-Telemetrie noch die anderen Sensoren. `energy`
     gibt es nur, wenn mindestens ein Kanal lesbar war. Ein Energiekanal wird nur gelesen, wenn `einheiten` seine
     erwartete Einheit nennt, und nur gesendet, wenn die Entity genau diese meldet (Wh wird in kWh umgerechnet); sonst
     fehlt er (eine Warnung je Wechsel). normalize_energy(werte, zieleinheiten) macht aus Tageszaehlern
@@ -218,18 +239,20 @@ def read_kpi_fields(
                 raise ValueError(f"nicht-endlicher Wert {value!r}")
             return True, value
         except Exception as exc:
-            logger.warning("KPI-Sensor '%s' nicht lesbar, Feld wird weggelassen: %s", role, lesbar(str(exc)))
+            _feld_fehlt(kreis, role, "KPI-Sensor", exc)
             return False, None
 
     for role in KPI_NUMERIC_ROLES:
         if role in manifest.refs:
             ok, value = _read(role, signals.get_state)
             if ok:
+                _feld_da(kreis, role)
                 kpi_fields[role] = value
     for role in KPI_TEXT_ROLES:
         if role in manifest.refs:
             ok, value = _read(role, signals.get_raw_state)
             if ok:
+                _feld_da(kreis, role)
                 kpi_fields[role] = value
 
     energy: dict = {}
@@ -247,8 +270,9 @@ def read_kpi_fields(
         except ValueError:
             gemeldet = ""  # Attribut fehlt oder ist leer (HA, Gateway): gilt als gemeldete Einheit "", warnt je Wechsel
         except Exception as exc:  # voruebergehend (Quelle nicht erreichbar, Referenz fehlt): wie jeder KPI-Sensor
-            logger.warning("KPI-Sensor '%s' nicht lesbar, Feld wird weggelassen: %s", role, lesbar(str(exc)))
+            _feld_fehlt(kreis, role, "KPI-Sensor", exc)
             continue
+        _feld_da(kreis, role)
         if gemeldet != erwartet:
             if _EINHEIT_GEWARNT.get(kanal) != gemeldet:
                 _EINHEIT_GEWARNT[kanal] = gemeldet
