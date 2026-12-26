@@ -70,6 +70,20 @@ class Anlage:
     def signale(self) -> dict[str, float]:
         return {rolle: self.treiber.read_signal(rolle) for rolle in self.treiber.signals()}
 
+    def fehlend(self) -> set[str]:
+        """Gemeldete Signale, die gerade keinen Wert haben."""
+        fehlend = set()
+        for rolle in self.treiber.signals():
+            try:
+                self.treiber.read_signal(rolle)
+            except ValueError as fehler:
+                assert str(fehler) == f"Feature fehlt: {rolle}"
+                fehlend.add(rolle)
+        return fehlend
+
+    def werte(self) -> dict[str, float]:
+        return {rolle: self.treiber.read_signal(rolle) for rolle in set(self.treiber.signals()) - self.fehlend()}
+
 
 def _anlage(data_dir, clock, sim, spec=SPEC) -> Anlage:
     strecke = Strecke(sim)
@@ -121,19 +135,20 @@ def test_nachfolgende_abfragen_pruefen_nicht_erneut(anlage, sim):
 def test_sonderwert_kein_fuehler_ist_kein_wert_und_stoert_den_rest_nicht(anlage, sim, rolle, roh):
     sim.tabelle[_schluessel(rolle)] = roh
     anlage.abfrage()
-    assert anlage.signale() == {r: w for r, w in WERTE.items() if r != rolle}
+    assert anlage.werte() == {r: w for r, w in WERTE.items() if r != rolle}
+    assert anlage.fehlend() == {rolle} & {"flow_temperature", "return_temperature"}  # gemeldet, damit er wiederkommen kann
     assert sim.anfragen == 7  # kein Fehler: weder neue Pruefung noch Drosselung
     anlage.abfrage(POLL)
     assert sim.anfragen == 13
 
 
-def test_wert_ausserhalb_der_plausibilitaet_ergibt_kein_signal_nur_fuer_dieses_register(anlage, sim):
+def test_wert_ausserhalb_der_plausibilitaet_ergibt_keinen_wert_nur_fuer_dieses_register(anlage, sim):
     sim.tabelle[_schluessel("flow_temperature")] = 1500  # 150 degC, Grenze 90
     sim.tabelle[_schluessel("energy_thermal_dhw")] = 65535  # 65535 kWh, Grenze 1e5: noch plausibel
     anlage.abfrage()
     erwartet = {r: w for r, w in WERTE.items() if r != "flow_temperature"}
     erwartet["energy_thermal_dhw"] = 65535.0
-    assert anlage.signale() == erwartet
+    assert anlage.werte() == erwartet and anlage.fehlend() == {"flow_temperature"}
 
 
 def test_kennungsregister_ausserhalb_der_plausibilitaet_ist_kein_weishaupt_und_liest_nichts_weiter(anlage, sim):

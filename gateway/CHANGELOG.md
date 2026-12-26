@@ -1,5 +1,10 @@
 # Changelog SmartHeat-Gateway
 
+## 1.2.1
+
+- Weishaupt, nur lesend: Fehlt der Vorlauf oder der Rücklauf beim Start des Gateways, erscheint er, sobald die Wärmepumpe ihn
+  wieder liefert; bisher blieb er bis zum nächsten Neustart leer.
+
 ## 1.2.0
 
 - Die Ferndiagnose meldet neben den Neustarts den freien Platz (MiB), die Temperatur (°C) und eine Unterspannung seit dem

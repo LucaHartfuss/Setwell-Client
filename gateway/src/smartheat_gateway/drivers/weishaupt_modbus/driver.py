@@ -305,9 +305,15 @@ class WeishauptModbusDriver:
     # --- Treiber ---
 
     def signals(self) -> Mapping[str, str]:
+        """Rollen des letzten Stands, dazu jedes feste Register auch ohne Wert: der Host fragt nur einmal beim Start, ein
+        gerade fehlender Vorlauf oder Ruecklauf kaeme sonst erst nach einem Neustart wieder. Die Aussentemperatur
+        (Pflichtrolle) zaehlt nur mit Wert, ohne sie startet der Kreis nicht; ein optionales Register hat nicht jedes Modell."""
         with self._lock:
-            rollen = sorted(self._cache)
-        return {rolle: f"treiber:{rolle}" for rolle in rollen}
+            rollen = set(self._cache)
+        if rollen:
+            rollen |= {eintrag.rolle for eintrag in self._tabelle
+                       if eintrag.belegt and not eintrag.optional and eintrag.rolle != registers.KENNUNG_ROLLE}
+        return {rolle: f"treiber:{rolle}" for rolle in sorted(rollen)}
 
     def read_signal(self, role: str) -> float | str:
         cache = self._fresh()

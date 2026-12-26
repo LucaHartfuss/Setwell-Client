@@ -172,11 +172,13 @@ def test_mitgelieferte_belegung_gegen_den_simulator_mit_den_echten_adressen(data
 
 
 @pytest.mark.parametrize("roh", [0x8000, 0x8001])
-def test_sonderwert_am_geraet_ergibt_kein_signal_und_stoert_die_anderen_nicht(data_dir, clock, roh):
+def test_sonderwert_am_geraet_ergibt_keinen_wert_und_stoert_die_anderen_nicht(data_dir, clock, roh):
     with ModbusSimulator(_echte_tabelle(return_temperature=roh, outdoor_temp=roh)) as sim:
         instanz = _echter_treiber(sim, data_dir, clock)
         instanz.poll_once()
-        assert "return_temperature" not in instanz.signals() and "outdoor_temp" not in instanz.signals()
+        assert "outdoor_temp" not in instanz.signals()  # Pflichtrolle: ohne Wert startet der Kreis nicht
+        with pytest.raises(ValueError, match="return_temperature"):
+            instanz.read_signal("return_temperature")
         assert instanz.read_signal("flow_temperature") == 35.5
         assert instanz.read_signal("energy_thermal_dhw") == 3.0
 
@@ -188,10 +190,9 @@ def test_ein_eintrag_mit_schreibcode_ist_nicht_darstellbar():
 
 
 @pytest.mark.parametrize(("roh", "erscheint"), [(900, True), (901, False), (0, True)])
-def test_grenzwerte_sind_inklusive_und_ausserhalb_gibt_es_kein_signal(data_dir, clock, roh, erscheint):
+def test_grenzwerte_sind_inklusive_und_ausserhalb_gibt_es_keinen_wert(data_dir, clock, roh, erscheint):
     instanz = bau(data_dir, clock, Attrappe({**WERTE, (FC_INPUT, 101): roh}))
     instanz.poll_once()
-    assert ("flow_temperature" in instanz.signals()) is erscheint
     if erscheint:
         assert instanz.read_signal("flow_temperature") == pytest.approx(roh * 0.1)
     else:

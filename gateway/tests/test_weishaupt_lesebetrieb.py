@@ -9,6 +9,7 @@ from world import GatewayWorld
 
 from smartheat_gateway.drivers import registry
 from smartheat_gateway.drivers.weishaupt_modbus import registers
+from smartheat_gateway.drivers.weishaupt_modbus.leser import ModbusFehler
 from smartheat_gateway.host import build_manifest
 from smartheat_gateway.paths import Paths
 from smartheat_runtime.roles import REQUIRED_ROLES_BY_LEVER_SET, REQUIRED_ROLES_READONLY, ManifestError
@@ -25,16 +26,24 @@ class Leser:
 
     def __init__(self) -> None:
         self.werte = {(e.funktion, e.register): ROH[e.rolle] for e in registers.REGISTER if e.rolle in ROH}
+        self.stumm = False
 
     def __call__(self, host, port, unit_id, funktion, start, anzahl, *, frist_s):
+        if self.stumm:
+            raise ModbusFehler("nicht_erreichbar")
         return (self.werte[(funktion, start)],) * anzahl
 
 
 @pytest.fixture
-def world(data_dir, monkeypatch, clock):
+def leser():
+    return Leser()
+
+
+@pytest.fixture
+def world(data_dir, monkeypatch, clock, leser):
     world = GatewayWorld(data_dir, monkeypatch, clock)
     original = registry.create
-    monkeypatch.setattr(registry, "create", lambda *args, **kwargs: original(*args, leser=Leser(), **kwargs))
+    monkeypatch.setattr(registry, "create", lambda *args, **kwargs: original(*args, leser=leser, **kwargs))
     yield world
     world.close()
 
@@ -80,6 +89,40 @@ def test_der_weishaupt_kreis_startet_im_lesebetrieb_und_meldet_telemetrie(world)
     assert telemetrie, "keine Telemetrie im Lesebetrieb"
     assert any(eintrag.get("outdoor_temp") is not None for eintrag in telemetrie), telemetrie[-1]
     assert any(eintrag.get("flow_temperature") is not None for eintrag in telemetrie), telemetrie[-1]
+
+
+@pytest.mark.parametrize("rolle", ["flow_temperature", "return_temperature"])
+def test_ein_beim_start_fehlender_wert_kommt_ohne_neustart_wieder(world, leser, rolle):
+    """Das Manifest entsteht einmal beim Start: der Treiber nennt Vorlauf und Ruecklauf auch dann, wenn die Waermepumpe sie
+    gerade nicht liefert, sonst fehlten sie bis zum naechsten Neustart des Gateways."""
+    stelle = next((e.funktion, e.register) for e in registers.REGISTER if e.rolle == rolle)
+    leser.werte[stelle] = 0x8000  # kein Fuehler
+    dokumente_schreiben(world.paths, _weishaupt_dokument())
+    world.start_runtime()
+    world.connect()
+
+    def letzte_telemetrie() -> dict:
+        world.z2m.report(SENSOR, temperature=20.0, battery=90)
+        world.advance(900)
+        return world.link.of("telemetry")[-1]
+
+    fehlt = letzte_telemetrie()
+    assert fehlt.get(rolle) is None and fehlt["outdoor_temp"] == -2.0  # der Kreis laeuft, nur dieser Wert fehlt
+    leser.werte[stelle] = ROH[rolle]
+    assert letzte_telemetrie()[rolle] == ROH[rolle] / 10
+    assert world.restarts == 1
+
+
+@pytest.mark.parametrize("fall", ["ohne_aussentemperatur", "ohne_antwort"])
+def test_ohne_aussentemperatur_oder_antwort_startet_der_kreis_weiter_nicht(world, leser, fall):
+    if fall == "ohne_antwort":
+        leser.stumm = True
+    else:
+        leser.werte[(registers.REGISTER[0].funktion, registers.REGISTER[0].register)] = 0x8000
+    dokumente_schreiben(world.paths, _weishaupt_dokument())
+    assert not isinstance(world.start_runtime(), Runtime)
+    world.connect()
+    assert world.status()["status"] == "konfigurationsfehler"
 
 
 def test_der_nur_lese_treiber_verlangt_nur_die_lese_rollen(data_dir, clock):
