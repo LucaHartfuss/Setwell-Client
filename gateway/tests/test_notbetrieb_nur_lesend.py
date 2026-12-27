@@ -1,0 +1,144 @@
+"""Notbetrieb heisst: der Server schuldet eine Antwort und schweigt. Einem Kreis, dessen Treiber keinen Hebel hat (Weishaupt
+Modbus), antwortet der Server nie; sein Schweigen ist dort kein Fehler. Jeder Kreis mit Hebel geht ohne Antwort weiter in
+den Notbetrieb, auch unter der Schreibsperre. Das entscheidet allein der Host am Treiber, nie Dokument oder Server."""
+import pytest
+from configs import SENSOR, bedienung, dokumente_schreiben, konfiguration
+from test_weishaupt_lesebetrieb import Leser, _weishaupt_dokument
+from world import GatewayWorld
+
+from smartheat_gateway import betriebsart
+from smartheat_gateway.drivers import registry
+from smartheat_runtime import delivery
+
+LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
+FELDER_DES_SERVERS = {"nur_lesend": True, "readonly": True, "antwort_erwartet": False}
+
+
+@pytest.fixture
+def world(data_dir, monkeypatch, clock):
+    """Gateway-Welt fuer beide Arten: nur der Weishaupt-Treiber bekommt den Modbus-Leser ohne Netz."""
+    original = registry.create
+
+    def create(driver_id, *args, **kwargs):
+        extra = {"leser": Leser()} if driver_id == "weishaupt_modbus" else {}
+        return original(driver_id, *args, **extra, **kwargs)
+
+    monkeypatch.setattr(registry, "create", create)
+    welt = GatewayWorld(data_dir, monkeypatch, clock)
+    yield welt
+    welt.close()
+
+
+@pytest.fixture(params=[True, False], ids=["gesperrt", "ohne_sperre"])
+def sperre(request, monkeypatch):
+    monkeypatch.setattr(betriebsart, "GESPERRT", request.param)
+
+
+def _start(world, dokument, *, verbinden=True):
+    dokumente_schreiben(world.paths, dokument)
+    world.start_runtime()
+    if verbinden:
+        world.connect()
+
+
+def _warten(world, minuten, temperatur=20.0):
+    """Minutentakt: jede Antwortfrist (30 s) laeuft ab, der Fuehler bleibt frisch."""
+    for i in range(minuten):
+        if i % 15 == 0:
+            world.z2m.report(SENSOR, temperature=temperatur + (i // 15 % 2) * 0.1, battery=90)
+        world.advance(60)
+
+
+def _zustand(world):
+    d = world.result.store.state.delivery
+    return world.status()["status"], d.notbetrieb, d.datenfehler
+
+
+def _meldung_offen(world, schluessel):
+    """Letzter gemeldeter Stand des Schluessels (up/notifications); nie gemeldet gilt als nicht offen."""
+    staende = [item["offen"] for body in world.link.of("up/notifications") for item in body["items"]
+               if item["key"] == schluessel]
+    return bool(staende) and staende[-1]
+
+
+# --- Leseanlage ------------------------------------------------------------------------------------------------------
+
+@pytest.mark.usefixtures("sperre")
+def test_eine_leseanlage_ohne_serverantwort_meldet_keinen_notbetrieb(world):
+    _start(world, _weishaupt_dokument())
+    _warten(world, 26 * 60)  # ein Tag und der naechste Tagestick
+    assert _zustand(world) == ("regelt", False, None)
+    assert len({s["seq"] for s in world.link.of("up/snapshot")}) >= 2, "der Snapshot je Tick geht weiter hinaus"
+    assert all(t["failsafe_active"] is False for t in world.link.of("telemetry"))
+    assert not _meldung_offen(world, "notbetrieb")
+
+
+def test_eine_leseanlage_sendet_je_tick_einen_snapshot_und_keine_wiederholung(world):
+    _start(world, _weishaupt_dokument())
+    _warten(world, 6 * 60)
+    seqs = [s["seq"] for s in world.link.of("up/snapshot")]
+    assert seqs and len(seqs) == len(set(seqs))
+    assert world.result.store.state.delivery.pending is None
+
+
+def test_eine_leseanlage_im_alten_notbetrieb_wird_nach_dem_update_entwarnt(world):
+    """Mit 1.2.0 steht der Notbetrieb samt offenem Tick auf dem Datentraeger; der Start mit 1.2.1 beendet ihn von selbst."""
+    _start(world, _weishaupt_dokument())
+    alt = delivery.DeliveryState(pending=delivery.PendingTick(seq="alt", trigger="daily"), notbetrieb=True)
+    world.result.store.set_delivery(alt)
+    world.start_runtime()
+    world.connect()
+    _warten(world, 5)
+    assert _zustand(world) == ("regelt", False, None)
+    assert not _meldung_offen(world, "notbetrieb")
+
+
+def test_eine_leseanlage_ohne_verbindung_holt_den_snapshot_nach_und_bleibt_ohne_notbetrieb(world):
+    _start(world, _weishaupt_dokument(), verbinden=False)
+    _warten(world, 60)
+    assert not world.link.of("up/snapshot") and not world.result.store.state.delivery.notbetrieb
+    world.connect()
+    _warten(world, 5)
+    assert len(world.link.of("up/snapshot")) == 1
+    assert _zustand(world) == ("regelt", False, None)
+
+
+# --- Regelnde und gesperrte Anlagen: unveraendert (gruen vor und nach dem Bau) -----------------------------------------
+
+@pytest.mark.usefixtures("sperre")
+def test_eine_anlage_mit_hebeln_geht_ohne_antwort_weiter_in_den_notbetrieb(world):
+    _start(world, konfiguration())
+    _warten(world, 3)
+    assert _zustand(world)[:2] == ("notbetrieb", True)
+    assert _meldung_offen(world, "notbetrieb")
+    _warten(world, 20)  # die naechste Telemetrie meldet ihn dem Server
+    assert world.link.of("telemetry")[-1]["failsafe_active"] is True
+
+
+@pytest.mark.usefixtures("sperre")
+def test_eine_anlage_mit_hebeln_verlaesst_den_notbetrieb_mit_der_antwort(world):
+    """client3: Schreibsperre, aber der Server antwortet."""
+    _start(world, konfiguration())
+    world.bedienung_senden(bedienung(21.0), 1)
+    _warten(world, 3)
+    assert _zustand(world)[1]
+    world.answer(LEVERS)
+    world.advance(1)
+    assert _zustand(world)[:2] == ("regelt", False)
+
+
+@pytest.mark.parametrize("ort", ["wurzel", "kreis"])
+def test_kein_feld_im_dokument_schaltet_den_notbetrieb_einer_anlage_mit_hebeln_ab(world, ort):
+    dokument = konfiguration()
+    (dokument if ort == "wurzel" else dokument["kreise"][0]).update(FELDER_DES_SERVERS)
+    _start(world, dokument)
+    _warten(world, 3)
+    assert _zustand(world)[:2] == ("notbetrieb", True)
+
+
+@pytest.mark.parametrize("status", ["skipped", "rejected"])
+def test_keine_serverantwort_schaltet_den_notbetrieb_einer_anlage_mit_hebeln_ab(world, status):
+    _start(world, konfiguration())
+    world.answer({}, status=status, code="nur_lesend")
+    _warten(world, 26 * 60)  # danach schweigt der Server, der naechste Tagestick bleibt unbeantwortet
+    assert _zustand(world)[:2] == ("notbetrieb", True)

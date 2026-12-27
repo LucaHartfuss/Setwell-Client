@@ -405,6 +405,12 @@ def ein_ungehuellter_treiber_erlaubt_keinen_lesebetrieb(w: Welt) -> None:
     assert _laufzeit_host(w).lesebetrieb_moeglich(object()) is False
 
 
+def ein_unbekannter_treiber_erwartet_eine_serverantwort(w: Welt) -> None:
+    """Nur ein Treiber, der nachweislich keinen Hebel hat, erwartet keine Antwort. Ein beliebiges Objekt gilt bei jedem Host als
+    regelnd (Notbetrieb bleibt scharf), und der Aufruf wirft nie."""
+    assert _laufzeit_host(w).antwort_erwartet(object()) is True
+
+
 def die_uhr_der_laufzeit_ist_synchron_wenn_der_zeitdienst_es_meldet(w: Welt) -> None:
     w.zeitdienst_setzen(True)
     assert _laufzeit_host(w).uhr_synchron() is True
@@ -478,6 +484,7 @@ PRUEFUNGEN = (
     ein_ungueltiger_fuehlerwert_wirft_signal_ungueltig, host_und_version,
     ohne_konfiguration_meldet_der_host_programm_nicht, ohne_zonendaten_meldet_der_host_programm_nicht,
     die_faehigkeiten_bestehen_die_vertragspruefung, ein_ungehuellter_treiber_erlaubt_keinen_lesebetrieb,
+    ein_unbekannter_treiber_erwartet_eine_serverantwort,
     die_uhr_der_laufzeit_ist_synchron_wenn_der_zeitdienst_es_meldet,
     die_uhr_der_laufzeit_traegt_die_zeiten_der_synchronen_antwort,
     die_uhr_der_laufzeit_ist_nicht_synchron_wenn_der_zeitdienst_es_verneint,
