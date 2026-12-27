@@ -51,6 +51,9 @@ class FunkAttrappe:
         self.zurueckgespielt = 0
         self.zurueckspielen_fehler = None
         self.ereignisse = []
+        self.clients = False
+        self.clients_fehler = None
+        self.clients_abfragen = 0
         self.anstoesse = []  # je Neustart von iwd ein "neustart"
         self.anstoss_fehler = None
         self.heilen_fehler = None
@@ -71,6 +74,12 @@ class FunkAttrappe:
 
     def hotspot_lebt(self):
         return self.offen and self.lebt
+
+    def hotspot_clients(self):
+        self.clients_abfragen += 1
+        if self.clients_fehler is not None:
+            raise self.clients_fehler
+        return self.clients
 
     def ergebnis_abholen(self):
         ergebnis, self.ergebnis = self.ergebnis, None
@@ -210,6 +219,49 @@ def hotspot_oeffnen(welt):
 
 
 # --- Hotspot oeffnen und schliessen ---
+
+def profil_fenster_am_ende(welt):
+    """Mit gespeichertem WLAN: Hotspot offen, 10 s vor dem regulaeren Ende des Fensters."""
+    welt.gespeichert = True
+    welt.dienst.takt()
+    welt.weiter(wlan.PROFIL_WARTEN_S + 10)
+    assert welt.funk.offen
+    welt.weiter(wlan.PROFIL_FENSTER_S - 20)
+    assert welt.funk.offen
+
+
+def test_ein_angemeldetes_geraet_haelt_das_fenster_ueber_das_regulaere_ende_offen(welt):
+    profil_fenster_am_ende(welt)
+    welt.funk.clients = True
+    welt.weiter(30)
+    assert welt.funk.offen
+    welt.weiter(wlan.HOTSPOT_NACHLAUF_S - 40)
+    assert welt.funk.offen
+    welt.weiter(50)  # der Takt sah das Ende erst bei 1220 s: der Deckel liegt bei 3020 s
+    assert not welt.funk.offen  # der Deckel greift trotz Geraet
+
+
+def test_ohne_angemeldetes_geraet_schliesst_das_fenster_nach_der_uhr(welt):
+    profil_fenster_am_ende(welt)
+    welt.weiter(30)
+    assert not welt.funk.offen
+
+
+def test_die_clients_werden_nur_bei_offenem_hotspot_abgefragt(welt):
+    welt.dienst.takt()
+    welt.weiter(5)
+    assert not welt.funk.offen
+    assert welt.funk.clients_abfragen == 0
+
+
+def test_eine_unerwartete_ausnahme_der_abfrage_heisst_kein_geraet(welt):
+    profil_fenster_am_ende(welt)
+    welt.funk.clients = True
+    welt.funk.clients_fehler = RuntimeError("unerwartet")
+    welt.weiter(30)
+    assert welt.funk.clients_abfragen > 0
+    assert not welt.funk.offen  # fail closed: das Fenster endet nach der Uhr, der Takt laeuft weiter
+
 
 def test_start_ohne_netz_wartet_und_oeffnet_dann_den_hotspot(welt):
     welt.dienst.takt()

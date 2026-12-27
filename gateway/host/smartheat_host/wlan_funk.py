@@ -42,6 +42,7 @@ from smartheat_host import diag, wlan
 from smartheat_host.wlan_uebergabe import passwort_pruefen, ssid_pruefen
 
 log = logging.getLogger(__name__)
+_AUTORISIERT = re.compile(r"[ \t]*authorized:[ \t]*yes[ \t]*")  # Zeile im Station-Block von `iw station dump`
 
 ARBEITSORDNER = "/run/smartheat-wlan-priv"  # nicht in den Container eingehaengt (dort liegt nur der Uebergabe-Socket)
 NETWORKD_DATEI = "/run/systemd/network/60-smartheat-hotspot.network"
@@ -58,6 +59,7 @@ HOSTAPD_BEREIT = "AP-ENABLED"
 DNSMASQ_BEREIT = "started,"  # "dnsmasq: started, version ..." (LC_ALL=C)
 
 BEFEHL_FRIST_S = 20.0
+STATION_ABFRAGE_FRIST_S = 3.0  # iw station dump im 2-s-Takt des Hotspot-Fensters: haengt iw, blockiert es sonst den Dienst
 HOSTAPD_FRIST_S = 15.0  # bis hostapd "AP-ENABLED" meldet
 HOTSPOT_ADRESSE_FRIST_S = 10.0  # nach AP-ENABLED, bis networkd die Hotspot-Adresse an wlan0 gesetzt hat
 BEENDEN_FRIST_S = 5.0  # terminate -> kill
@@ -369,6 +371,30 @@ class FunkAnbindung:
         """hostapd und dnsmasq laufen noch (False, wenn kein Hotspot offen ist oder einer der beiden sich beendet hat)."""
         return (self._prozess is not None and self._prozess.poll() is None
                 and self._dns is not None and self._dns.poll() is None)
+
+    def hotspot_clients(self) -> bool:
+        """Ist ein Geraet am offenen Hotspot angemeldet (`iw station dump` zeigt eine Station mit `authorized: yes`, also
+        bestandenem Handshake; nur assoziierte Stationen zaehlen nicht)? Ohne offenen Hotspot, bei Fehlschlag,
+        Zeitueberschreitung oder unlesbarer Ausgabe `False`: dann endet das Fenster nach der Uhr. Ein Fehler der Abfrage
+        wird mit dem Ausnahmetyp (ohne MAC) geloggt."""
+        if not self.hotspot_offen:
+            return False
+        try:
+            rc, ausgabe = self._laeufer.ausfuehren(["iw", "dev", SCHNITTSTELLE, "station", "dump"], STATION_ABFRAGE_FRIST_S)
+        except OSError as fehler:  # auch TimeoutError
+            log.warning("Hotspot-Clients nicht lesbar: %s", type(fehler).__name__)
+            return False
+        if rc != 0:
+            return False
+        im_block = autorisiert = False  # Block der aktuellen Station
+        for zeile in ausgabe.splitlines():
+            if zeile.startswith("Station "):
+                if autorisiert:
+                    return True
+                im_block, autorisiert = True, False
+            elif im_block and _AUTORISIERT.fullmatch(zeile):
+                autorisiert = True
+        return autorisiert
 
     def ergebnis_abholen(self) -> str | None:
         """Ergebnis des letzten Verbindungsversuchs (`wlan.VERSUCH_ERFOLG`, `VERSUCH_PASSWORT_FALSCH`, `VERSUCH_NETZ_FEHLT`),

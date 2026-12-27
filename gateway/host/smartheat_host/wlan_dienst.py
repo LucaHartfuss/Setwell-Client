@@ -46,6 +46,7 @@ class Funk(Protocol):
     @property
     def hotspot_offen(self) -> bool: ...
     def hotspot_lebt(self) -> bool: ...
+    def hotspot_clients(self) -> bool: ...
     def hotspot_oeffnen(self, ssid: str, pmk_hex: str) -> None: ...
     def hotspot_tabelle_da(self) -> bool: ...
     def hotspot_schliessen_still(self) -> bool: ...
@@ -156,6 +157,7 @@ class Dienst:
         self._uebergabe.versuch_ausfuehren()  # ein angenommenes "verbinden": synchron, hier und nicht im Socket-Handler
         kabel, drahtlos = self._adressen()
         eingabe = wlan.Eingabe(
+            hotspot_client=self._client_angemeldet(),
             sekunden=self._uhr() - self._start, kabel_adresse=bool(kabel), wlan_adresse=bool(drahtlos),
             profil_gespeichert=self._profil_gespeichert(), uebernommen=self._uebernommen(), probestart=self._probestart(),
             laufzeit_lebt=self._laufzeit_lebt(),
@@ -195,6 +197,17 @@ class Dienst:
         self._diag_schreiben()
 
     # --- Funk ---
+
+    def _client_angemeldet(self) -> bool:
+        """Ist ein Geraet am offenen Hotspot angemeldet? Jeder Zweifel (Hotspot nicht offen, Abfrage scheitert) heisst nein:
+        das Fenster endet dann nach der Uhr."""
+        if not (self._funk.hotspot_offen and self._funk.hotspot_lebt()):
+            return False
+        try:
+            return self._funk.hotspot_clients() is True  # die Funk-Anbindung faengt und loggt Fehler der Abfrage selbst
+        except Exception as fehler:  # noqa: BLE001 - jeder unerwartete Fehler heisst "kein Geraet" (fail closed), der Takt laeuft weiter
+            log.warning("Abfrage der Hotspot-Stationen gescheitert: %s", type(fehler).__name__)
+            return False
 
     def _wlan_anstossen(self, eingabe: wlan.Eingabe) -> None:
         """Nach dem Start haengt iwd beim Autoconnect mitunter in `connecting`, ohne weiteres Ereignis (Stromschnitt, Boot
