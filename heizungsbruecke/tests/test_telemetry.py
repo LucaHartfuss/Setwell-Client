@@ -801,7 +801,7 @@ def test_ein_dauerhaft_fehlendes_feld_warnt_beim_wechsel_und_einmal_am_tag(caplo
         caplog.clear()
         uhr[0] += sekunden
         with caplog.at_level(logging.INFO, logger="smartheat_runtime.telemetry"):
-            telemetry.run_telemetry_tick(manifest, signals, MagicMock(), False, False, kreis=kreis)
+            telemetry.run_telemetry_tick(manifest, signals, MagicMock(spec=MqttChannel), False, False, kreis=kreis)
         return [(satz.levelname, rolle in satz.getMessage()) for satz in caplog.records]
 
     assert takt(kaputt) == [("WARNING", True)]
@@ -823,7 +823,7 @@ def test_ein_wert_der_keine_zahl_ist_zaehlt_als_ausfall_und_nicht_als_wieder_da(
     manifest = ChannelManifest(refs={"room_actual": "raum", rolle: "feld"})
     with caplog.at_level(logging.INFO, logger="smartheat_runtime.telemetry"):
         for _ in range(3):
-            telemetry.run_telemetry_tick(manifest, signale, MagicMock(), False, False, kreis=1)
+            telemetry.run_telemetry_tick(manifest, signale, MagicMock(spec=MqttChannel), False, False, kreis=1)
             uhr[0] += 7200
     assert [(satz.levelname, rolle in satz.getMessage()) for satz in caplog.records] == [("WARNING", True)]
 
