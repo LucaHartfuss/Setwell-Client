@@ -64,6 +64,9 @@ class Runtime:
     # nie (abo.lesebetrieb_beginnen). Beides nicht persistiert: der Neustart entscheidet neu.
     lesebetrieb_moeglich: bool = False
     lesebetrieb: bool = False
+    # Schuldet der Server diesem Kreis eine Antwort auf seinen Snapshot? Host.antwort_erwartet, einmal beim Start gelesen
+    # und danach nie geaendert; falsch nur bei einem Treiber ohne Hebel (delivery.Published). Nicht persistiert.
+    antwort_erwartet: bool = True
     # Durchsetzung (enforce.py): der mit dem laufenden Tick als KPI gesendete, schon
     # zurueckgesetzte Eingriff (wird nach der Serverantwort geloescht).
     manual_override_sent: dict | None = None

@@ -1,6 +1,8 @@
 """Notbetrieb heisst: der Server schuldet eine Antwort und schweigt. Einem Kreis, dessen Treiber keinen Hebel hat (Weishaupt
 Modbus), antwortet der Server nie; sein Schweigen ist dort kein Fehler. Jeder Kreis mit Hebel geht ohne Antwort weiter in
 den Notbetrieb, auch unter der Schreibsperre. Das entscheidet allein der Host am Treiber, nie Dokument oder Server."""
+from types import SimpleNamespace
+
 import pytest
 from configs import SENSOR, bedienung, dokumente_schreiben, konfiguration
 from test_weishaupt_lesebetrieb import Leser, _weishaupt_dokument
@@ -8,7 +10,8 @@ from world import GatewayWorld
 
 from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers import registry
-from smartheat_runtime import delivery
+from smartheat_gateway.host import GatewayHost
+from smartheat_runtime import delivery, ticks
 
 LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
 FELDER_DES_SERVERS = {"nur_lesend": True, "readonly": True, "antwort_erwartet": False}
@@ -101,6 +104,50 @@ def test_eine_leseanlage_ohne_verbindung_holt_den_snapshot_nach_und_bleibt_ohne_
     _warten(world, 5)
     assert len(world.link.of("up/snapshot")) == 1
     assert _zustand(world) == ("regelt", False, None)
+
+
+def test_ein_gescheitertes_senden_an_einer_leseanlage_bleibt_offen_und_geht_beim_verbinden_hinaus(world, monkeypatch):
+    """Kein Notbetrieb und keine Entwarnung, solange nichts hinausging; das naechste Verbinden sendet denselben Tick."""
+    echt = ticks.publish_snapshot
+
+    def kaputt(*args, **kwargs):
+        raise RuntimeError("publish")
+
+    monkeypatch.setattr(ticks, "publish_snapshot", kaputt)
+    _start(world, _weishaupt_dokument())
+    _warten(world, 10)
+    offen = world.result.store.state.delivery.pending
+    assert offen is not None and not world.link.of("up/snapshot")
+    assert _zustand(world) == ("regelt", False, None)
+    monkeypatch.setattr(ticks, "publish_snapshot", echt)
+    world.connect()
+    _warten(world, 1)
+    assert [s["seq"] for s in world.link.of("up/snapshot")] == [offen.seq]
+    assert world.result.store.state.delivery.pending is None
+
+
+class _Treiber:
+    def __init__(self, antworten):
+        self.description = SimpleNamespace(lever_set=SimpleNamespace(levers=tuple(antworten)))
+        self._antworten = antworten
+
+    def has(self, lever):
+        if isinstance(self._antworten[lever], Exception):
+            raise self._antworten[lever]
+        return self._antworten[lever]
+
+
+@pytest.mark.parametrize("antworten, erwartet", [
+    ({"curve": False, "level": False}, False),
+    ({"curve": False, "level": True}, True),
+    ({"curve": True, "level": True}, True),
+    ({"curve": False, "level": None}, True),
+    ({"curve": False, "level": RuntimeError("Bus")}, True),
+    ({}, True),
+], ids=["kein_hebel", "ein_hebel", "alle_hebel", "unklar", "fehler", "leerer_hebelsatz"])
+def test_nur_ein_treiber_nachweislich_ohne_hebel_erwartet_keine_antwort(antworten, erwartet):
+    host = GatewayHost.__new__(GatewayHost)  # die Methode nutzt nur den Treiber
+    assert host.antwort_erwartet(_Treiber(antworten)) is erwartet
 
 
 # --- Regelnde und gesperrte Anlagen: unveraendert (gruen vor und nach dem Bau) -----------------------------------------

@@ -177,6 +177,10 @@ class HaHost:
         """Im HA-Add-on gibt es keine Schreibsperre: nach dem Ende des Abos bleibt es beim Ruhezustand."""
         return False
 
+    def antwort_erwartet(self, binding: object) -> bool:
+        """Das HA-Add-on regelt jeden Kreis: der Server schuldet immer eine Antwort."""
+        return True
+
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und die Soll-Entity fuers Soll-Ende im Ruhezustand (nur lesend, wirft nie): None ohne
         gemerkten Wunsch, ohne Bindung oder wenn die Soll-Entity keine Climate-Entity (also nicht schreibbar) ist."""

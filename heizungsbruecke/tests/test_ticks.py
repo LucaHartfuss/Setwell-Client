@@ -27,7 +27,8 @@ def _safety(heat_limit_max=20.0):
     )
 
 
-def _rt(ha, manifest, store, override=None, mqtt=None, clock=None, zone_prepared=True, geltendes_soll=None, plan=True):
+def _rt(ha, manifest, store, override=None, mqtt=None, clock=None, zone_prepared=True, geltendes_soll=None, plan=True,
+        antwort_erwartet=True):
     """Laufzeit-Sicht von ticks._attempt mit echter Pipeline (Vaillant) und dem MQTT-Kanal als Port.
     zone_prepared: die Zone wurde in diesem Prozess vorbereitet (Runtime.zone_prepared); geltendes_soll: das Ergebnis des
     letzten lokalen Checks, plan: ob die Dokumente eine Planeingabe hergeben."""
@@ -36,7 +37,7 @@ def _rt(ha, manifest, store, override=None, mqtt=None, clock=None, zone_prepared
     config = SimpleNamespace(kreis=1, plan_source=lambda: object() if plan else None, zustand_source=lambda: "in_betrieb")
     return SimpleNamespace(manifest=manifest, signals=ha, mqtt_client=mqtt, store=store, override=override,
                            manual_override_seq=None, manual_override_sent=None, zone_prepared=zone_prepared, config=config,
-                           geltendes_soll=geltendes_soll)
+                           geltendes_soll=geltendes_soll, antwort_erwartet=antwort_erwartet)
 
 
 @pytest.mark.parametrize("art, soll", [("wunsch", 21.0), ("absenkung", 18.0), ("aufheizen", 21.0), ("abwesend", 17.0),
@@ -202,8 +203,32 @@ def test_first_start_snapshot_reports_the_written_start_shift_not_the_stale_zone
 
 
 def test_fallback_follow_up_keeps_the_retry_chain_alive():
-    assert ticks._fallback_follow_up(delivery.Attempt(seq="s1", trigger="daily")) == delivery.Published(seq="s1")
-    assert ticks._fallback_follow_up(delivery.EndEmergencyBoost()) is None
+    rt = SimpleNamespace(antwort_erwartet=True)
+    assert ticks._fallback_follow_up(rt, delivery.Attempt(seq="s1", trigger="daily")) == delivery.Published(seq="s1")
+    assert ticks._fallback_follow_up(rt, delivery.EndEmergencyBoost()) is None
+
+
+def test_ohne_erwartete_antwort_gilt_ein_gescheiterter_versuch_als_nicht_gesendet():
+    """Sonst endete der Tick mit einer Entwarnung, obwohl nichts hinausging."""
+    rt = SimpleNamespace(antwort_erwartet=False)
+    assert ticks._fallback_follow_up(rt, delivery.Attempt(seq="s1", trigger="daily")) == delivery.Published(
+        seq="s1", unsent=True, antwort_erwartet=False)
+
+
+@pytest.mark.parametrize("fall, unsent", [("gesendet", False), ("fehler", True), ("getrennt", True)])
+def test_jeder_versuch_traegt_das_kennzeichen_des_kreises(make_store, clock, monkeypatch, fall, unsent):
+    ha = FakeHa()
+    ha.states["sensor.room_target"] = 21.0
+    ha.states["climate.zone::temperature"] = 22.0
+    manifest = ChannelManifest(refs={"room_target": "sensor.room_target", "shift_current": "climate.zone::temperature"})
+    rt = _rt(ha, manifest, make_store(), mqtt=None if fall == "getrennt" else FakeMqttChannel(), clock=clock,
+             antwort_erwartet=False)
+    if fall == "fehler":
+        def kaputt(*args, **kwargs):
+            raise RuntimeError("publish")
+        monkeypatch.setattr(ticks, "publish_snapshot", kaputt)
+    clock.advance(SETTLE + 1)
+    assert ticks._attempt(rt, "s1", "daily") == delivery.Published(seq="s1", unsent=unsent, antwort_erwartet=False)
 
 
 class _LaggingPlantHa:

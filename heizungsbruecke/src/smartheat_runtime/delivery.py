@@ -120,6 +120,9 @@ class ReadInvalid:
 class Published:
     seq: str
     unsent: bool = False  # ohne Broker-Verbindung nicht gesendet (N3)
+    # Falsch nur fuer einen Kreis, dessen Treiber keinen Hebel hat (Runtime.antwort_erwartet): der Server antwortet ihm
+    # nie, sein Schweigen ist dort kein Ausfall.
+    antwort_erwartet: bool = True
 
 
 @dataclass(frozen=True)
@@ -310,9 +313,13 @@ def _published(state, event):
     pending = state.pending
     if pending is None or pending.seq != event.seq:
         return state, []
+    if not event.antwort_erwartet and not event.unsent:
+        return _erledigt(state)  # mit dem Senden ist alles getan
     gen = pending.gen + 1
-    new_pending = replace(pending, phase=PHASE_AWAITING_ACK, gen=gen, unsent=event.unsent)
-    return replace(state, pending=new_pending), [ScheduleAckTimeout(pending.seq, gen, ACK_TIMEOUT_SECONDS)]
+    new_state = replace(state, pending=replace(pending, phase=PHASE_AWAITING_ACK, gen=gen, unsent=event.unsent))
+    if not event.antwort_erwartet:
+        return new_state, []  # nicht gesendet: ohne Frist offen, das Verbinden oder der naechste Tick sendet
+    return new_state, [ScheduleAckTimeout(pending.seq, gen, ACK_TIMEOUT_SECONDS)]
 
 
 def _notbetrieb_end(state) -> list:
@@ -357,6 +364,11 @@ def _ack(state, event):
     if event.status == STATUS_REJECTED:
         fault = DataFault(SOURCE_SERVER, (event.code or _NO_CODE,))
         return _answered_with_fault(state, fault, NOTIFY_DATENFEHLER_SERVER)
+    return _erledigt(state)
+
+
+def _erledigt(state):
+    """Der offene Tick ist abgeschlossen: Zaehler zurueck, Notbetrieb und Datenfehler enden mit Entwarnung."""
     actions = _notbetrieb_end(state)
     if state.datenfehler is not None:
         # Auch bei einem Datentraegerfehler: er hat eine gemeldete Stoerung ersetzt, deren Meldung

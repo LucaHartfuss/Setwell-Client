@@ -62,14 +62,19 @@ DEVICES_WAIT_SECONDS = 60.0
 NOT_CONFIGURED_HINT = "Gateway ist noch nicht eingerichtet - die Einrichtung laeuft im SmartHeat-Portal."
 
 
+def ohne_hebel(driver) -> bool:
+    """Hat der Treiber keinen einzigen Hebel seines Hebelsatzes, liest er also nur? Das entscheidet allein der Treiber,
+    weder Konfiguration noch Hebelsatz-Name noch Server. Nur ein ausdrueckliches False je Hebel zaehlt als Nachweis."""
+    levers = driver.description.lever_set.levers
+    return bool(levers) and all(driver.has(hebel) is False for hebel in levers)
+
+
 def build_manifest(driver, raeume: tuple[tuple[int, tuple[str, ...]], ...] = ()) -> ChannelManifest:
     """`raeume`: (Nummer, Fuehler) je Raum mit Fuehler; jeder bekommt die Referenz `raum:<n>`."""
     refs = {"room_actual": REF_ROOM_MEAN, "room_target": REF_ROOM_TARGET, **driver.signals()}
     lever_set = driver.description.lever_set
-    # Nur der Treiber entscheidet, ob er nur liest: ohne einen einzigen Hebel gelten die Lese-Rollen, sonst alle Rollen
-    # des Hebelsatzes. Weder Konfiguration noch Hebelsatz-Name noch Server schalten das um.
-    nur_lesend = not any(driver.has(hebel) for hebel in lever_set.levers)
-    pflicht = REQUIRED_ROLES_READONLY if nur_lesend else REQUIRED_ROLES_BY_LEVER_SET[lever_set.id]
+    # ohne einen einzigen Hebel gelten die Lese-Rollen, sonst alle Rollen des Hebelsatzes
+    pflicht = REQUIRED_ROLES_READONLY if ohne_hebel(driver) else REQUIRED_ROLES_BY_LEVER_SET[lever_set.id]
     missing = [role for role in pflicht if role not in refs]
     if missing:
         raise ManifestError(f"Treiber liefert Pflicht-Rollen nicht: {', '.join(missing)}")
@@ -175,6 +180,16 @@ class GatewayHost:
     def lesebetrieb_moeglich(self, binding: object) -> bool:
         """Lesebetrieb ohne Abo nur bei Schreibsperre und gehuelltem Treiber (`betriebsart.lesebetrieb_moeglich`)."""
         return betriebsart.lesebetrieb_moeglich(binding)
+
+    def antwort_erwartet(self, binding: object) -> bool:
+        """False nur fuer einen Treiber, der nachweislich keinen Hebel hat (`ohne_hebel`); jeder Fehler ergibt True, der
+        Notbetrieb bleibt dann scharf. Die Schreibsperre ist kein Merkmal: auch ein gesperrter Kreis mit Hebeln bekommt
+        Antworten."""
+        try:
+            return not ohne_hebel(binding)
+        except Exception as error:
+            logger.warning("Hebel des Treibers nicht lesbar (%s), Serverantwort wird erwartet", type(error).__name__)
+            return True
 
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und das Thermostat fuers Soll-Ende im Ruhezustand (nur lesend, wirft nie): None ohne

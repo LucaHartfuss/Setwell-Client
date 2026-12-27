@@ -206,6 +206,12 @@ class Host(Protocol):
         kommt nie aus Dokument, Umgebung oder Server. Wirft nie."""
         ...
 
+    def antwort_erwartet(self, binding: object) -> bool:
+        """Schuldet der Server diesem Kreis eine Antwort auf seinen Snapshot? False nur, wenn `binding` (der Treiber des
+        Kreises) nachweislich keinen einzigen Hebel hat; dann loest das Schweigen des Servers keinen Notbetrieb aus. Im
+        Zweifel True. Der Wert kommt nie aus Dokument, Umgebung oder Server. Wirft nie."""
+        ...
+
     def soll_ende(self) -> SollEnde | None:
         """Der gemerkte Wunsch und die Soll-Quelle fuers Soll-Ende ohne laufende Regelung (Ruhezustand, Abmelden); nur
         lesend (legt keine Datei an). None, wenn kein Wunsch gemerkt ist oder die Quelle nicht schreibbar ist; wirft nie."""
@@ -994,6 +1000,7 @@ def start(host: Host, clock: Callable[[], float] = time.monotonic, *,
         notifier=notifier, neustart=neustart, status=status, clock=clock, texts=host.texts,
         uhr_vertrauen=uhr.UhrVertrauen(host.uhr_antwort, clock=clock),
         lesebetrieb_moeglich=host.lesebetrieb_moeglich(loaded.binding),
+        antwort_erwartet=host.antwort_erwartet(loaded.binding),
     )
     # Lief der Kreis zuvor unter der Schreibsperre, sind seine Ursprungswerte veraltet: vor jedem Schreiben neu merken.
     if host.ursprung_offen():

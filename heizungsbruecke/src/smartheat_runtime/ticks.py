@@ -84,17 +84,24 @@ def deliver(rt: Runtime, event) -> None:
                 follow_up = _execute(rt, action)
             except Exception:
                 logger.exception("Zustell-Aktion %r fehlgeschlagen", action)
-                follow_up = _fallback_follow_up(action)
+                follow_up = _fallback_follow_up(rt, action)
             if follow_up is not None:
                 pending_events.append(follow_up)
 
 
-def _fallback_follow_up(action):
+def _versuch_gescheitert(rt: Runtime, seq: str) -> delivery.Published:
+    """Der Snapshot ging trotz Verbindung nicht hinaus. Erwartet der Kreis eine Antwort, plant der Ack-Timeout den
+    naechsten Versuch. Ohne erwartete Antwort gilt er als nicht gesendet: der Tick bleibt offen, statt mit einer
+    Entwarnung zu enden, und geht mit dem naechsten Verbinden oder dem naechsten Tick hinaus."""
+    return delivery.Published(seq=seq, unsent=not rt.antwort_erwartet, antwort_erwartet=rt.antwort_erwartet)
+
+
+def _fallback_follow_up(rt: Runtime, action):
     """Ohne Rueckmeldung bliebe der offene Tick ohne Zeitplaneintrag haengen: ein gescheiterter
-    Versuch zaehlt wie ein Publish ohne Antwort, eine gescheiterte Abo-Abfrage wie
+    Versuch zaehlt wie ein Publish ohne Antwort (`_versuch_gescheitert`), eine gescheiterte Abo-Abfrage wie
     "unbekannt" (fail-open)."""
     if isinstance(action, delivery.Attempt):
-        return delivery.Published(seq=action.seq)
+        return _versuch_gescheitert(rt, action.seq)
     if isinstance(action, delivery.QueryEntitlement):
         return delivery.EntitlementChecked(seq=action.seq, status=entitlement.UNKNOWN)
     return None
@@ -123,7 +130,7 @@ def _execute(rt: Runtime, action):
 
 def _attempt(rt: Runtime, seq: str, trigger: str):
     """Hebel, Raum-Soll und room_actual frisch lesen; bei ungueltigem Wert kein Publish
-    (ReadInvalid). Auch ein Publish-Fehler meldet Published: der Ack-Timeout plant dann den
+    (ReadInvalid). Auch ein Publish-Fehler meldet Published (`_versuch_gescheitert`): der Ack-Timeout plant dann den
     naechsten Versuch, die Retry-Kette reisst nie ab."""
     # Kurz nach einem eigenen Schreiben (erster Start: _prime schreibt die Startverschiebung, der
     # erzwungene Tick folgt Sekunden spaeter; eine Soll-Aenderung kurz vor dem Tagestick) zeigt HA bei
@@ -159,7 +166,7 @@ def _attempt(rt: Runtime, seq: str, trigger: str):
         # langen Ausfall einen Stunden alten Messwertsatz nachliefern. Das (Wieder-)Verbinden
         # startet den Versuch sofort neu (N3), sonst plant der Ack-Timeout den naechsten.
         logger.warning("Snapshot (seq=%s) nicht gesendet, keine MQTT-Verbindung", seq)
-        return delivery.Published(seq=seq, unsent=True)
+        return delivery.Published(seq=seq, unsent=True, antwort_erwartet=rt.antwort_erwartet)
     # Durchsetzungs-KPI: der beim ersten erfolgreichen Publish dieser seq gepinnte Eintrag reist bei jedem
     # Retry unveraendert mit; ein zwischenzeitlich neu erkannter Eingriff wartet auf die naechste
     # seq (siehe Runtime.manual_override_seq).
@@ -178,8 +185,9 @@ def _attempt(rt: Runtime, seq: str, trigger: str):
         rt.manual_override_seq = seq
         logger.info("Voller Snapshot veroeffentlicht (seq=%s, trigger=%s)", seq, trigger)
     except Exception:
-        logger.exception("Snapshot (seq=%s) konnte nicht veroeffentlicht werden - Retry nach dem Ack-Timeout", seq)
-    return delivery.Published(seq=seq)
+        logger.exception("Snapshot (seq=%s) konnte nicht veroeffentlicht werden", seq)
+        return _versuch_gescheitert(rt, seq)
+    return delivery.Published(seq=seq, antwort_erwartet=rt.antwort_erwartet)
 
 
 # Praefix je Stoerungsquelle fuer den Meldezustand "datenfehler"; abgeleitet aus
