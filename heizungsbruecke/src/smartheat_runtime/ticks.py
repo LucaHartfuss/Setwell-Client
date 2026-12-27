@@ -177,16 +177,19 @@ def _attempt(rt: Runtime, seq: str, trigger: str):
     gemeldet = soll_meldung.gemeldet(rt)  # mit Plan das geltende Soll, sonst der gelesene Wert wie bisher
     room_target = read.room_target if gemeldet is None or gemeldet.soll is None else gemeldet.soll
     try:
-        publish_snapshot(
+        angenommen = publish_snapshot(
             rt.mqtt_client, seq=seq, trigger=trigger, room_target=room_target, levers=read.levers,
             manual_override=pending_override, readonly=read.readonly, kreis=rt.config.kreis,
         )
         rt.manual_override_sent = pending_override
         rt.manual_override_seq = seq
-        logger.info("Voller Snapshot veroeffentlicht (seq=%s, trigger=%s)", seq, trigger)
     except Exception:
         logger.exception("Snapshot (seq=%s) konnte nicht veroeffentlicht werden", seq)
         return _versuch_gescheitert(rt, seq)
+    if not angenommen:
+        logger.warning("Snapshot (seq=%s) von der Verbindung nicht angenommen", seq)
+        return _versuch_gescheitert(rt, seq)
+    logger.info("Voller Snapshot veroeffentlicht (seq=%s, trigger=%s)", seq, trigger)
     return delivery.Published(seq=seq, antwort_erwartet=rt.antwort_erwartet)
 
 

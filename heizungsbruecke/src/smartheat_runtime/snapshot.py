@@ -102,9 +102,10 @@ def read_snapshot(manifest: ChannelManifest, signals, binding, known: Mapping[st
 def publish_snapshot(
     mqtt_client, seq: str, trigger: str | None, room_target: float, levers: dict[str, float],
     manual_override: dict | None = None, readonly: tuple[str, ...] = (), *, kreis: int,
-) -> None:
+) -> bool:
     """Eine Nachricht auf up/snapshot (Schema 5) fuer den Kreis `kreis`; manual_override nur, wenn einer ansteht.
-    `readonly` nennt die nur gelesenen Hebel (Weishaupt-Basis: Steigung), sonst leer."""
+    `readonly` nennt die nur gelesenen Hebel (Weishaupt-Basis: Steigung), sonst leer. False, wenn die Verbindung sie nicht
+    angenommen hat."""
     payload = {
         "schema": SNAPSHOT_SCHEMA_VERSION,
         "kreis": kreis,
@@ -117,4 +118,4 @@ def publish_snapshot(
     }
     if manual_override is not None:
         payload[MANUAL_OVERRIDE_KEY] = {field: manual_override[field] for field in MANUAL_OVERRIDE_FIELDS}
-    mqtt_client.publish_snapshot(payload)
+    return mqtt_client.publish_snapshot(payload)

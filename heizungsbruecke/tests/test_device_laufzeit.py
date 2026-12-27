@@ -7,8 +7,11 @@ from smartheat_runtime.worker import RegulationWorker
 class Link:
     def __init__(self):
         self.sent, self.connected, self.failures = [], True, 0
+        self.nimmt_an = True
 
     def publish(self, name, payload):
+        if not self.nimmt_an:
+            return None
         self.sent.append((name, payload))
         return len(self.sent)
 
@@ -21,6 +24,17 @@ def test_snapshot_carries_the_effective_room_target():
     link = Link()
     _channel(link).publish_snapshot({"schema": 5, "kreis": 1, "seq": "s", "room_target": 21.5, "levers": {}})
     assert link.sent == [("up/snapshot", {"schema": 5, "kreis": 1, "seq": "s", "room_target": 21.5, "levers": {}})]
+
+
+def test_der_kanal_sagt_ob_der_snapshot_an_die_verbindung_ging():
+    link = Link()
+    channel = _channel(link)
+    assert channel.publish_snapshot({"seq": "s"}) is True
+    link.nimmt_an = False  # getrennt, zu gross oder von paho abgelehnt
+    assert channel.publish_snapshot({"seq": "s"}) is False
+    link.nimmt_an = True
+    channel.stop()
+    assert channel.publish_snapshot({"seq": "s"}) is False
 
 
 def test_telemetry_goes_to_the_telemetry_topic():

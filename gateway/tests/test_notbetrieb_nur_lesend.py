@@ -5,12 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 from configs import SENSOR, bedienung, dokumente_schreiben, konfiguration
+from test_vicare_driver import BINDING, PARAMETER
 from test_weishaupt_lesebetrieb import Leser, _weishaupt_dokument
 from world import GatewayWorld
 
 from smartheat_gateway import betriebsart
 from smartheat_gateway.drivers import registry
+from smartheat_gateway.drivers.vicare_cloud.driver import ViCareCloudDriver
 from smartheat_gateway.host import GatewayHost
+from smartheat_gateway.paths import Paths
 from smartheat_runtime import delivery, ticks
 
 LEVERS = {"curve": 1.4, "level": 3.0, "room_setpoint": 20.0}
@@ -106,24 +109,53 @@ def test_eine_leseanlage_ohne_verbindung_holt_den_snapshot_nach_und_bleibt_ohne_
     assert _zustand(world) == ("regelt", False, None)
 
 
-def test_ein_gescheitertes_senden_an_einer_leseanlage_bleibt_offen_und_geht_beim_verbinden_hinaus(world, monkeypatch):
+def _senden_stoeren(world, monkeypatch, art):
+    """`ausnahme`: der Versuch wirft; `verschluckt`: der Link nimmt den Snapshot nicht an und meldet nur None."""
+    if art == "ausnahme":
+        def kaputt(*args, **kwargs):
+            raise RuntimeError("publish")
+        monkeypatch.setattr(ticks, "publish_snapshot", kaputt)
+        return
+    echt = world.link.publish
+    monkeypatch.setattr(world.link, "publish",
+                        lambda name, payload: None if name == "up/snapshot" else echt(name, payload))
+
+
+@pytest.mark.parametrize("art", ["ausnahme", "verschluckt"])
+def test_ein_gescheitertes_senden_an_einer_leseanlage_bleibt_offen_und_geht_beim_verbinden_hinaus(world, monkeypatch, art):
     """Kein Notbetrieb und keine Entwarnung, solange nichts hinausging; das naechste Verbinden sendet denselben Tick."""
-    echt = ticks.publish_snapshot
-
-    def kaputt(*args, **kwargs):
-        raise RuntimeError("publish")
-
-    monkeypatch.setattr(ticks, "publish_snapshot", kaputt)
-    _start(world, _weishaupt_dokument())
-    _warten(world, 10)
-    offen = world.result.store.state.delivery.pending
-    assert offen is not None and not world.link.of("up/snapshot")
-    assert _zustand(world) == ("regelt", False, None)
-    monkeypatch.setattr(ticks, "publish_snapshot", echt)
+    _start(world, _weishaupt_dokument(), verbinden=False)
+    with monkeypatch.context() as stoerung:
+        _senden_stoeren(world, stoerung, art)
+        world.connect()
+        _warten(world, 10)
+        offen = world.result.store.state.delivery.pending
+        assert offen is not None and not world.link.of("up/snapshot")
+        assert _zustand(world) == ("regelt", False, None)
     world.connect()
     _warten(world, 1)
     assert [s["seq"] for s in world.link.of("up/snapshot")] == [offen.seq]
     assert world.result.store.state.delivery.pending is None
+
+
+@pytest.mark.parametrize("art", ["ausnahme", "verschluckt"])
+def test_ein_gescheitertes_senden_an_einer_regelnden_anlage_endet_im_notbetrieb_mit_notfall_boost(world, monkeypatch, art):
+    monkeypatch.setattr(betriebsart, "GESPERRT", False)
+    _start(world, konfiguration(), verbinden=False)
+    _senden_stoeren(world, monkeypatch, art)
+    world.connect()
+    _warten(world, 20, temperatur=15.0)
+    assert not world.link.of("up/snapshot")
+    assert _zustand(world)[:2] == ("notbetrieb", True)
+    assert world.result.store.state.emergency_boost_active
+
+
+@pytest.mark.usefixtures("sperre")
+def test_der_echte_vicare_treiber_erwartet_immer_eine_antwort(tmp_path, clock):
+    """Auch ungemeldet und ohne Daten, gehuellt wie ungehuellt."""
+    treiber = ViCareCloudDriver(PARAMETER, Paths(tmp_path), clock=clock, description=BINDING)
+    host = GatewayHost.__new__(GatewayHost)  # die Methode nutzt nur den Treiber
+    assert host.antwort_erwartet(betriebsart.huelle(treiber)) is True
 
 
 class _Treiber:

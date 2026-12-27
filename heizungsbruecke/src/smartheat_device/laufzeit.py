@@ -33,9 +33,8 @@ class RuntimeChannel:
     def is_connected(self) -> bool:
         return not self._stopped and self._connected()
 
-    def publish_snapshot(self, payload: dict) -> None:
-        if not self._stopped:
-            self._publish("up/snapshot", payload)
+    def publish_snapshot(self, payload: dict) -> bool:
+        return not self._stopped and self._publish("up/snapshot", payload) is not None
 
     def publish_telemetry(self, payload: dict) -> None:
         if not self._stopped:

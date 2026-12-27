@@ -2,6 +2,9 @@
 
 ## 1.2.1
 
+- Anlage, die nur gelesen wird (Weishaupt): Das Gateway meldet keinen Notbetrieb mehr, nur weil der Server nicht antwortet; einer
+  solchen Anlage antwortet er absichtlich nie. Ein mit 1.2.0 gespeicherter Notbetrieb endet nach dem Update von selbst. Anlagen,
+  die Setwell regelt, gehen ohne Serverantwort weiter nach etwa einer Minute in den Notbetrieb.
 - Weishaupt, nur lesend: Fehlt der Vorlauf oder der Rücklauf beim Start des Gateways, erscheint er, sobald die Wärmepumpe ihn
   wieder liefert; bisher blieb er bis zum nächsten Neustart leer.
 - Protokoll: Ein Messwert, der fehlt oder ständig wechselt, erzeugt je Messwert und Heizkreis eine Warnung beim Ausfall und danach

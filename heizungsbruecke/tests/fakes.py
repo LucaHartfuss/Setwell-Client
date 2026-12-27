@@ -121,8 +121,9 @@ class FakeMqttChannel:
     def is_connected(self) -> bool:
         return self.connected
 
-    def publish_snapshot(self, payload: dict) -> None:
+    def publish_snapshot(self, payload: dict) -> bool:
         self.snapshots.append(copy.deepcopy(payload))
+        return True
 
     def publish_telemetry(self, payload: dict) -> None:
         self.telemetry.append(copy.deepcopy(payload))

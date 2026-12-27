@@ -3,6 +3,7 @@ Vorgabe bleibt „Antwort erwartet“; ohne ausdrueckliches Kennzeichen aendert 
 import pytest
 
 from smartheat_runtime import delivery as d
+from smartheat_runtime.runtime import Runtime
 
 
 def _offen(**felder):
@@ -35,6 +36,10 @@ def test_ohne_verbindung_bleibt_der_tick_offen_ohne_frist_und_geht_nach_dem_verb
 def test_ein_fremder_tick_endet_auch_ohne_erwartete_antwort_nicht():
     offen = _offen()
     assert d.step(offen, d.Published("fremd", antwort_erwartet=False)) == (offen, [])
+
+
+def test_ohne_angabe_des_hosts_erwartet_die_laufzeit_eine_antwort():
+    assert Runtime.antwort_erwartet is True
 
 
 @pytest.mark.parametrize("unsent", [False, True])
